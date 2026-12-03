@@ -78,11 +78,26 @@ public final class CapabilityService {
         features.put("native_repositories", eu.starsong.ghidra.connection.ConnectionProfiles.enabled());
         features.put("read_only", eu.starsong.ghidra.middleware.ReadOnlyGuard.enabled());
         features.put("audit_log", eu.starsong.ghidra.middleware.AuditTrail.enabled());
+        // Optional bearer-token auth: a client that does not know it is on gets a 401 on
+        // its first call, so the flag says whether a token is required.
+        features.put("auth", eu.starsong.ghidra.middleware.AuthHandler.isEnabled());
+        // The decompile/patch loop and the QoL endpoints.
+        features.put("patch", true);
+        features.put("decompile_snapshot", true);
+        features.put("decompile_jobs", true);
+        features.put("decompiler_styles", true);
+        features.put("struct_suggestions", true);
+        features.put("search", true);
+        features.put("batch", true);
+        features.put("undo", true);
+        features.put("programs_by_id", true);
         features.put("capabilities", true);
         data.put("features", features);
 
         Map<String, Object> limits = new LinkedHashMap<>();
         limits.put("max_batch_targets", 200);
+        limits.put("max_batch_operations", BatchService.MAX_OPERATIONS);
+        limits.put("max_decompile_jobs", DecompilerService.MAX_JOBS);
         limits.put("max_port_attempts", ApiConstants.MAX_PORT_ATTEMPTS);
         limits.put("read_timeout_seconds", intProperty("ghidra.mcp.read.timeout", 900));
         data.put("limits", limits);

@@ -213,3 +213,43 @@ class JSONFormatter(BaseFormatter):
     def format_bsim_apply_match(self, data: Dict[str, Any]) -> str:
         """Return the complete native application outcome."""
         return self._format_json(data)
+
+    def format_search_results(self, data: Dict[str, Any]) -> str:
+        """Return the unified search hits as JSON."""
+        return self._format_json(data)
+
+    def format_batch_result(self, data: Dict[str, Any]) -> str:
+        """Return the outcome of a batch of analysis edits as JSON."""
+        return self._format_json(data)
+
+    def format_programs_list(self, data: Dict[str, Any]) -> str:
+        """Return the program listing as JSON."""
+        return self._format_json(data)
+
+    def format_patch_result(self, data: Dict[str, Any]) -> str:
+        """Return the assemble-and-apply preview as JSON."""
+        return self._format_json(data)
+
+    def format_snapshot_info(self, data: Dict[str, Any]) -> str:
+        """Return a stored decompilation snapshot as JSON."""
+        return self._format_json(data)
+
+    def format_decompile_diff(self, data: Dict[str, Any]) -> str:
+        """Return the decompilation diff as JSON."""
+        return self._format_json(data)
+
+    def format_decompile_job(self, data: Dict[str, Any]) -> str:
+        """Return the state of a background decompilation as JSON."""
+        return self._format_json(data)
+
+    def format_struct_suggestions(self, data: Dict[str, Any]) -> str:
+        """Return the suggested struct layout as JSON."""
+        return self._format_json(data)
+
+    def format_undo_state(self, data: Dict[str, Any]) -> str:
+        """Return the undo and redo state as JSON."""
+        return self._format_json(data)
+
+    def format_undo_result(self, data: Dict[str, Any]) -> str:
+        """Return the outcome of an undo or a redo as JSON."""
+        return self._format_json(data)

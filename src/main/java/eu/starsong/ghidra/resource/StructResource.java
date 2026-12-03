@@ -62,7 +62,8 @@ public class StructResource implements Resource {
         String categoryFilter = ctx.queryParam("category");
         var page = service.list(program, categoryFilter, pagination.offset(), pagination.limit());
 
-        var result = new PaginatedResult<>(page.items(), page.total(), pagination.offset(), pagination.limit(), "/structs")
+        var result = new PaginatedResult<>(page.items(), page.total(), pagination.offset(),
+                pagination.limit(), Paginator.withFilters("/structs", "category", categoryFilter))
             .withItemLinks(s -> Links.builder()
                 .self("/structs/{}", s.name())
                 .linkWithMethod("delete", "/structs/{}", "DELETE", s.name())

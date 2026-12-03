@@ -33,11 +33,15 @@ public class ClassResource implements Resource {
     private void list(GhidraContext ctx) {
         var program = ctx.requireProgram();
         var pagination = ctx.pagination();
-        var page = service.listClasses(program, pagination.offset(), pagination.limit());
+        // Optional exact-name filter, so the per-item self link below resolves to a real
+        // collection instead of the (unregistered) /classes/{name} route.
+        String nameQuery = ctx.queryParam("name");
+        var page = service.listClasses(program, pagination.offset(), pagination.limit(), nameQuery);
 
-        var result = new PaginatedResult<>(page.items(), page.total(), pagination.offset(), pagination.limit(), "/classes")
+        var result = new PaginatedResult<>(page.items(), page.total(), pagination.offset(),
+                pagination.limit(), Paginator.withFilters("/classes", "name", nameQuery))
             .withItemLinks(c -> Links.builder()
-                .self("/classes/{}", c.name())
+                .self("/classes?name={}", c.name())
                 .build());
 
         ctx.json(result.toResponse(ctx.ctx(), ctx.port())

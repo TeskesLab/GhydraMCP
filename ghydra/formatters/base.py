@@ -479,3 +479,123 @@ class BaseFormatter(ABC):
     def format_bsim_apply_match(self, data: Dict[str, Any]) -> str:
         """Format the native outcome of an explicit prepared-match application."""
         pass
+
+    @abstractmethod
+    def format_search_results(self, data: Dict[str, Any]) -> str:
+        """Format the hits of the unified search.
+
+        Args:
+            data: API response data with the query, the counts and the hits
+
+        Returns:
+            Formatted string output
+        """
+        pass
+
+    @abstractmethod
+    def format_batch_result(self, data: Dict[str, Any]) -> str:
+        """Format the outcome of a batch of analysis edits.
+
+        Args:
+            data: API response data with one entry per operation
+
+        Returns:
+            Formatted string output
+        """
+        pass
+
+    @abstractmethod
+    def format_programs_list(self, data: Dict[str, Any]) -> str:
+        """Format the program listing.
+
+        Args:
+            data: API response data containing the programs
+
+        Returns:
+            Formatted string output
+        """
+        pass
+
+    @abstractmethod
+    def format_patch_result(self, data: Dict[str, Any]) -> str:
+        """Format the outcome of an assemble-and-apply preview.
+
+        Args:
+            data: API response data with the before/after bytes
+
+        Returns:
+            Formatted string output
+        """
+        pass
+
+    @abstractmethod
+    def format_snapshot_info(self, data: Dict[str, Any]) -> str:
+        """Format a stored decompilation snapshot.
+
+        Args:
+            data: API response data with the snapshot metadata
+
+        Returns:
+            Formatted string output
+        """
+        pass
+
+    @abstractmethod
+    def format_decompile_diff(self, data: Dict[str, Any]) -> str:
+        """Format the diff between a snapshot and the current decompilation.
+
+        Args:
+            data: API response data with the changed lines
+
+        Returns:
+            Formatted string output
+        """
+        pass
+
+    @abstractmethod
+    def format_decompile_job(self, data: Dict[str, Any]) -> str:
+        """Format the state of a background decompilation.
+
+        Args:
+            data: API response data with the job id and its status
+
+        Returns:
+            Formatted string output
+        """
+        pass
+
+    @abstractmethod
+    def format_struct_suggestions(self, data: Dict[str, Any]) -> str:
+        """Format the struct layout a function suggests.
+
+        Args:
+            data: API response data with the suggestions
+
+        Returns:
+            Formatted string output
+        """
+        pass
+
+    @abstractmethod
+    def format_undo_state(self, data: Dict[str, Any]) -> str:
+        """Format what can be undone and redone.
+
+        Args:
+            data: API response data with the undo and redo stacks
+
+        Returns:
+            Formatted string output
+        """
+        pass
+
+    @abstractmethod
+    def format_undo_result(self, data: Dict[str, Any]) -> str:
+        """Format the outcome of an undo or a redo.
+
+        Args:
+            data: API response data with the applied transaction names
+
+        Returns:
+            Formatted string output
+        """
+        pass

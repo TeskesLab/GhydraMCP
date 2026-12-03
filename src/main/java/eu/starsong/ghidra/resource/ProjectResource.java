@@ -69,7 +69,11 @@ public class ProjectResource implements Resource {
 
         List<ProjectFileDto> items = service.listFiles(ctx.project(), folder, recursive, ctx.tool());
 
-        String basePath = "/project/files?folder=" + folder + "&recursive=" + recursive;
+        // The folder is a path: it has to be URL-encoded, or a folder with a space or a
+        // "#" in it produces a link that points at a different folder.
+        String basePath = "/project/files?folder="
+            + java.net.URLEncoder.encode(folder, java.nio.charset.StandardCharsets.UTF_8)
+            + "&recursive=" + recursive;
         var result = Paginator.paginate(items, pagination, basePath);
         ctx.json(result.toResponse(ctx.ctx(), ctx.port())
             .meta("project", ctx.project() != null ? ctx.project().getName() : null)

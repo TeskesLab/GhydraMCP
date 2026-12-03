@@ -1,7 +1,10 @@
 package eu.starsong.ghidra.util;
 
 import eu.starsong.ghidra.connection.ConnectionException;
+import eu.starsong.ghidra.server.GhidraContext;
+import eu.starsong.ghidra.server.GhydraServer;
 import eu.starsong.ghidra.server.ManagedProgramGuard;
+import eu.starsong.ghidra.service.ProjectService;
 import eu.starsong.ghidra.service.RepositoryService.RepositoryException;
 import ghidra.program.model.listing.Program;
 import ghidra.util.Msg;
@@ -80,12 +83,8 @@ public class TransactionHelper {
         }
 
         if (exception.get() != null) {
-            if (exception.get() instanceof ConnectionException connection) throw connection;
-            if (exception.get() instanceof RepositoryException repository) throw repository;
-            // Keep user-input failures (bad type name, invalid body, ...) classified as 400
-            // instead of burying them in a checked TransactionException -> 500.
-            if (exception.get() instanceof IllegalArgumentException iae) {
-                throw iae;
+            if (isClientFacing(exception.get())) {
+                throw (RuntimeException) exception.get();
             }
             // Javalin's app.exception(...) is bounded by Exception, so an Error
             // reaching it would produce an empty 500. Convert linkage failures
@@ -105,6 +104,35 @@ public class TransactionHelper {
             throw new TransactionException("Operation failed", exception.get());
         }
         return result.get();
+    }
+
+    /**
+     * True when a failure raised inside a transaction must keep its own type so the
+     * dedicated Javalin mappers still classify it.
+     *
+     * <p>Every type listed here carries an HTTP status of its own: a ConnectionException and
+     * a RepositoryException answer with their own code and status, NotFoundException is 404,
+     * BadRequestException and IllegalArgumentException are 400, ConflictException is 409, and
+     * HeadlessException / NoProgramException / NoProjectException are 503. Wrapping one of
+     * them would answer 409 TRANSACTION_FAILED for something the client is entitled to see
+     * as 404 — adding a field to a struct that does not exist is the common case, because
+     * StructService resolves the struct inside the transaction.
+     *
+     * <p>Every other failure is wrapped in a TransactionException, which the server answers
+     * with 409: an unknown runtime failure inside a write is reported as a failed
+     * transaction, not as a server fault.
+     */
+    static boolean isClientFacing(Throwable failure) {
+        return failure instanceof ConnectionException
+            || failure instanceof RepositoryException
+            || failure instanceof IllegalArgumentException
+            || failure instanceof GhydraServer.NotFoundException
+            || failure instanceof GhydraServer.BadRequestException
+            || failure instanceof GhydraServer.ConflictException
+            || failure instanceof GhydraServer.HeadlessException
+            || failure instanceof GhidraContext.NoProgramException
+            || failure instanceof ProjectService.NoProjectException
+            || failure instanceof IncompatibleGhidraBuildException;
     }
 
 

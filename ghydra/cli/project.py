@@ -151,22 +151,37 @@ def get_project(ctx, name):
 
 @project.command('list-programs')
 @click.option('--project-name', help='Optional project name filter')
+@click.option('--name-contains', help='Only the programs whose name contains this text')
 @click.option('--offset', type=int, default=0, help='Pagination offset')
 @click.option('--limit', type=int, default=100, help='Maximum results to return')
 @click.pass_context
-def list_programs(ctx, project_name, offset, limit):
-    """List programs."""
+def list_programs(ctx, project_name, name_contains, offset, limit):
+    """List programs.
+
+    \b
+    Examples:
+        ghydra project list-programs
+        ghydra project list-programs --name-contains malware
+        ghydra project list-programs --project-name MyProject --limit 20
+    """
     client = ctx.obj['client']
     formatter = ctx.obj['formatter']
+    config = ctx.obj['config']
 
     try:
         params = {'offset': offset, 'limit': limit}
         if project_name:
             params['project'] = project_name
+        if name_contains:
+            params['name_contains'] = name_contains
 
         response = client.get('programs', params=params)
-        output = formatter.format_simple_result(response)
-        click.echo(output)
+        output = formatter.format_programs_list(response)
+
+        if should_page(config, ctx.obj['output_json']):
+            page_output(output, use_pager=config.page_output)
+        else:
+            click.echo(output)
 
     except GhidraError as e:
         error_output = formatter.format_error(e)
@@ -202,9 +217,21 @@ def get_program(ctx, program_id):
 
 @project.command('delete-program')
 @click.option('--program-id', default='current', help='Program ID or "current"')
+@click.option('--force', is_flag=True,
+              help='Close the program even when it has unsaved changes (discards them)')
 @click.pass_context
-def delete_program(ctx, program_id):
-    """Delete/close program by ID or current."""
+def delete_program(ctx, program_id, force):
+    """Close an open program by ID or current.
+
+    A program with unsaved changes is refused with 409; save it first or pass
+    --force, which discards those changes.
+
+    \b
+    Examples:
+        ghydra project delete-program
+        ghydra project delete-program --program-id "MyProject:/malware.exe"
+        ghydra project delete-program --force
+    """
     from urllib.parse import quote
 
     client = ctx.obj['client']
@@ -216,7 +243,8 @@ def delete_program(ctx, program_id):
         else:
             endpoint = f'programs/{quote(program_id, safe="")}'
 
-        response = client.delete(endpoint)
+        params = {'force': 'true'} if force else None
+        response = client.delete(endpoint, params=params)
         output = formatter.format_simple_result(response)
         click.echo(output)
 

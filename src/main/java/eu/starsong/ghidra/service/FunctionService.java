@@ -93,9 +93,16 @@ public class FunctionService {
         }
 
         Predicate<Function> predicate = filter.toPredicate();
+        // getFunctions(boolean) takes a direction flag and never yields external functions,
+        // so is_external=true has to read the external iterator instead of filtering an
+        // empty set.
+        boolean wantExternal = Boolean.TRUE.equals(filter.isExternal);
 
         return GhidraSwing.runRead(() -> PagedCollector.collect(
-            program.getFunctionManager().getFunctions(true), predicate, offset, limit,
+            wantExternal
+                ? program.getFunctionManager().getExternalFunctions()
+                : program.getFunctionManager().getFunctions(true),
+            predicate, offset, limit,
             FunctionSummaryDto::from));
     }
 
@@ -332,10 +339,10 @@ public class FunctionService {
         return GhidraSwing.runRead(() -> {
             List<DisassemblyInstructionDto> results = new ArrayList<>();
             Listing listing = program.getListing();
-            Address start = function.getEntryPoint();
-            Address end = function.getBody().getMaxAddress();
-            for (Instruction i : listing.getInstructions(start, true)) {
-                if (i.getAddress().compareTo(end) > 0) break;
+            // Walk the function body, not "everything from the entry point up to the body's
+            // last address": a body can be several disjoint chunks, and the instructions in
+            // the gaps belong to other functions.
+            for (Instruction i : listing.getInstructions(function.getBody(), true)) {
                 results.add(DisassemblyInstructionDto.from(i, program));
             }
             return results;
@@ -355,14 +362,13 @@ public class FunctionService {
         return GhidraSwing.runRead(() -> {
             List<DisassemblyInstructionDto> results = new ArrayList<>();
             Listing listing = program.getListing();
-            Address start = function.getEntryPoint();
-            Address end = function.getBody().getMaxAddress();
 
             int startIndex = Math.max(0, offset);
             long limitEnd = (long) startIndex + Math.max(0, limit);
             int index = 0;
-            for (Instruction i : listing.getInstructions(start, true)) {
-                if (i.getAddress().compareTo(end) > 0) break;
+            // The body, not the address range: a body can be several disjoint chunks, and
+            // the instructions in the gaps belong to other functions.
+            for (Instruction i : listing.getInstructions(function.getBody(), true)) {
                 if (index >= startIndex && index < limitEnd) {
                     results.add(DisassemblyInstructionDto.from(i, program));
                 }

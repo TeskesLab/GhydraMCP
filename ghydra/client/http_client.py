@@ -1,6 +1,7 @@
 """HTTP client for Ghidra HATEOAS API."""
 
 import json
+import os
 import time
 from typing import Any, Dict, Optional
 from urllib.parse import quote, urljoin
@@ -50,6 +51,11 @@ class GhidraHTTPClient:
         self.base_url = f"http://{host}:{port}"
         # --dry-run: a mutation is described, never sent (I12).
         self.dry_run = bool(dry_run)
+        # Optional bearer token. The server only demands one when it was
+        # started with GHYDRA_AUTH_TOKEN (or -Dghidra.mcp.auth.token); with
+        # no token configured the API stays open, so nothing is sent. The
+        # token is never logged and never part of a dry-run preview.
+        self.auth_token = (os.environ.get("GHYDRA_AUTH_TOKEN") or "").strip() or None
 
         # Configure session with retry logic
         if session is None:
@@ -85,6 +91,17 @@ class GhidraHTTPClient:
             plan += f" with {body}"
         return {"success": True, "dry_run": True, "result": plan}
 
+    def _auth_headers(self) -> Dict[str, str]:
+        """The Authorization header, when the server asked for a token.
+
+        Empty when GHYDRA_AUTH_TOKEN is unset: the plugin then serves every
+        request without authentication, and sending an empty bearer token
+        would only make an open server answer 401.
+        """
+        if not self.auth_token:
+            return {}
+        return {"Authorization": f"Bearer {self.auth_token}"}
+
     def get(self, endpoint: str, params: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """Make GET request to API.
 
@@ -104,6 +121,7 @@ class GhidraHTTPClient:
             "Accept": "application/json",
             "X-Request-ID": f"cli-{int(time.time() * 1000)}"
         }
+        headers.update(self._auth_headers())
 
         try:
             response = self.session.get(
@@ -151,6 +169,7 @@ class GhidraHTTPClient:
             "Accept": "application/json",
             "X-Request-ID": f"cli-{int(time.time() * 1000)}"
         }
+        headers.update(self._auth_headers())
 
         planned = self._dry_run("POST", endpoint, json_data if json_data is not None else data)
         if planned is not None:
@@ -200,6 +219,7 @@ class GhidraHTTPClient:
             "Content-Type": "application/json",
             "X-Request-ID": f"cli-{int(time.time() * 1000)}"
         }
+        headers.update(self._auth_headers())
 
         planned = self._dry_run("PATCH", endpoint, data)
         if planned is not None:
@@ -248,6 +268,7 @@ class GhidraHTTPClient:
             "Content-Type": "application/json",
             "X-Request-ID": f"cli-{int(time.time() * 1000)}"
         }
+        headers.update(self._auth_headers())
 
         planned = self._dry_run("PUT", endpoint, data)
         if planned is not None:
@@ -290,6 +311,7 @@ class GhidraHTTPClient:
             "Accept": "application/json",
             "X-Request-ID": f"cli-{int(time.time() * 1000)}"
         }
+        headers.update(self._auth_headers())
 
         planned = self._dry_run("DELETE", endpoint, None)
         if planned is not None:

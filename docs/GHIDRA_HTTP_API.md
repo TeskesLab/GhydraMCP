@@ -7,6 +7,8 @@
 - [Overview](#overview)
 - [General Concepts](#general-concepts)
   - [Request Format](#request-format)
+  - [Authentication (optional)](#authentication-optional)
+  - [CORS (opt-in)](#cors-opt-in)
   - [Response Format](#response-format)
   - [Error Responses](#error-responses)
   - [Addressing and Searching](#addressing-and-searching)
@@ -15,6 +17,7 @@
   - [`GET /plugin-version`](#get-plugin-version)
   - [`GET /info`](#get-info)
   - [`GET /instances`](#get-instances)
+  - [`GET /capabilities`](#get-capabilities)
 - [Resource Types](#resource-types)
   - [1. Project](#1-project)
   - [2. Program](#2-program)
@@ -33,6 +36,10 @@
   - [11. Scripts (gated)](#11-scripts-gated)
   - [12. Raw Image](#12-raw-image)
   - [13. BSim (signatures)](#13-bsim-signatures)
+  - [Unified Search](#unified-search)
+  - [Batch Edits](#batch-edits)
+  - [Programs by Id](#programs-by-id)
+  - [Undo and Redo](#undo-and-redo)
 - [Design Considerations for AI Usage](#design-considerations-for-ai-usage)
 - [14. Worker Connections and Native Repositories](#14-worker-connections-and-native-repositories)
 
@@ -52,6 +59,24 @@ This API provides a Hypermedia-driven interface (HATEOAS) to interact with Ghidr
   - `DELETE`: Remove resources.
 - Request bodies for `POST`, `PUT`, `PATCH` should be JSON (`Content-Type: application/json`).
 - Include an optional `X-Request-ID` header with a unique identifier for correlation.
+
+### Authentication (optional)
+
+Authentication is **off by default**. When the plugin was started with a token — `-Dghidra.mcp.auth.token=<secret>` or the environment variable `GHYDRA_AUTH_TOKEN` — every request has to carry it:
+
+```http
+Authorization: Bearer <token>
+```
+
+A missing or wrong token is answered with `401 Unauthorized` and the error code `AUTH_TOKEN_REQUIRED`. The comparison is constant-time, so a token cannot be probed byte by byte. An `OPTIONS` preflight is **exempt**: a browser cannot attach the header to a preflight, and the real request that follows still has to carry the token.
+
+`GET /capabilities` reports whether a token is required, in `features.auth`.
+
+### CORS (opt-in)
+
+No `Access-Control-*` header is sent unless an origin is named: `-Dghidra.mcp.cors.origin=https://host` or `GHYDRA_CORS_ORIGIN`. The API is unauthenticated and binds all interfaces by default, so a wildcard origin would let any web page the user visits read the whole analysis — and, once preflight works, issue destructive writes.
+
+With an origin configured, the answers carry `Access-Control-Allow-Origin` (that one origin), `Access-Control-Allow-Methods: GET, POST, PUT, PATCH, DELETE, OPTIONS`, `Access-Control-Allow-Headers: Content-Type, X-Request-ID, Authorization` and `Access-Control-Max-Age: 3600`. An `OPTIONS` preflight is answered with `204 No Content` either way.
 
 ### Response Format
 
@@ -120,12 +145,18 @@ Common HTTP Status Codes:
 - `201 Created`: Successful `POST` resulting in resource creation.
 - `204 No Content`: Successful `DELETE` or `PATCH`/`PUT` where no body is returned.
 - `400 Bad Request`: Invalid syntax, missing required parameters, invalid data format.
-- `401 Unauthorized`: Authentication required or failed (if implemented).
+- `401 Unauthorized`: The optional bearer token is missing or wrong (only when one is configured).
 - `403 Forbidden`: Authenticated user lacks permission (if implemented).
 - `404 Not Found`: Resource or endpoint does not exist, or query yielded no results.
 - `405 Method Not Allowed`: HTTP verb not supported for this endpoint.
 - `409 Conflict`: A write could not be committed — most often the program is read-only or locked.
   Returned with error code `TRANSACTION_FAILED`.
+  A failure that carries its own status keeps it even when it happens inside a transaction: a
+  `404` (a struct that does not exist), a `400`, a `409` and a `503` are answered with that
+  status, not with `409 TRANSACTION_FAILED`. Only a failure without a status of its own is
+  reported as a failed transaction.
+- `422 Unprocessable Content`: The request was fine, but the function could not be decompiled
+  (error code `DECOMPILE_FAILED`).
 - `500 Internal Server Error`: Unexpected error within the Ghidra plugin.
 
 ### Addressing and Searching
@@ -239,6 +270,57 @@ Returns information about all active GhydraMCP plugin instances.
   }
 }
 ```
+
+### `GET /capabilities`
+What this instance can do: the versions, the feature flags actually in effect and the limits a client has to respect. A client negotiates against this instead of assuming a version; it is additive, so an older plugin answers `404` and the client falls back to `/plugin-version`.
+```json
+// Example Response Fragment
+"result": {
+  "plugin_version": "v3.4.0",
+  "api_version": 3000,
+  "ghidra_version": "12.2",
+  "java_version": "21",
+  "headless": false,
+  "port": 8192,
+  "features": {
+    "auth": false,
+    "patch": true,
+    "decompile_snapshot": true,
+    "decompile_jobs": true,
+    "decompiler_styles": true,
+    "struct_suggestions": true,
+    "search": true,
+    "batch": true,
+    "undo": true,
+    "programs_by_id": true
+    // ... the other flags (scripts, raw_image, bsim, connections, read_only, ...)
+  },
+  "limits": {
+    "max_batch_targets": 200,
+    "max_batch_operations": 500,
+    "max_decompile_jobs": 32,
+    "max_port_attempts": 256,
+    "read_timeout_seconds": 900
+  }
+}
+```
+
+The feature flags this change added:
+
+| Feature flag | What it says |
+| --- | --- |
+| `auth` | a bearer token is configured, so every request needs `Authorization: Bearer` |
+| `patch` | `POST /functions/{address}/patch` is served |
+| `decompile_snapshot` | the snapshot and diff endpoints are served |
+| `decompile_jobs` | the background decompile job endpoints are served |
+| `decompiler_styles` | the per-request decompiler style is served |
+| `struct_suggestions` | `GET /functions/{address}/struct-suggestions` is served |
+| `search` | `GET /search` is served |
+| `batch` | `POST /batch` is served |
+| `undo` | the undo/redo endpoints are served |
+| `programs_by_id` | `GET /programs/{id}` and `DELETE /programs/{id}` are served |
+
+The limits this change added: `max_batch_operations` (the operations one `POST /batch` accepts) and `max_decompile_jobs` (the background jobs the server keeps).
 
 ## Resource Types
 
@@ -410,16 +492,29 @@ Represents functions within the current program. Function names are **fully-qual
 
 - **`GET /functions/{address}/decompile`**: Get decompiled C-like code for the function.
   - Query Parameters:
-    - `?syntax_tree=true`: Include the decompiler's internal syntax tree (JSON).
-    - `?style=[style_name]`: Apply a specific decompiler simplification style (e.g., `normalize`, `paramid`).
+    - `?style=[style_name]`: Apply a specific decompiler simplification style (`decompile`, `normalize`, `paramid`, `raw`). An unknown style is a `400 BAD_REQUEST`.
+    - `?syntax_tree=true`: Serialize the decompiler's internal token tree into the answer. The syntax tree is **always produced** by the decompiler — this flag only decides whether it is serialized.
+    - `?with_addresses=true`: Add the map from the decompiler's line number to the address of the instruction behind that line.
     - `?timeout=[seconds]`: Set a timeout for the decompilation process.
+  - The answer carries three fields on top of the decompilation: `style` (the simplification style that produced the output — the one asked for, or the program default), `syntaxTree` (the token tree, when it was asked for) and `addressMap` (the line → address map, when it was asked for). Both extras are `null` when they were not requested, so a client that reads only `decompilation`/`success`/`errorMessage` keeps working.
   ```json
-  // Example Response Fragment (without syntax tree)
+  // Example Response Fragment (without the optional extras)
   "result": {
-    "address": "0x4010a0",
-    "ccode": "int process_data(char *param_1, int param_2)\n{\n  // ... function body ...\n  return result;\n}\n"
+    "functionName": "process_data",
+    "functionAddress": "0x4010a0",
+    "decompilation": "int process_data(char *param_1, int param_2)\n{\n  // ... function body ...\n  return result;\n}\n",
+    "success": true,
+    "errorMessage": null,
+    "style": "normalize",
+    "syntaxTree": null,
+    "addressMap": null
   }
   ```
+  With `?syntax_tree=true&with_addresses=true` the two extras are filled in: `syntaxTree` is the
+  token tree (`type` — `group` or `token` — with `address`, `text`, `pcode`, `variable` and
+  `children`; the tree is cut at 12 levels and 5 000 nodes), and `addressMap` is a list of
+  `{ "line": 12, "address": "0x4010b4" }` entries.
+  The same options are served under the by-name path: `GET /functions/by-name/{name}/decompile`.
 - **`GET /functions/{address}/disassembly`**: Get assembly listing for the function. Supports pagination (`?offset=`, `?limit=`).
   ```json
   // Example Response Fragment
@@ -480,6 +575,145 @@ Represents functions within the current program. Function names are **fully-qual
 Both sub-resources are also served under the by-name path: `GET /functions/by-name/{fqn}/cfg` and
 `GET /functions/by-name/{fqn}/pcode`. Function detail responses advertise them via the
 `cfg` and `pcode` HATEOAS links.
+
+#### Patching (assemble and write)
+
+Assemble replacement instructions at an address and, on request, write them into the program.
+This is the "recompile" half of the decompile/patch loop: decompile a function (with
+`?with_addresses=true`, to learn which instruction backs a statement), assemble a
+replacement, preview the bytes, then apply it.
+
+- **`POST /functions/{address}/patch`**: Assemble instructions at an address.
+  - Request body:
+    - `assembly` (**required**): the assembly text, one instruction per line.
+    - `dryRun` (optional, **default `true`**): a dry run assembles the text and answers with the bytes, writing nothing. Writing requires an explicit `"dryRun": false` — a body that omits the field is a **dry run**, so an endpoint that can modify a binary never does it because a client left a field out.
+  - The answer carries the bytes before and after the patch:
+  ```json
+  // Example Response (a dry run — nothing was written)
+  "result": {
+    "address": "0x4010a0",
+    "assembly": "mov eax, 1\nret",
+    "beforeHex": "b801000000c3",
+    "afterHex": "b801000000c3",
+    "length": 6,
+    "applied": false
+  }
+  ```
+  `applied` is `false` for a dry run and `true` when the bytes were written. Writing happens in one transaction and re-creates the instructions, so the listing matches the new code.
+  - Errors: `400 BAD_REQUEST` for an address that does not resolve, an assembly syntax or semantic error, an assembly that produces no bytes, or memory that cannot be read or written.
+
+#### Snapshots and diffs
+
+Keep the last decompilation of a function and compare a later one against it. This makes
+iterative reverse engineering reviewable: rename a type, decompile again, and see exactly
+which lines changed.
+
+- **`POST /functions/{address}/decompile/snapshot`**: Store the current decompilation.
+  - Decompiles with the same options as `GET /functions/{address}/decompile` (`?style=`,
+    `?syntax_tree=`, `?with_addresses=`, `?timeout=`) and stores the text with its SHA-256,
+    so a later diff can say "unchanged" without comparing the text.
+  ```json
+  // Example Response
+  "result": {
+    "functionName": "process_data",
+    "functionAddress": "0x4010a0",
+    "hash": "9f2c1a4b7e0313ce...",
+    "timestamp": 1672531200000,
+    "lines": 42
+  }
+  ```
+  - `422 DECOMPILE_FAILED` when the function could not be decompiled: the request was fine, there was simply nothing to snapshot.
+
+- **`GET /functions/{address}/decompile/diff`**: Diff the current decompilation against the stored snapshot.
+  - Query Parameters:
+    - `?context=[int]`: How many unchanged lines to keep around each change (default: 3).
+    - `?style=`, `?syntax_tree=`, `?with_addresses=`, `?timeout=`: as on the decompile endpoint.
+  ```json
+  // Example Response
+  "result": {
+    "added": 1,
+    "removed": 1,
+    "changed": true,
+    "lines": [
+      { "type": "equal", "text": "  int i = 0;", "beforeLine": 12, "afterLine": 12 },
+      { "type": "remove", "text": "  local_8 = 0;", "beforeLine": 13 },
+      { "type": "add", "text": "  local_8 = 1;", "afterLine": 13 }
+    ],
+    "previousHash": "9f2c1a4b7e0313ce...",
+    "currentHash": "1d0e77b4c25a9f83...",
+    "previousTimestamp": 1672531200000
+  }
+  ```
+  Each line carries `type` (`equal`, `add` or `remove`), `text` and the line number it has in the snapshot (`beforeLine`) and in the current text (`afterLine`); a line that only exists on one side carries only that side's number. `changed` is `true` when anything was added or removed.
+  - `404 SNAPSHOT_NOT_FOUND` when no snapshot is stored for that function — take one first.
+  - `422 DECOMPILE_FAILED` when the function cannot be decompiled now.
+
+#### Background decompile jobs
+
+Run a decompilation without holding the request open for it.
+
+- **`POST /functions/{address}/decompile/jobs`**: Start a decompilation in the background.
+  - Takes the same options as the decompile endpoint (`?style=`, `?syntax_tree=`,
+    `?with_addresses=`, `?timeout=`).
+  - Answers `202 Accepted` with the job handle:
+  ```json
+  // Example Response
+  "result": {
+    "jobId": "0f1c8a52-6d3b-4a1e-9f77-2c5b9d0e1a44",
+    "status": "running"
+  }
+  ```
+- **`GET /decompile/jobs/{jobId}`**: The state of the job.
+  - `status` is `running`, `cancelling`, `done` or `failed`. A finished job also carries `error` (why it failed) and `result` (the decompilation, when it succeeded).
+  ```json
+  // Example Response
+  "result": {
+    "jobId": "0f1c8a52-6d3b-4a1e-9f77-2c5b9d0e1a44",
+    "status": "done",
+    "result": {
+      "functionName": "process_data",
+      "functionAddress": "0x4010a0",
+      "decompilation": "int process_data(...) {...}",
+      "success": true
+    }
+  }
+  ```
+- **`POST /decompile/jobs/{jobId}/cancel`**: Ask a running job to stop.
+  ```json
+  // Example Response
+  "result": { "jobId": "0f1c8a52-6d3b-4a1e-9f77-2c5b9d0e1a44", "cancelRequested": true }
+  ```
+- `404 JOB_NOT_FOUND` when the id is unknown — for the status endpoint and for the cancel endpoint alike.
+- The server keeps a bounded number of jobs (`limits.max_decompile_jobs` in `GET /capabilities`); the finished ones are dropped first, then the oldest ids.
+
+#### Struct suggestions
+
+The struct layout the memory accesses of a function suggest — the programmatic form of
+Ghidra's "auto create structure".
+
+- **`GET /functions/{address}/struct-suggestions`**: The suggested layout.
+  - Every `LOAD`/`STORE` whose address is a base pointer plus a constant offset is grouped by that base, and the offsets become candidate fields. It is a heuristic, so the answer is a suggestion list, not a created type.
+  ```json
+  // Example Response
+  "result": {
+    "function": { "name": "process_data", "address": "0x4010a0" },
+    "suggestions": [
+      {
+        "base": "local_8",
+        "totalSize": 16,
+        "accesses": 5,
+        "fields": [
+          { "offset": 0, "size": 4, "accesses": 3, "typeHint": "int" },
+          { "offset": 8, "size": 8, "accesses": 2, "typeHint": "pointer" }
+        ]
+      }
+    ]
+  }
+  ```
+  `base` is the name of the variable when the base has one, otherwise `register:<address>`, `constant:0x…` or `varnode:<address>+<size>`. Each field carries the `offset`, the `size` in bytes, the number of `accesses` and a `typeHint`.
+  - `404 NO_DECOMPILATION` when the decompiler produced nothing for the function, so there are no accesses to group.
+
+These four groups are served under the by-address path only; there is no by-name variant.
 
 ### 5. Symbols & Labels
 
@@ -1306,6 +1540,150 @@ that is not in the database, every function answered `not_found` rather than an
 invented pair.
 
 Failure codes: `BSIM_NO_TARGET`, `BSIM_NO_DATABASE`, `BSIM_NO_PROGRAM`.
+
+### Unified Search
+
+One query across the things an analyst actually hunts for: function names, symbols, defined
+strings, comments and raw bytes.
+
+- **`GET /search`**: Search the program.
+  - Query Parameters:
+    - `?q=[text]` (**required**): the term to look for. Matched case-insensitively.
+    - `?kinds=[kind,...]`: which kinds to search. Accepts a comma-separated value **or** the parameter repeated, so a client that sends a list is not silently reduced to its first entry. Omitted means every kind.
+    - `?limit=[int]`: how many hits to return (default: 100).
+  - The five kinds are `functions`, `symbols`, `strings`, `comments` and `bytes`. An unknown kind is a `400 BAD_REQUEST`.
+  - The hits are **ranked**, not concatenated in kind order: an exact name match (score 100) beats a prefix (85), which beats a substring (70), which beats a match that only the snippet carries (50). A byte hit has no name to compare and scores 60; a hit that matched another way scores 30.
+  - A per-kind cap of `max(10, limit / 2)` keeps one kind from filling the whole page, so a broad function match cannot hide the string, symbol, comment and byte hits. The page is topped up with the best remaining hits when the cap leaves it short.
+  - `bytes` searches for the raw bytes of the query as it was written: a query that looks like hex (an even number of hex digits) is searched as hex, anything else as its ASCII bytes. At most 50 byte hits are collected.
+  ```json
+  // Example Response
+  "result": {
+    "query": "malloc",
+    "kinds": ["functions", "symbols", "strings", "comments", "bytes"],
+    "count": 2,
+    "counts": { "function": 1, "string": 1 },
+    "hits": [
+      { "kind": "function", "name": "my_malloc", "address": "0x401000", "snippet": "void * my_malloc(size_t size)", "score": 70 },
+      { "kind": "string", "name": "aAlloc", "address": "0x402000", "snippet": "malloc failed", "score": 50 }
+    ]
+  }
+  ```
+  Each hit carries `kind`, `name`, `address`, `snippet` and `score`. `counts` says how many of the returned hits each kind contributed.
+
+### Batch Edits
+
+Many analysis edits in **one** Ghidra transaction, so a batch of hundreds of edits is one
+request and can be taken back as a unit.
+
+- **`POST /batch`**: Apply a batch of operations.
+  - Request body:
+    - `operations` (**required**): the list of operations, each an object with an `op` name and the arguments that op needs.
+    - `stopOnError` (optional, **default `true`**): with the default, the first failure rolls the whole batch back and nothing is applied. With `false` the batch keeps going and reports the failures per operation — but Ghidra does not roll a nested transaction back on its own, so an operation that fails half-way can leave its partial change behind. Use the default when atomicity matters.
+  - The batch is capped at **500 operations** (`limits.max_batch_operations` in `GET /capabilities`); more is a `400 BAD_REQUEST`.
+  ```json
+  // Example Request
+  {
+    "operations": [
+      { "op": "rename_function", "address": "0x401000", "new_name": "main" },
+      { "op": "set_function_comment", "address": "0x401000", "comment": "the entry point" }
+    ],
+    "stopOnError": true
+  }
+
+  // Example Response
+  "result": {
+    "applied": 2,
+    "failed": 0,
+    "rolledBack": false,
+    "results": [
+      { "index": 0, "op": "rename_function", "ok": true, "error": null, "result": { "name": "main", "address": "0x401000" } },
+      { "index": 1, "op": "set_function_comment", "ok": true, "error": null, "result": { "name": "main", "address": "0x401000" } }
+    ]
+  }
+  ```
+  `applied` counts the operations that succeeded, `failed` the ones that did not, and `rolledBack` is `true` when a failure aborted the batch and nothing was applied. Each entry of `results` carries the `index` of the operation, its `op`, whether it worked (`ok`), the `error` message when it did not, and the `result` of the operation when it did.
+
+| `op` | Arguments |
+| --- | --- |
+| `rename_function` | `address`, `new_name` |
+| `set_function_comment` | `address`, `comment` |
+| `set_function_signature` | `address`, `signature` |
+| `create_function` | `address`, `name` |
+| `delete_function` | `address` |
+| `rename_data` | `address`, `name` |
+| `set_data_type` | `address`, `data_type` |
+| `rename_symbol` | `address`, `new_name` |
+| `delete_symbol` | `address` |
+| `create_struct` | `name`, `category`, `size`, `description` |
+| `add_struct_field` | `struct_name`, `field_name`, `field_type`, `offset`, `comment` |
+| `delete_struct` | `name` |
+| `set_comment` | `address`, `comment_type`, `comment` |
+| `write_memory` | `address`, `bytes` |
+
+  Addresses accept the same forms as every other endpoint (`0x401000`, bare hex, `space::offset`); `comment_type` is one of `plate`, `pre`, `post`, `eol`, `repeatable`; `write_memory` takes the bytes as a hex string.
+
+### Programs by Id
+
+The programs of the project, addressed by id instead of by name.
+
+- **`GET /programs`**: List the programs in the project, with pagination.
+  - Query Parameters:
+    - `?project=[name]`: only the programs of that project — the **exact** project name.
+    - `?name_contains=[text]`: only the programs whose name contains that text (case-insensitive).
+    - `?offset=`, `?limit=`: the page.
+  - Each entry carries `name`, `path`, `contentType`, `version`, `readOnly`, `project`, the `programId` and `isOpen` — whether the program is currently open.
+  ```json
+  // Example Response Fragment
+  "result": [
+    {
+      "name": "malware.exe",
+      "path": "/malware.exe",
+      "contentType": "Program",
+      "version": 3,
+      "readOnly": false,
+      "project": "MyProject",
+      "programId": "MyProject:/malware.exe",
+      "isOpen": true
+    }
+  ]
+  ```
+- **`GET /programs/{id}`**: One program, by id. The id is `current`, a `programId` (`project:/path/file`), a project path (`/folder/file`) or a file name.
+  - The id `current` answers with the body of `GET /program`. An **open** program answers with the full program snapshot; a program that is only in the project answers with its file entry, because there is no `Program` object to inspect.
+  - `404 PROGRAM_NOT_FOUND` when the id resolves to nothing.
+- **`DELETE /programs/{id}`**: Close an open program.
+  - Query Parameters:
+    - `?force=true`: close it even when it has unsaved changes — they are discarded.
+  - `404 PROGRAM_NOT_OPEN` when the id is not an open program.
+  - `409 PROGRAM_HAS_UNSAVED_CHANGES` when the program has unsaved changes and `?force` was not given.
+  ```json
+  // Example Response
+  "result": { "closed": true, "programId": "MyProject:/malware.exe", "name": "malware.exe" }
+  ```
+
+### Undo and Redo
+
+The undo stack of the current program, so a session can be taken back as a unit.
+
+- **`GET /program/undo-state`**: What can be undone and redone.
+  ```json
+  // Example Response
+  "result": {
+    "canUndo": true,
+    "canRedo": false,
+    "undoName": "Rename Function",
+    "redoName": null,
+    "undoStack": ["Rename Function", "Set Function Comment"],
+    "redoStack": []
+  }
+  ```
+  The stack entries are the transaction names GhidraMCP writes, so they read as the list of the edits that can be taken back.
+- **`POST /program/undo?steps=[int]`**: Undo up to `steps` transactions (default: 1).
+- **`POST /program/redo?steps=[int]`**: Redo up to `steps` transactions (default: 1).
+  ```json
+  // Example Response
+  "result": { "undone": ["Rename Function"], "canUndo": false, "canRedo": true }
+  ```
+  The answer names the transactions that were applied (`undone` for an undo, `redone` for a redo) and says what can be undone or redone now. It stops early when the stack runs out.
 
 ## Design Considerations for AI Usage
 

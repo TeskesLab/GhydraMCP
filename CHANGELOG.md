@@ -6,6 +6,88 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+### Added
+
+- Decompile/patch loop: `POST /functions/{address}/patch` assembles replacement
+  instructions through Ghidra's assembler and answers with the bytes it would
+  write. An absent `dryRun` previews and writes nothing; applying requires an
+  explicit `"dryRun": false`.
+- Reviewable decompilation: `POST /functions/{address}/decompile/snapshot` stores
+  a decompilation with its SHA-256, and `GET /functions/{address}/decompile/diff`
+  answers with the line diff against it (422 `DECOMPILE_FAILED` when the function
+  cannot be decompiled, 404 `SNAPSHOT_NOT_FOUND` without a stored snapshot).
+- Background decompilation: `POST /functions/{address}/decompile/jobs` returns a
+  job id, `GET /decompile/jobs/{jobId}` polls it and
+  `POST /decompile/jobs/{jobId}/cancel` asks it to stop, so a long decompilation
+  no longer holds a request open.
+- `GET /functions/{address}/struct-suggestions` groups the decompiler's memory
+  accesses by base pointer and answers with the struct layout they suggest.
+- Per-request decompiler options on the decompile endpoints: `style`,
+  `syntax_tree` and `with_addresses`, with the matching `style`, `syntaxTree` and
+  `addressMap` fields in the response.
+- `GET /search` searches functions, symbols, strings, comments and bytes in one
+  ranked query, with a per-kind cap so a broad match in one kind cannot hide the
+  others.
+- `POST /batch` applies many analysis edits in a single transaction; with the
+  default `stopOnError` the first failure rolls the whole batch back and the
+  answer carries the per-operation results.
+- `GET /programs/{id}` and `DELETE /programs/{id}` address a program by
+  `current`, `programId`, project path or file name; `GET /programs` gained the
+  `project` and `name_contains` filters, pagination, and `programId`/`project`/
+  `isOpen` per entry.
+- Undo/redo of the analysis database: `GET /program/undo-state`,
+  `POST /program/undo` and `POST /program/redo`, with the transaction names of the
+  undo stack.
+- Optional bearer-token auth: with `GHYDRA_AUTH_TOKEN` or
+  `-Dghidra.mcp.auth.token` set, every request must carry
+  `Authorization: Bearer <token>` (the `OPTIONS` preflight stays exempt), and
+  `GET /capabilities` reports `features.auth`.
+- CLI: `ghydra search query`, `ghydra batch run`,
+  `ghydra program undo-state|undo|redo`, `ghydra functions
+  patch|snapshot|diff|decompile-job|job-status|job-cancel|struct-suggestions`,
+  `--with-addresses` on `ghydra functions decompile`, `--name-contains` on
+  `ghydra project list-programs` and `--force` on `ghydra project delete-program`.
+  The CLI sends the bearer token when `GHYDRA_AUTH_TOKEN` is set.
+- MCP: `search_query`, `batch_run`, `functions_patch`, `functions_snapshot`,
+  `functions_diff`, `functions_job_start`, `functions_job_status`,
+  `functions_job_cancel`, `functions_struct_suggestions`, `program_undo_state`,
+  `program_undo` and `program_redo`; `functions_decompile`, `programs_list` and
+  `programs_delete` gained `with_addresses`, `name_contains` and `force`.
+
+### Fixed
+
+- A failure that carries its own HTTP status (404, 400, 409, 503) keeps it when it
+  happens inside a transaction, instead of being answered as 409
+  `TRANSACTION_FAILED` — adding a field to a struct that does not exist is 404
+  again.
+- The decompiler's syntax tree is no longer switched off for requests that do not
+  ask for it: with it off the decompiler returned a `HighFunction` with no pcode
+  operations, which emptied `GET /functions/{address}/pcode` and made
+  `/struct-suggestions` answer with no suggestions.
+- Pagination links keep the filters of the collection and no longer append a
+  second `?` to a path that already carries a query string, so a `next` link no
+  longer re-serves the first page or silently drops a filter.
+- Cross-reference queries intersect `to_addr` and `from_addr` instead of
+  answering with whatever the first filter produced.
+- A decompilation whose C output is missing answers with a failure body instead
+  of a 500, and a timeout, a cancellation or a transient decompiler failure is no
+  longer cached as if it were a result.
+- Memory disassembly and cross-reference listings answer with the real
+  `meta.total`, a `meta.truncated` flag and working `next` links.
+- A partially started HTTP server is stopped and its decompiler disposed when the
+  start fails, so a failed instance no longer leaks a bound port and a native
+  decompiler process.
+
+### Changed
+
+- CORS is now opt-in: no `Access-Control-*` header is sent unless
+  `GHYDRA_CORS_ORIGIN` or `-Dghidra.mcp.cors.origin` names an origin. A wildcard
+  origin, together with the preflight route, let any web page issue cross-origin
+  writes to an instance that has no token configured.
+- The 500 handler answers with a generic message instead of the raw exception
+  text, which could name internal classes, fields and filesystem paths; the detail
+  stays in the Ghidra log and the response keeps the request id for correlation.
+
 ## [3.4.0] - 2026-11-27
 
 ### Added

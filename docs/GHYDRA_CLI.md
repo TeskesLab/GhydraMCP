@@ -18,7 +18,11 @@ A command-line interface for GhydraMCP that provides access to Ghidra's reverse 
   - [Instances Commands](#instances-commands)
   - [Scripts Commands](#scripts-commands)
   - [Functions Commands](#functions-commands)
+  - [Decompile, Patch and Review Commands](#decompile-patch-and-review-commands)
   - [The four composed commands](#the-four-composed-commands)
+  - [Search Commands](#search-commands)
+  - [Batch Commands](#batch-commands)
+  - [Program Undo Commands](#program-undo-commands)
   - [Raw Image Commands](#raw-image-commands)
   - [Kuna Commands](#kuna-commands)
 - [x64dbg Commands](#x64dbg-commands)
@@ -231,6 +235,10 @@ Example configuration:
 Environment variables:
 - `GHYDRA_HOST`: Override default Ghidra host
 - `GHYDRA_PORT`: Override default Ghidra port
+- `GHYDRA_AUTH_TOKEN`: Send `Authorization: Bearer <token>` with every request. The plugin only
+  demands a token when it was started with `GHYDRA_AUTH_TOKEN` (or
+  `-Dghidra.mcp.auth.token`); with no token configured the API stays open, so nothing is sent
+  and an open server is not answered with a 401. The token is never logged.
 - `GHYDRA_KUNA`: Enable the Kuna decompiler integration (`1`, `true`, `yes`, `on`)
 - `GHYDRA_KUNA_PATH`: Path to the `kuna` executable
 - `GHYDRA_KUNA_TIMEOUT`: Timeout in seconds for a Kuna call (default: 900)
@@ -311,6 +319,7 @@ ghydra functions decompile --name main
 ghydra functions decompile --address 0x401000
 ghydra functions decompile --name main --start-line 10 --end-line 20
 ghydra functions decompile --name main --max-lines 50
+ghydra functions decompile --name main --with-addresses   # the address behind every line
 
 # Disassemble function
 ghydra functions disassemble --name main
@@ -348,6 +357,58 @@ ghydra functions set-comment --address 0x401000 --comment "Main entry point"
 > `set-variable` is the single command for renaming or retyping a local variable. (The older
 > `update-variable`, which required `--address` and used `--variable-name`/`--new-data-type`,
 > was removed in 3.0.0 — use `set-variable`, which also accepts `--name`.)
+
+`--with-addresses` adds a map from the decompiler's line number to the address of the
+instruction behind that line, so a statement in the C can be pointed at the exact
+instruction it came from. It is only sent when the flag is given, so an answer that does
+not ask for it stays exactly what it was.
+
+### Decompile, Patch and Review Commands
+
+Assemble replacement instructions, keep a snapshot of a decompilation to diff against
+later, run a decompilation in the background and read the struct layout a function's
+accesses suggest.
+
+```bash
+# Preview the bytes an assembly would write (nothing is written)
+ghydra functions patch --address 0x401000 --assembly "mov eax, 1"
+
+# Write them (--apply is what writes; the preview is the default)
+ghydra functions patch --address 0x401000 --assembly "mov eax, 1" --apply
+
+# Store the current decompilation as a snapshot
+ghydra functions snapshot --address 0x401000
+
+# Compare the current decompilation with that snapshot
+ghydra functions diff --address 0x401000
+ghydra functions diff --address 0x401000 --context 10
+
+# Start a decompilation in the background and follow it
+ghydra functions decompile-job --address 0x401000
+ghydra functions job-status --job-id 42
+ghydra functions job-cancel --job-id 42
+
+# The struct layout the accesses of the function suggest
+ghydra functions struct-suggestions --address 0x401000
+```
+
+| Command | Endpoint | Notes |
+| --- | --- | --- |
+| `ghydra functions patch --address --assembly` | `POST /functions/{address}/patch` | **previews by default**: the bytes are only written with `--apply`, and the answer carries the bytes before and after |
+| `ghydra functions snapshot --address` | `POST /functions/{address}/decompile/snapshot` | stores the decompilation and its SHA-256; `--style`, `--syntax-tree` and `--with-addresses` choose the decompiler options |
+| `ghydra functions diff --address` | `GET /functions/{address}/decompile/diff` | the line diff against the stored snapshot; `--context` (default 3) is how many unchanged lines are kept around a change |
+| `ghydra functions decompile-job --address` | `POST /functions/{address}/decompile/jobs` | answers `202` with the job id; the decompilation runs on the server, so a long function does not hold the request open |
+| `ghydra functions job-status --job-id` | `GET /decompile/jobs/{jobId}` | the status is `running`, `cancelling`, `done` or `failed` |
+| `ghydra functions job-cancel --job-id` | `POST /decompile/jobs/{jobId}/cancel` | asks a running job to stop |
+| `ghydra functions struct-suggestions --address` | `GET /functions/{address}/struct-suggestions` | the accesses grouped by base pointer; a function the decompiler could not decompile is a 404 |
+
+`patch` sends `dryRun` **always and explicitly**: the server treats an absent flag as a
+dry run, so only `--apply` (`"dryRun": false`) writes the bytes. `snapshot`, `diff` and
+`decompile-job` also take `--timeout` (the decompiler timeout in seconds), `--style`,
+`--syntax-tree` and `--with-addresses`; `struct-suggestions` takes `--timeout`.
+
+`--assembly` takes **one instruction per line**, so a multi-line value needs a real newline
+in it (in bash: `--assembly $'mov eax, 1\nret'`).
 
 ### The four composed commands
 
@@ -404,6 +465,82 @@ ghydra analysis overview
 | `ghydra analysis callees ADDR` | `GET /analysis/callees/{address}` | the functions this one calls; `--offset` and `--limit` take a page |
 | `ghydra functions analyze --name/--address` | several | one call that gathers the function, its decompilation, its callers, its callees and its references |
 | `ghydra analysis overview` | several | the program, its segments, its counts and its imports |
+
+### Search Commands
+
+One query across functions, symbols, strings, comments and bytes.
+
+```bash
+# Search everything
+ghydra search query "malloc"
+
+# Only one kind
+ghydra search query "http" --kind strings
+
+# Several kinds and a shorter page
+ghydra search query "flag" --kind functions --kind symbols --limit 20
+```
+
+| Option | What it is |
+| --- | --- |
+| `--kind` | one of `functions`, `symbols`, `strings`, `comments`, `bytes`; repeat it for more than one. Without it every kind is searched |
+| `--limit` | how many hits to return (default: 100) |
+
+Backs `GET /search`. The hits come back **ranked** — an exact name match first, then a
+prefix, then a substring — and the answer says how many of them each kind contributed. The
+kind is checked before the request, so a typo is caught locally and costs no round trip.
+
+### Batch Commands
+
+Many analysis edits in one transaction, so the whole set can be taken back as a unit.
+
+```bash
+# A file with the operations
+ghydra batch run --file ops.json
+
+# One operation inline
+ghydra batch run --op rename_function --arg address=401000 --arg new_name=main
+
+# Keep going after a failure instead of rolling the whole batch back
+ghydra batch run --file ops.json --no-stop-on-error
+```
+
+| Option | What it is |
+| --- | --- |
+| `--file` | a JSON file with the operations: a list, or an object with an `operations` list and an optional `stopOnError` |
+| `--op` | one operation to apply inline (e.g. `rename_function`) |
+| `--arg` | an argument of the inline operation, as `key=value`; repeat it for more |
+| `--stop-on-error` / `--no-stop-on-error` | roll the whole batch back on the first failure (the default) or keep going |
+
+Backs `POST /batch`. The file and the inline operation can be given together — they are
+applied in that order. `--stop-on-error` wins over the file; without either the server
+default applies (stop on the first failure). The server accepts at most **500** operations
+per batch.
+
+### Program Undo Commands
+
+The undo stack of the current program.
+
+```bash
+# What can be undone and redone
+ghydra program undo-state
+
+# Take one edit back, or three
+ghydra program undo
+ghydra program undo --steps 3
+
+# Put them back
+ghydra program redo
+ghydra program redo --steps 3
+```
+
+| Option | What it is |
+| --- | --- |
+| `--steps` | how many transactions to undo or redo (default: 1) |
+
+Backs `GET /program/undo-state`, `POST /program/undo` and `POST /program/redo`. The stack
+entries are the transaction names GhidraMCP writes, so `undo-state` reads as the list of
+the edits that can be taken back.
 
 ### Raw Image Commands
 
@@ -1032,6 +1169,21 @@ def project():
 # Options: --path
 # Endpoint: POST /project/open
 ```
+
+The program listing and the closing of a program gained one filter and one flag:
+
+```bash
+# Only the programs whose name contains this text
+ghydra project list-programs --name-contains malware
+
+# Close a program that has unsaved changes (they are discarded)
+ghydra project delete-program --force
+```
+
+| Option | What it is |
+| --- | --- |
+| `--name-contains` (on `list-programs`) | only the programs whose name contains this text (case-insensitive). The answer carries the `programId`, the project and whether the program is open |
+| `--force` (on `delete-program`) | close the program even when it has unsaved changes, discarding them. Without it the server answers `409 PROGRAM_HAS_UNSAVED_CHANGES`; save the program first |
 
 ## Implementation Pattern
 

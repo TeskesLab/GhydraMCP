@@ -4,6 +4,7 @@ import eu.starsong.ghidra.api.ApiConstants;
 import eu.starsong.ghidra.connection.ConnectionProfiles;
 import eu.starsong.ghidra.hateoas.Response;
 import eu.starsong.ghidra.middleware.AuditTrail;
+import eu.starsong.ghidra.middleware.AuthHandler;
 import eu.starsong.ghidra.middleware.CorsHandler;
 import eu.starsong.ghidra.middleware.ReadOnlyGuard;
 import eu.starsong.ghidra.middleware.ErrorHandler;
@@ -196,7 +197,17 @@ public class GhydraServer {
     // -------------------------------------------------------------------------
 
     private void configureMiddleware() {
+        // Authentication runs first, so an unauthenticated request never reaches a handler
+        // (and never gets CORS headers). It is a no-op unless a token is configured.
+        app.before(new AuthHandler());
         app.before(new CorsHandler());
+
+        // Answer CORS preflight explicitly: without an OPTIONS route Javalin answers 404,
+        // and a browser only treats a 2xx preflight as success, so every cross-origin
+        // POST/PATCH/DELETE (and any GET carrying X-Request-ID) was blocked before it was
+        // ever sent. The before-handler above has already set the Allow-* headers.
+        app.options("/*", ctx -> ctx.status(HttpStatus.NO_CONTENT));
+
         app.before(ctx -> {
             synchronized (lifecycle) {
                 if (!stopping) {
@@ -246,6 +257,19 @@ public class GhydraServer {
 
         app.exception(NotFoundException.class, (e, ctx) -> {
             ctx.status(HttpStatus.NOT_FOUND);
+            ctx.json(Response.error(ctx, port, e.errorCode(), e.getMessage()).build());
+        });
+
+        // Thrown by the optional token auth when the bearer token is missing or wrong.
+        app.exception(UnauthorizedException.class, (e, ctx) -> {
+            ctx.status(HttpStatus.UNAUTHORIZED);
+            ctx.json(Response.error(ctx, port, "AUTH_TOKEN_REQUIRED", e.getMessage()).build());
+        });
+
+        // The request is well formed but the current program state refuses it (for
+        // example closing a program that has unsaved changes).
+        app.exception(ConflictException.class, (e, ctx) -> {
+            ctx.status(HttpStatus.CONFLICT);
             ctx.json(Response.error(ctx, port, e.errorCode(), e.getMessage()).build());
         });
 
@@ -394,6 +418,34 @@ public class GhydraServer {
      */
     public static class HeadlessException extends RuntimeException {
         public HeadlessException(String message) {
+            super(message);
+        }
+    }
+
+    /**
+     * The request is well formed, but the current state of the program refuses it
+     * (a program with unsaved changes, a type that is still referenced, ...).
+     */
+    public static class ConflictException extends RuntimeException {
+        private final String errorCode;
+
+        public ConflictException(String message) {
+            this(message, "CONFLICT");
+        }
+
+        public ConflictException(String message, String errorCode) {
+            super(message);
+            this.errorCode = errorCode;
+        }
+
+        public String errorCode() {
+            return errorCode;
+        }
+    }
+
+    /** Thrown by the optional token auth when the bearer token is missing or wrong. */
+    public static class UnauthorizedException extends RuntimeException {
+        public UnauthorizedException(String message) {
             super(message);
         }
     }

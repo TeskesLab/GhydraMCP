@@ -141,6 +141,8 @@ public class ScriptService {
         File dir = GhidraScriptUtil.getUserScriptDirectory().getFile(false);
         Path temporaryDirectory = null;
         File scriptFile = null;
+        File classFile = null;
+        boolean classExisted = false;
         try {
             Files.createDirectories(dir.toPath());
             // Python filenames must not overwrite scripts in the user's directory,
@@ -152,6 +154,19 @@ public class ScriptService {
                 temporaryDirectory != null ? temporaryDirectory.toFile() : dir,
                 stem + extensionFor(lang));
             if (temporaryDirectory == null) {
+                // Never overwrite a script the user already keeps in this folder: the
+                // cleanup below removes the file, which would destroy the user's source.
+                if (target.exists()) {
+                    throw new IllegalArgumentException(
+                        "A script named " + target.getName() + " already exists in the user script "
+                            + "directory; declare a different class name or run the existing script "
+                            + "by name");
+                }
+                // The Java provider may leave a class file beside the source. Remember
+                // whether one was already there so the cleanup never removes a class file
+                // the user owns.
+                classFile = new File(dir, stem + ".class");
+                classExisted = classFile.exists();
                 Files.createFile(target.toPath());
             }
             scriptFile = target;
@@ -170,6 +185,10 @@ public class ScriptService {
                 }
             } else if (scriptFile != null) {
                 scriptFile.delete();
+                if (classFile != null && !classExisted) {
+                    // Only ever remove a class file this run created.
+                    classFile.delete();
+                }
             }
         }
     }

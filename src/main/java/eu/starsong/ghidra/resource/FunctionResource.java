@@ -14,13 +14,18 @@ import eu.starsong.ghidra.server.Resource;
 import eu.starsong.ghidra.service.DecompilerService;
 import eu.starsong.ghidra.service.FunctionService;
 import eu.starsong.ghidra.service.FunctionService.FunctionFilter;
+import eu.starsong.ghidra.service.PatchService;
+import eu.starsong.ghidra.service.SnapshotService;
+import eu.starsong.ghidra.service.StructSuggestionService;
 import eu.starsong.ghidra.util.GhidraSwing;
 import eu.starsong.ghidra.util.GhidraUtil;
 import ghidra.program.model.listing.Function;
+import ghidra.program.model.pcode.HighFunction;
 
 import io.javalin.Javalin;
 import io.javalin.http.Context;
 
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -37,6 +42,10 @@ public class FunctionResource implements Resource {
 
     private final FunctionService functionService;
     private final DecompilerService decompilerService;
+    private final PatchService patchService = new PatchService();
+    private final StructSuggestionService structSuggestionService = new StructSuggestionService();
+    /** The stored decompilations the snapshot/diff endpoints compare against. */
+    private final SnapshotService snapshotService = new SnapshotService();
 
     public FunctionResource() {
         this.functionService = new FunctionService();
@@ -63,6 +72,16 @@ public class FunctionResource implements Resource {
         app.patch("/functions/{address}/variables/{varName}", ctx -> updateVariable(contextFactory.apply(ctx)));
         app.get("/functions/{address}/cfg", ctx -> cfg(contextFactory.apply(ctx)));
         app.get("/functions/{address}/pcode", ctx -> pcode(contextFactory.apply(ctx)));
+
+        // Recompile / review tooling: assemble, snapshot, diff, background jobs and the
+        // struct layout a function suggests.
+        app.post("/functions/{address}/patch", ctx -> patch(contextFactory.apply(ctx)));
+        app.post("/functions/{address}/decompile/snapshot", ctx -> snapshot(contextFactory.apply(ctx)));
+        app.get("/functions/{address}/decompile/diff", ctx -> snapshotDiff(contextFactory.apply(ctx)));
+        app.post("/functions/{address}/decompile/jobs", ctx -> startJob(contextFactory.apply(ctx)));
+        app.get("/functions/{address}/struct-suggestions", ctx -> structSuggestions(contextFactory.apply(ctx)));
+        app.get("/decompile/jobs/{jobId}", ctx -> jobStatus(contextFactory.apply(ctx)));
+        app.post("/decompile/jobs/{jobId}/cancel", ctx -> cancelJob(contextFactory.apply(ctx)));
 
         // By-name routes
         app.get("/functions/by-name/{name}", ctx -> getByName(contextFactory.apply(ctx)));
@@ -118,8 +137,18 @@ public class FunctionResource implements Resource {
 
         var page = functionService.list(program, filter, pagination.offset(),
             pagination.limit(), pagination.counted());
+        // Keep the active filters in the pagination links, or next/prev silently returns
+        // the unfiltered collection.
+        String basePath = Paginator.withFilters("/functions",
+            "name", ctx.queryParam("name"),
+            "name_contains", ctx.queryParam("name_contains"),
+            "name_matches_regex", ctx.queryParam("name_matches_regex"),
+            "is_external", ctx.queryParam("is_external"),
+            "is_thunk", ctx.queryParam("is_thunk"),
+            "addr_min", ctx.queryParam("addr_min"),
+            "addr_max", ctx.queryParam("addr_max"));
         var result = new PaginatedResult<>(page.items(), page.total(), pagination.offset(),
-            pagination.limit(), "/functions", pagination.counted())
+            pagination.limit(), basePath, pagination.counted())
             .withItemLinks(fn -> Links.builder()
                 .self("/functions/{}", fn.address())
                 .link("decompile", "/functions/{}/decompile", fn.address())
@@ -155,11 +184,26 @@ public class FunctionResource implements Resource {
         var program = ctx.requireProgram();
         String address = ctx.pathParam("address");
         int timeout = ctx.queryParamAsInt("timeout", 60);
-        DecompileResultDto result = decompilerService.decompile(program, address, timeout);
+        DecompileResultDto result = decompilerService.decompile(program, address, timeout, decompileOptions(ctx));
         ctx.json(Response.ok(ctx.ctx(), ctx.port(), result)
             .self("/functions/{}/decompile", address)
             .link("function", "/functions/{}", address)
+            .link("pcode", "/functions/{}/pcode", address)
             .build());
+    }
+
+    /**
+     * The per-request decompiler options: {@code ?style=}, {@code ?syntax_tree=} and
+     * {@code ?with_addresses=}.
+     */
+    private DecompilerService.Options decompileOptions(GhidraContext ctx) {
+        String style = ctx.queryParam("style");
+        boolean syntaxTree = "true".equalsIgnoreCase(ctx.queryParam("syntax_tree"))
+            || "1".equals(ctx.queryParam("syntax_tree"));
+        boolean withAddresses = "true".equalsIgnoreCase(ctx.queryParam("with_addresses"))
+            || "1".equals(ctx.queryParam("with_addresses"));
+        return new DecompilerService.Options(
+            style != null && !style.isEmpty() ? style : null, syntaxTree, withAddresses);
     }
 
     /**
@@ -207,11 +251,221 @@ public class FunctionResource implements Resource {
         var program = ctx.requireProgram();
         String name = ctx.pathParam("name");
         int timeout = ctx.queryParamAsInt("timeout", 60);
-        DecompileResultDto result = decompilerService.decompileByName(program, name, timeout);
+        DecompileResultDto result = decompilerService.decompileByName(program, name, timeout,
+            decompileOptions(ctx));
         ctx.json(Response.ok(ctx.ctx(), ctx.port(), result)
             .self("/functions/by-name/{}/decompile", name)
             .link("function", "/functions/by-name/{}", name)
+            .link("pcode", "/functions/by-name/{}/pcode", name)
             .build());
+    }
+
+    // -------------------------------------------------------------------------
+    // Patch, snapshot, diff, background jobs, struct suggestions
+    // -------------------------------------------------------------------------
+
+    /**
+     * POST /functions/{address}/patch - Assemble replacement instructions at an address.
+     *
+     * <p>Body: {@code {"assembly": "mov eax, 1", "dryRun": true}}. A dry run assembles
+     * without touching the program and returns the before/after bytes; applying writes them
+     * in one transaction and re-creates the instructions.
+     */
+    private void patch(GhidraContext ctx) {
+        var program = ctx.requireProgram();
+        String address = ctx.pathParam("address");
+        PatchRequest req = ctx.bodyAsClass(PatchRequest.class);
+        boolean dryRun = PatchService.resolveDryRun(req.dryRun);
+        try {
+            PatchService.PatchResult result = patchService.patch(program, address, req.assembly, dryRun);
+            ctx.json(Response.ok(ctx.ctx(), ctx.port(), result)
+                .self("/functions/{}/patch", address)
+                .link("function", "/functions/{}", address)
+                .link("decompile", "/functions/{}/decompile", address)
+                .build());
+        } catch (RuntimeException e) {
+            throw e;
+        } catch (Exception e) {
+            throw new RuntimeException("Failed to patch: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * POST /functions/{address}/decompile/snapshot - Store the current decompilation.
+     *
+     * <p>The snapshot keeps the text and its SHA-256, so a later diff can say "unchanged"
+     * without comparing the text.
+     */
+    private void snapshot(GhidraContext ctx) {
+        var program = ctx.requireProgram();
+        String address = ctx.pathParam("address");
+        int timeout = ctx.queryParamAsInt("timeout", 60);
+        DecompileResultDto decompiled = decompilerService.decompile(program, address, timeout,
+            decompileOptions(ctx));
+        if (!decompiled.success()) {
+            // The request was fine; the function could not be decompiled, so there is
+            // nothing to snapshot. That is 422, not 500.
+            ctx.status(422); // Unprocessable Content: the function could not be decompiled
+            ctx.json(Response.error(ctx.ctx(), ctx.port(), "DECOMPILE_FAILED",
+                    decompiled.errorMessage() != null ? decompiled.errorMessage()
+                        : "Decompilation did not complete").build());
+            return;
+        }
+        SnapshotService.Snapshot stored = snapshotService.take(programKey(program),
+            decompiled.functionName(), decompiled.functionAddress(), decompiled.decompilation());
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("functionName", stored.functionName());
+        body.put("functionAddress", stored.functionAddress());
+        body.put("hash", stored.hash());
+        body.put("timestamp", stored.timestamp());
+        body.put("lines", stored.code() == null ? 0 : stored.code().split("\n", -1).length);
+        ctx.json(Response.ok(ctx.ctx(), ctx.port(), body)
+            .self("/functions/{}/decompile/snapshot", address)
+            .link("diff", "/functions/{}/decompile/diff", address)
+            .link("function", "/functions/{}", address)
+            .build());
+    }
+
+    /**
+     * GET /functions/{address}/decompile/diff - Diff the current decompilation against
+     * the stored snapshot.
+     */
+    private void snapshotDiff(GhidraContext ctx) {
+        var program = ctx.requireProgram();
+        String address = ctx.pathParam("address");
+        Function fn = functionService.requireFunctionByAddress(program, address);
+        int context = Math.max(0, ctx.queryParamAsInt("context", 3));
+        int timeout = ctx.queryParamAsInt("timeout", 60);
+
+        SnapshotService.Snapshot previous = snapshotService
+            .get(programKey(program), fn.getEntryPoint().toString())
+            .orElseThrow(() -> new NotFoundException(
+                "No snapshot stored for this function; take one with "
+                    + "POST /functions/{address}/decompile/snapshot", "SNAPSHOT_NOT_FOUND"));
+
+        DecompileResultDto decompiled = decompilerService.decompile(program, address, timeout,
+            decompileOptions(ctx));
+        if (!decompiled.success()) {
+            // The request was fine; the function could not be decompiled, so there is
+            // nothing to diff. That is 422, not 500.
+            ctx.status(422); // Unprocessable Content: the function could not be decompiled
+            ctx.json(Response.error(ctx.ctx(), ctx.port(), "DECOMPILE_FAILED",
+                    decompiled.errorMessage() != null ? decompiled.errorMessage()
+                        : "Decompilation did not complete").build());
+            return;
+        }
+        Map<String, Object> diff = snapshotService.diff(previous, decompiled.decompilation(), context);
+        ctx.json(Response.ok(ctx.ctx(), ctx.port(), diff)
+            .self("/functions/{}/decompile/diff", address)
+            .link("snapshot", "/functions/{}/decompile/snapshot", address)
+            .link("function", "/functions/{}", address)
+            .build());
+    }
+
+    /**
+     * POST /functions/{address}/decompile/jobs - Start a decompilation in the background.
+     */
+    private void startJob(GhidraContext ctx) {
+        var program = ctx.requireProgram();
+        String address = ctx.pathParam("address");
+        Function fn = functionService.requireFunctionByAddress(program, address);
+        int timeout = ctx.queryParamAsInt("timeout", 60);
+
+        DecompilerService.Job job = decompilerService.startJob(program, fn, timeout,
+            decompileOptions(ctx));
+
+        ctx.status(202);
+        ctx.json(Response.ok(ctx.ctx(), ctx.port(), jobPayload(job))
+            .self("/decompile/jobs/{}", job.id())
+            .linkWithMethod("cancel", "/decompile/jobs/{}/cancel", "POST", job.id())
+            .link("function", "/functions/{}", address)
+            .build());
+    }
+
+    /** GET /decompile/jobs/{jobId} - The state of a background decompilation. */
+    private void jobStatus(GhidraContext ctx) {
+        String jobId = ctx.pathParam("jobId");
+        DecompilerService.Job job = decompilerService.getJob(jobId);
+        if (job == null) {
+            throw new NotFoundException("Unknown decompile job: " + jobId, "JOB_NOT_FOUND");
+        }
+        ctx.json(Response.ok(ctx.ctx(), ctx.port(), jobPayload(job))
+            .self("/decompile/jobs/{}", jobId)
+            .linkWithMethod("cancel", "/decompile/jobs/{}/cancel", "POST", jobId)
+            .build());
+    }
+
+    /** POST /decompile/jobs/{jobId}/cancel - Ask a background decompilation to stop. */
+    private void cancelJob(GhidraContext ctx) {
+        String jobId = ctx.pathParam("jobId");
+        if (!decompilerService.cancelJob(jobId)) {
+            throw new NotFoundException("Unknown decompile job: " + jobId, "JOB_NOT_FOUND");
+        }
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("jobId", jobId);
+        body.put("cancelRequested", true);
+        ctx.json(Response.ok(ctx.ctx(), ctx.port(), body)
+            .self("/decompile/jobs/{}/cancel", jobId)
+            .link("job", "/decompile/jobs/{}", jobId)
+            .build());
+    }
+
+    private Map<String, Object> jobPayload(DecompilerService.Job job) {
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("jobId", job.id());
+        String status;
+        if (!job.isDone()) {
+            status = job.isCancelled() ? "cancelling" : "running";
+        } else if (job.error() != null) {
+            status = "failed";
+        } else {
+            status = "done";
+        }
+        payload.put("status", status);
+        if (job.isDone()) {
+            if (job.error() != null) {
+                payload.put("error", job.error());
+            }
+            if (job.result() != null) {
+                payload.put("result", job.result());
+            }
+        }
+        return payload;
+    }
+
+    /**
+     * GET /functions/{address}/struct-suggestions - The struct layout the function's
+     * memory accesses suggest.
+     */
+    private void structSuggestions(GhidraContext ctx) {
+        var program = ctx.requireProgram();
+        String address = ctx.pathParam("address");
+        Function fn = functionService.requireFunctionByAddress(program, address);
+        int timeout = ctx.queryParamAsInt("timeout", 60);
+
+        HighFunction highFunction = decompilerService.getHighFunction(program, fn, timeout);
+        if (highFunction == null) {
+            throw new NotFoundException(
+                "No decompilation available for this function (the decompiler did not "
+                    + "complete), so there are no accesses to group", "NO_DECOMPILATION");
+        }
+        List<StructSuggestionService.Suggestion> suggestions =
+            structSuggestionService.suggest(highFunction);
+        Map<String, Object> body = new LinkedHashMap<>();
+        body.put("function", Map.of(
+            "name", fn.getName(),
+            "address", fn.getEntryPoint().toString()));
+        body.put("suggestions", suggestions);
+        ctx.json(Response.ok(ctx.ctx(), ctx.port(), body)
+            .self("/functions/{}/struct-suggestions", address)
+            .link("function", "/functions/{}", address)
+            .link("decompile", "/functions/{}/decompile", address)
+            .build());
+    }
+
+    /** The key the snapshots of a program are stored under. */
+    private String programKey(ghidra.program.model.listing.Program program) {
+        return program.getName() + "@" + program.getDomainFile().getPathname();
     }
 
     private void disassembly(GhidraContext ctx) {
@@ -497,5 +751,12 @@ public class FunctionResource implements Resource {
         public List<String> targets;
         public List<String> functions;  // alias: some callers spell it this way
         public Integer timeout;
+    }
+
+    private static class PatchRequest {
+        /** The assembly text, one instruction per line. */
+        public String assembly;
+        /** Default true: assemble and preview, write nothing. */
+        public Boolean dryRun;
     }
 }

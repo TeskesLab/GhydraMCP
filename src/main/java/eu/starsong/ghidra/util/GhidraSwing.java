@@ -148,6 +148,16 @@ public final class GhidraSwing {
         });
     }
 
+    /**
+     * Runs an operation that must execute on the Swing thread but is not a plain DB read
+     * (closing a program, undoing a transaction, for instance). Mechanically identical to
+     * {@link #runRead}; the separate name keeps call sites honest about what they are
+     * doing.
+     */
+    public static <T> T runOnEdt(ReadOperation<T> operation) {
+        return runRead(operation);
+    }
+
     public static class ReadException extends RuntimeException {
         public ReadException(String message, Throwable cause) {
             super(message, cause);

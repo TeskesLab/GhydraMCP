@@ -155,6 +155,9 @@ from . import (
     session,
     inspect,
     inspect_address,
+    search,
+    batch,
+    program,
 )
 
 from .stats import stats as stats_command
@@ -212,6 +215,9 @@ cli.add_command(target_group)
 cli.add_command(inspect_address.inspect_address)
 cli.add_command(connections_group)
 cli.add_command(repositories_group)
+cli.add_command(search.search)
+cli.add_command(batch.batch)
+cli.add_command(program.program)
 
 
 @cli.command('version')

@@ -113,6 +113,8 @@ public final class GhydraServerFactory {
             new ClassResource(),
             new NamespaceResource(),
             new ProjectResource(),
+            new SearchResource(),
+            new BatchResource(),
             new UiResource(),
             new ScriptResource(),
             new RawImageResource(),
@@ -120,7 +122,28 @@ public final class GhydraServerFactory {
             new DevResource(port)
         );
 
-        server.start();
+        try {
+            server.start();
+        } catch (RuntimeException e) {
+            // A partially started Javalin/Jetty keeps its threads and can keep the port
+            // bound, and the decompiler service owns a native process and a program
+            // listener: release both before the failure leaves this method, or the
+            // instance leaks a server that nobody can reach and a decompiler that
+            // nobody will dispose.
+            try {
+                server.stop();
+            } catch (Exception stopError) {
+                ghidra.util.Msg.warn(GhydraServerFactory.class,
+                    "Error stopping the partially started HTTP server on port " + port, stopError);
+            }
+            try {
+                decompilerService.dispose();
+            } catch (Exception disposeError) {
+                ghidra.util.Msg.warn(GhydraServerFactory.class,
+                    "Error disposing the decompiler service after a failed start", disposeError);
+            }
+            throw e;
+        }
         return new Handle(server, decompilerService, repositories);
     }
 }
