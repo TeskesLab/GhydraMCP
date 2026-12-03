@@ -510,7 +510,7 @@ ghydra batch run --file ops.json --no-stop-on-error
 | `--file` | a JSON file with the operations: a list, or an object with an `operations` list and an optional `stopOnError` |
 | `--op` | one operation to apply inline (e.g. `rename_function`) |
 | `--arg` | an argument of the inline operation, as `key=value`; repeat it for more |
-| `--stop-on-error` / `--no-stop-on-error` | roll the whole batch back on the first failure (the default) or keep going |
+| `--stop-on-error` / `--no-stop-on-error` | roll the whole batch back on the first failure (the default), or keep going with one transaction per operation |
 
 Backs `POST /batch`. The file and the inline operation can be given together — they are
 applied in that order. `--stop-on-error` wins over the file; without either the server

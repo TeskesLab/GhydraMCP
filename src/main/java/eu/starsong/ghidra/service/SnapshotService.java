@@ -86,8 +86,10 @@ public class SnapshotService {
      * plus counts. Both sides are capped so a pathological function cannot blow up memory.
      */
     public Map<String, Object> diff(Snapshot previous, String currentCode, int context) {
-        List<String> before = splitLines(previous.code());
-        List<String> after = splitLines(currentCode);
+        Lines beforeLines = splitLines(previous.code());
+        Lines afterLines = splitLines(currentCode);
+        List<String> before = beforeLines.lines();
+        List<String> after = afterLines.lines();
 
         int added = 0;
         int removed = 0;
@@ -156,7 +158,11 @@ public class SnapshotService {
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("added", added);
         result.put("removed", removed);
-        result.put("changed", added + removed > 0);
+        // The line tables are capped, so two decompilations that share their first
+        // MAX_DIFF_LINES lines and differ afterwards would otherwise be reported as unchanged
+        // while their hashes disagree. The full-content hashes decide, and the cap is stated.
+        result.put("changed", !previous.hash().equals(hashOf(currentCode)));
+        result.put("truncated", beforeLines.truncated() || afterLines.truncated());
         result.put("lines", lines);
         result.put("previousHash", previous.hash());
         result.put("currentHash", hashOf(currentCode));
@@ -177,17 +183,23 @@ public class SnapshotService {
         return entry;
     }
 
-    private List<String> splitLines(String code) {
+    /** A capped line table, and whether the cap cut anything off. */
+    private record Lines(List<String> lines, boolean truncated) {
+    }
+
+    private Lines splitLines(String code) {
         List<String> lines = new ArrayList<>();
+        boolean truncated = false;
         if (code == null) {
-            return lines;
+            return new Lines(lines, false);
         }
         for (String line : code.split("\n", -1)) {
             if (lines.size() >= MAX_DIFF_LINES) {
+                truncated = true;
                 break;
             }
             lines.add(line);
         }
-        return lines;
+        return new Lines(lines, truncated);
     }
 }

@@ -634,6 +634,7 @@ which lines changed.
     "added": 1,
     "removed": 1,
     "changed": true,
+    "truncated": false,
     "lines": [
       { "type": "equal", "text": "  int i = 0;", "beforeLine": 12, "afterLine": 12 },
       { "type": "remove", "text": "  local_8 = 0;", "beforeLine": 13 },
@@ -644,7 +645,7 @@ which lines changed.
     "previousTimestamp": 1672531200000
   }
   ```
-  Each line carries `type` (`equal`, `add` or `remove`), `text` and the line number it has in the snapshot (`beforeLine`) and in the current text (`afterLine`); a line that only exists on one side carries only that side's number. `changed` is `true` when anything was added or removed.
+  Each line carries `type` (`equal`, `add` or `remove`), `text` and the line number it has in the snapshot (`beforeLine`) and in the current text (`afterLine`); a line that only exists on one side carries only that side's number. `changed` compares the SHA-256 of the two full texts, so it is `true` even when the difference lies beyond the 5,000-line cap of the diff; `truncated` is `true` when either side hit that cap, in which case `lines` can be empty while `changed` is `true`.
   - `404 SNAPSHOT_NOT_FOUND` when no snapshot is stored for that function — take one first.
   - `422 DECOMPILE_FAILED` when the function cannot be decompiled now.
 
@@ -1578,7 +1579,7 @@ request and can be taken back as a unit.
 - **`POST /batch`**: Apply a batch of operations.
   - Request body:
     - `operations` (**required**): the list of operations, each an object with an `op` name and the arguments that op needs.
-    - `stopOnError` (optional, **default `true`**): with the default, the first failure rolls the whole batch back and nothing is applied. With `false` the batch keeps going and reports the failures per operation — but Ghidra does not roll a nested transaction back on its own, so an operation that fails half-way can leave its partial change behind. Use the default when atomicity matters.
+    - `stopOnError` (optional, **default `true`**): with the default the whole batch runs inside one transaction, so the first failure rolls everything back and nothing is applied. With `false` every operation runs in its own transaction and the batch keeps going, reporting the failures per operation; a failing operation rolls back only itself. Use the default when atomicity matters.
   - The batch is capped at **500 operations** (`limits.max_batch_operations` in `GET /capabilities`); more is a `400 BAD_REQUEST`.
   ```json
   // Example Request

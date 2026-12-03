@@ -463,9 +463,17 @@ public class FunctionResource implements Resource {
             .build());
     }
 
-    /** The key the snapshots of a program are stored under. */
+    /**
+     * The key the snapshots of a program are stored under.
+     *
+     * <p>The project name is part of it: two projects can hold the same file name and path,
+     * and the server can switch between them without restarting, so a name+path key would let
+     * a diff consume another program's baseline and a new snapshot would overwrite it.
+     */
     private String programKey(ghidra.program.model.listing.Program program) {
-        return program.getName() + "@" + program.getDomainFile().getPathname();
+        var file = program.getDomainFile();
+        String project = file.getProjectLocator() != null ? file.getProjectLocator().getName() : "";
+        return project + ":" + program.getName() + "@" + file.getPathname();
     }
 
     private void disassembly(GhidraContext ctx) {

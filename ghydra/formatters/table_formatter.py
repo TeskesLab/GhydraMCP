@@ -138,6 +138,37 @@ class TableFormatter(BaseFormatter):
         panel = Panel("\n".join(lines), title="Function Info", border_style="blue")
         return self._capture(panel)
 
+    def _address_map_table(self, result: Dict[str, Any]) -> Table | None:
+        """The map from a decompiled line to the address behind it.
+
+        The map travels only when the caller asked for it, so an answer that
+        does not carry one is rendered exactly as it was before. One row per
+        entry: the map of a big function is a list of hundreds of them, and a
+        blob of JSON would be worse to read than the code it belongs to.
+        """
+        if not isinstance(result, dict):
+            return None
+        entries = result.get("addressMap")
+        if not isinstance(entries, list) or not entries:
+            return None
+        rows = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            line = entry.get("line")
+            address = entry.get("address")
+            if line is None or address is None:
+                continue
+            rows.append((str(line), str(address)))
+        if not rows:
+            return None
+        table = Table(title=f"Addresses ({len(rows)} lines)", show_lines=False)
+        table.add_column("Line", style="cyan", no_wrap=True)
+        table.add_column("Address", style="green", no_wrap=True)
+        for line, address in rows:
+            table.add_row(escape(line), escape(address))
+        return table
+
     def format_decompiled_code(self, data: Dict[str, Any]) -> str:
         """Format decompiled code with syntax highlighting."""
         result = data.get("result", {})
@@ -178,7 +209,12 @@ class TableFormatter(BaseFormatter):
             word_wrap=False
         )
 
-        return self._capture(syntax)
+        # The map is asked for, not asked about: an answer without one is
+        # rendered exactly as it was before.
+        address_map = self._address_map_table(result)
+        if address_map is None:
+            return self._capture(syntax)
+        return self._capture(Group(syntax, address_map))
 
     def format_disassembly(self, data: Dict[str, Any]) -> str:
         """Format disassembly listing."""

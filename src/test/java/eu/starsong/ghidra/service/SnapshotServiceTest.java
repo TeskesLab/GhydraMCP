@@ -137,4 +137,40 @@ public class SnapshotServiceTest {
         // The oldest entries are dropped; the newest must still be there.
         assertTrue(service.get(PROGRAM, "0x40199").isPresent());
     }
+
+    /**
+     * The line tables are capped, so two decompilations that share their first
+     * MAX_DIFF_LINES lines and differ afterwards produce no diff lines at all. The answer
+     * must still say the code changed, and that the diff is capped.
+     */
+    @Test
+    public void aDifferenceBeyondTheCapIsStillReportedAsChanged() {
+        SnapshotService service = new SnapshotService();
+        StringBuilder shared = new StringBuilder();
+        for (int i = 0; i < 5000; i++) {
+            shared.append("line ").append(i).append('\n');
+        }
+        String before = shared.toString();
+        String after = shared + "the tail only one side has\n";
+        SnapshotService.Snapshot snapshot = service.take(PROGRAM, "main", "0x401000", before);
+
+        Map<String, Object> diff = service.diff(snapshot, after, 0);
+
+        assertEquals(true, diff.get("changed"));
+        assertEquals(true, diff.get("truncated"));
+        assertEquals(0, diff.get("added"));
+        assertEquals(0, diff.get("removed"));
+        assertFalse(snapshot.hash().equals(diff.get("currentHash")));
+    }
+
+    @Test
+    public void anUncappedDiffIsNotMarkedTruncated() {
+        SnapshotService service = new SnapshotService();
+        SnapshotService.Snapshot snapshot = service.take(PROGRAM, "main", "0x401000", "a\nb\n");
+
+        Map<String, Object> diff = service.diff(snapshot, "a\nc\n", 0);
+
+        assertEquals(false, diff.get("truncated"));
+        assertEquals(true, diff.get("changed"));
+    }
 }

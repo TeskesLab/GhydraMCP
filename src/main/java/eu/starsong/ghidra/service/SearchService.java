@@ -171,7 +171,10 @@ public class SearchService {
             if (symbol.getSymbolType() == SymbolType.FUNCTION) {
                 continue; // already covered by the function search
             }
-            String name = symbol.getName();
+            // API 3000 speaks fully-qualified names: a namespaced label is matched and
+            // returned with its namespace, the way the function search already does, so
+            // `net::state` is findable and two labels with the same leaf name stay distinct.
+            String name = symbol.getName(true);
             if (name != null && name.toLowerCase(Locale.ROOT).contains(needle)) {
                 String type = symbol.getSymbolType().toString();
                 hits.add(new Hit("symbol", name, symbol.getAddress().toString(), type,

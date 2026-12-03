@@ -74,7 +74,10 @@ public class PatchService {
 
         Assembler assembler = Assemblers.getAssembler(program);
         String[] lines = assembly.split("\\r?\\n");
-        byte[] after = assembleLines(assembler, address, lines);
+        // The program-backed assembler reads the database while it assembles (the equates
+        // behind the numeric symbols, the symbol table for symbolic operands), so the whole
+        // stage runs on the EDT like every other compound read.
+        byte[] after = GhidraSwing.runRead(() -> assembleLines(assembler, address, lines));
 
         byte[] before = GhidraSwing.runRead(() -> {
             // Memory.getBytes fills a caller-provided buffer; there is no (Address, int)
@@ -116,7 +119,11 @@ public class PatchService {
             }
             byte[] chunk;
             try {
-                chunk = assembler.assembleLine(cursor, line);
+                // The two-argument overload assembles in the language's DEFAULT context: a
+                // Thumb function in an ARM-default program would get ARM bytes, and applying
+                // them would overwrite more than the intended instruction. The program's own
+                // context registers at this address are what the listing would use.
+                chunk = assembler.assembleLine(cursor, line, assembler.getContextAt(cursor));
             } catch (AssemblySyntaxException | AssemblySemanticException e) {
                 throw new IllegalArgumentException("Cannot assemble '" + line + "': " + e.getMessage(), e);
             }

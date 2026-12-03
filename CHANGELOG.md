@@ -28,9 +28,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `GET /search` searches functions, symbols, strings, comments and bytes in one
   ranked query, with a per-kind cap so a broad match in one kind cannot hide the
   others.
-- `POST /batch` applies many analysis edits in a single transaction; with the
-  default `stopOnError` the first failure rolls the whole batch back and the
-  answer carries the per-operation results.
+- `POST /batch` applies many analysis edits; with the default `stopOnError` the
+  whole batch runs in one transaction and the first failure rolls it back, and with
+  `stopOnError=false` every operation runs in its own transaction so a failure stays
+  local to that operation. The answer carries the per-operation results.
 - `GET /programs/{id}` and `DELETE /programs/{id}` address a program by
   `current`, `programId`, project path or file name; `GET /programs` gained the
   `project` and `name_contains` filters, pagination, and `programId`/`project`/

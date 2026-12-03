@@ -66,6 +66,25 @@ DEFAULT_TIMEOUT = 900
 # The poll interval while waiting.
 POLL_INTERVAL = 0.25
 
+# The environment variable the bearer token travels in.
+ENV_AUTH_TOKEN = "GHYDRA_AUTH_TOKEN"
+
+
+def _auth_headers() -> Dict[str, str]:
+    """The headers a request to the plugin carries.
+
+    The plugin only asks for a token when it was started with one
+    (``GHYDRA_AUTH_TOKEN`` or ``-Dghidra.mcp.auth.token``); with no token the
+    API stays as open as it was before, and no header is sent at all - an
+    empty bearer token would only make that open server answer 401.
+
+    The variable is read on every request, so the value the environment
+    carries right now is the one that is used, and it never reaches a log, an
+    error message or an answer.
+    """
+    token = os.environ.get(ENV_AUTH_TOKEN)
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
 
 class HeadlessError(Exception):
     """A failure with a machine-readable code."""
@@ -477,12 +496,15 @@ def api_answers(host: str, port: int, timeout: float = 5.0) -> bool:
     """Whether the API answers on the port.
 
     The root is the cheapest endpoint that proves the server is up: it is
-    served before anything else has to be read from the program.
+    served before anything else has to be read from the program. The probe
+    carries the bearer token, so a worker that enforces one is not mistaken
+    for a worker that is not there yet.
     """
     import requests
 
     try:
-        response = requests.get(f"http://{host}:{int(port)}/", timeout=timeout)
+        response = requests.get(f"http://{host}:{int(port)}/", timeout=timeout,
+                                headers=_auth_headers())
     except Exception:
         return False
     return response.status_code == 200
@@ -925,8 +947,14 @@ class HeadlessRunner:
         """Call the worker using only opaque selection data; never echo native errors."""
         import requests
 
+        # The worker asks for the bearer token when it was started with one:
+        # a request without it is refused, and the refusal is indistinguishable
+        # from a worker that is not there.
+        headers = dict(kwargs.pop("headers", None) or {})
+        headers.update(_auth_headers())
         try:
-            response = getattr(requests, method)(self.instance.url + path, timeout=30, **kwargs)
+            response = getattr(requests, method)(self.instance.url + path, timeout=30,
+                                                 headers=headers, **kwargs)
             payload = response.json()
         except Exception:
             raise HeadlessError("The repository worker request could not be confirmed.",
@@ -1261,7 +1289,7 @@ class HeadlessRunner:
         try:
             response = requests.post(
                 f"http://{self.host}:{self.port}/program/save",
-                timeout=30)
+                timeout=30, headers=_auth_headers())
         except Exception as exc:
             self._note(f"the save request failed: {exc}")
             return False

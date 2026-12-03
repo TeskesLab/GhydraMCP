@@ -6,6 +6,7 @@ import eu.starsong.ghidra.hateoas.Response;
 import eu.starsong.ghidra.server.GhidraContext;
 import eu.starsong.ghidra.server.GhydraServer.ConflictException;
 import eu.starsong.ghidra.server.GhydraServer.NotFoundException;
+import eu.starsong.ghidra.server.ManagedProgramGuard;
 import eu.starsong.ghidra.server.Resource;
 import eu.starsong.ghidra.service.MemoryService;
 import eu.starsong.ghidra.service.SaveService;
@@ -313,7 +314,15 @@ public class ProgramResource implements Resource {
         final String closedId = programIdOf(toClose);
         final String closedName = toClose.getName();
 
-        boolean closed = GhidraSwing.runOnEdt(() -> pm.closeProgram(toClose, force));
+        boolean closed = GhidraSwing.runOnEdt(() -> {
+            // closeProgram(program, false) opens the modal "Save Program?" dialog when the
+            // program has unsaved changes, so the request would wait for a human instead of
+            // answering the promised 409. Refuse before the GUI operation is invoked.
+            if (!force && toClose.isChanged()) {
+                return false;
+            }
+            return pm.closeProgram(toClose, force);
+        });
         if (!closed) {
             throw new ConflictException(
                 "Program has unsaved changes; save it first or retry with ?force=true",
@@ -382,25 +391,27 @@ public class ProgramResource implements Resource {
     private Map<String, Object> applyUndoRedo(Program program, int steps, boolean undoDirection) {
         return GhidraSwing.runOnEdt(() -> {
             List<String> applied = new ArrayList<>();
-            try {
-                for (int i = 0; i < steps; i++) {
+            for (int i = 0; i < steps; i++) {
+                if (undoDirection ? !program.canUndo() : !program.canRedo()) {
+                    break;
+                }
+                // Undo and redo mutate the database without a transaction of their own, so the
+                // guard every write goes through (TransactionHelper) never runs for them: a
+                // repository program's read-only view, ownership and modal-dialog rules are
+                // enforced here, at the mutation's dispatch point, and outside the try below so
+                // the guard's own 403/409 reaches its mapper.
+                ManagedProgramGuard.validateMutation(program);
+                try {
+                    applied.add(undoDirection ? program.getUndoName() : program.getRedoName());
                     if (undoDirection) {
-                        if (!program.canUndo()) {
-                            break;
-                        }
-                        applied.add(program.getUndoName());
                         program.undo();
                     } else {
-                        if (!program.canRedo()) {
-                            break;
-                        }
-                        applied.add(program.getRedoName());
                         program.redo();
                     }
+                } catch (Exception e) {
+                    throw new RuntimeException(
+                        (undoDirection ? "Undo" : "Redo") + " failed after " + applied.size() + " step(s)", e);
                 }
-            } catch (Exception e) {
-                throw new RuntimeException(
-                    (undoDirection ? "Undo" : "Redo") + " failed after " + applied.size() + " step(s)", e);
             }
             Map<String, Object> d = new LinkedHashMap<>();
             d.put(undoDirection ? "undone" : "redone", applied);
@@ -448,7 +459,10 @@ public class ProgramResource implements Resource {
     private Program findOpenProgram(GhidraContext ctx, String id) {
         ProgramManager pm = programManager(ctx);
         if (pm == null) {
-            return null;
+            // A headless instance has no ProgramManager service by design; the active program
+            // is the one that is open, so it stays addressable by its id.
+            Program active = ctx.program();
+            return (active != null && id.equals(programIdOf(active))) ? active : null;
         }
         for (Program p : pm.getAllOpenPrograms()) {
             if (id.equals(programIdOf(p))) {
@@ -476,7 +490,9 @@ public class ProgramResource implements Resource {
     private boolean isOpen(GhidraContext ctx, DomainFile file) {
         ProgramManager pm = programManager(ctx);
         if (pm == null) {
-            return false;
+            // Headless: no ProgramManager service, and the active program is the open one.
+            Program active = ctx.program();
+            return active != null && file.equals(active.getDomainFile());
         }
         for (Program p : pm.getAllOpenPrograms()) {
             if (file.equals(p.getDomainFile())) {

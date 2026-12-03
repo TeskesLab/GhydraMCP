@@ -962,6 +962,18 @@ def _auth_token() -> str | None:
     return token if token else None
 
 
+def _auth_headers() -> dict:
+    """The Authorization header the plugin expects, or no header at all.
+
+    The plugin only asks for a token when it was started with one; with no
+    token the API stays open, and an empty bearer token would only make that
+    open server answer 401. The token is read on every request, and it never
+    reaches a log, an error message or an answer.
+    """
+    token = _auth_token()
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def _make_request(method: str, port: int, endpoint: str, params: dict | None = None, 
                  json_data: dict | None = None, data: str | None = None, 
                  headers: dict | None = None) -> dict:
@@ -2558,6 +2570,33 @@ def format_function_info(response: dict, **kwargs) -> str:
     return "\n".join(lines)
 
 
+def _address_map_text(result: dict) -> str:
+    """The map from a decompiled line to the address behind it.
+
+    The map travels only when the caller asked for it, so an answer that
+    does not carry one is rendered exactly as it was before. Every entry is
+    one line: the map of a big function is a list of hundreds of them, and a
+    blob of JSON would be worse to read than the code it belongs to.
+    """
+    if not isinstance(result, dict):
+        return ""
+    entries = result.get("addressMap")
+    if not isinstance(entries, list) or not entries:
+        return ""
+    lines = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        line = entry.get("line")
+        address = entry.get("address")
+        if line is None or address is None:
+            continue
+        lines.append(f"//   {line}: {address}")
+    if not lines:
+        return ""
+    return "\n".join([f"// Addresses ({len(lines)} lines):"] + lines)
+
+
 def format_decompile(response: dict, **kwargs) -> str:
     """Format decompiled code - just return the code"""
     if not response.get("success", False):
@@ -2597,6 +2636,10 @@ def format_decompile(response: dict, **kwargs) -> str:
         if decompile_error:
             advisory_lines.append(f"// Decompiler error: {decompile_error}")
 
+    # The address map is asked for, not asked about: an answer without one
+    # is rendered exactly as it was before.
+    address_map = _address_map_text(result)
+
     if advisory_lines:
         advisory_text = "\n".join(advisory_lines)
         if not code:
@@ -2605,12 +2648,13 @@ def format_decompile(response: dict, **kwargs) -> str:
         # code.lower() allocated a lowercased copy of the whole function
         # just to answer "is the advisory already in there?".
         if not re.search(re.escape(advisory_text), code, re.IGNORECASE):
-            return f"{code.rstrip()}\n\n{advisory_text}"
+            body = f"{code.rstrip()}\n\n{advisory_text}"
+            return f"{body}\n\n{address_map}" if address_map else body
 
     if not code:
         return "Error: No decompiled code returned"
 
-    return code
+    return f"{code}\n\n{address_map}" if address_map else code
 
 
 def format_disassembly(response: dict, **kwargs) -> str:
@@ -12499,9 +12543,14 @@ def _headless_project_dir() -> str:
 
 
 def _headless_api_answers(host: str, port: int, timeout: float = 5.0) -> bool:
-    """Whether the API answers on the port."""
+    """Whether the API answers on the port.
+
+    The probe carries the bearer token: a worker that enforces one answers
+    401 without it, and that looks exactly like a worker that is not there.
+    """
     try:
-        response = requests.get(f"http://{host}:{int(port)}/", timeout=timeout)
+        response = requests.get(f"http://{host}:{int(port)}/", timeout=timeout,
+                                headers=_auth_headers())
     except Exception:
         return False
     return response.status_code == 200
@@ -13048,7 +13097,8 @@ def _headless_stop_raw(port: int = HEADLESS_DEFAULT_PORT, timeout: int = 20,
     else:
         try:
             response = requests.post(
-                f"http://{state.get('host') or ghidra_host}:{int(port)}/program/save", timeout=30)
+                f"http://{state.get('host') or ghidra_host}:{int(port)}/program/save",
+                timeout=30, headers=_auth_headers())
             saved = response.ok
         except Exception:
             saved = False

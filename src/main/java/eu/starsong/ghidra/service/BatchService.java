@@ -8,12 +8,13 @@ import java.util.List;
 import java.util.Map;
 
 /**
- * Apply many analysis edits in ONE Ghidra transaction.
+ * Apply many analysis edits, atomically by default.
  *
  * <p>Today each rename/comment/type change costs its own request and its own transaction;
  * on a large binary a batch of hundreds of edits is both slow and impossible to roll back
- * as a unit. Here the whole batch runs inside a single outer transaction, so with
- * {@code stopOnError} (the default) the first failure rolls everything back.
+ * as a unit. With {@code stopOnError} (the default) the whole batch runs inside one
+ * transaction, so the first failure rolls everything back; with {@code stopOnError=false}
+ * every operation runs in its own transaction and a failure stays local to that operation.
  */
 public class BatchService {
 
@@ -84,13 +85,13 @@ public class BatchService {
     /**
      * Run a batch of operations.
      *
-     * <p>With {@code stopOnError} (the default) the first failure aborts the outer
-     * transaction, so the batch is all-or-nothing and {@code rolledBack} is true.
+     * <p>With {@code stopOnError} (the default) the whole batch runs inside ONE transaction:
+     * the first failure aborts it, so the batch is all-or-nothing and {@code rolledBack} is
+     * true.
      *
-     * <p>With {@code stopOnError=false} the batch keeps going and reports per-operation
-     * errors, but be aware that Ghidra does not roll back a nested transaction
-     * independently: an operation that fails half-way can leave its partial change in the
-     * program. Use the default when atomicity matters.
+     * <p>With {@code stopOnError=false} every operation runs in its own transaction and the
+     * batch keeps going, reporting per-operation errors; an operation that fails rolls back
+     * only itself.
      *
      * @param stopOnError when true (default), the first failure rolls the whole batch back
      */
@@ -101,6 +102,10 @@ public class BatchService {
         }
         if (operations.size() > MAX_OPERATIONS) {
             throw new IllegalArgumentException("Too many operations (max " + MAX_OPERATIONS + ")");
+        }
+
+        if (!stopOnError) {
+            return runEachInItsOwnTransaction(program, operations);
         }
 
         try {
@@ -118,9 +123,7 @@ public class BatchService {
                         } catch (Exception e) {
                             String message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
                             results.add(new OpResult(i, name, false, message, null));
-                            if (stopOnError) {
-                                throw new BatchAborted(results, applied);
-                            }
+                            throw new BatchAborted(results, applied);
                         }
                     }
                     int failed = (int) results.stream().filter(r -> !r.ok()).count();
@@ -135,6 +138,36 @@ public class BatchService {
             }
             throw e;
         }
+    }
+
+    /**
+     * Continue on error: every operation runs in its own transaction.
+     *
+     * <p>Deliberately not one outer transaction. Each operation's service opens a nested
+     * transaction, and in Ghidra a nested transaction that ends without committing marks the
+     * enclosing transaction aborted; catching the exception does not clear that state, so an
+     * outer batch transaction would roll back the edits that already succeeded while this
+     * method still reported them as applied. One transaction per operation keeps a failure
+     * local to it, which is what "continue on error" has to mean.
+     */
+    private BatchResult runEachInItsOwnTransaction(Program program, List<Map<String, Object>> operations)
+            throws Exception {
+        List<OpResult> results = new ArrayList<>();
+        int applied = 0;
+        for (int i = 0; i < operations.size(); i++) {
+            Map<String, Object> operation = operations.get(i);
+            String name = operation.get("op") == null ? null : String.valueOf(operation.get("op"));
+            try {
+                Object result = dispatch(program, name, operation);
+                results.add(new OpResult(i, name, true, null, result));
+                applied++;
+            } catch (Exception e) {
+                String message = e.getMessage() != null ? e.getMessage() : e.getClass().getSimpleName();
+                results.add(new OpResult(i, name, false, message, null));
+            }
+        }
+        int failed = (int) results.stream().filter(r -> !r.ok()).count();
+        return new BatchResult(applied, failed, false, results);
     }
 
     private Object dispatch(Program program, String op, Map<String, Object> args) throws Exception {
