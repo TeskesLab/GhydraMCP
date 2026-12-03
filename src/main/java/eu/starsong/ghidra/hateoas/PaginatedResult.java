@@ -121,13 +121,12 @@ public class PaginatedResult<T> {
         }
         // Uncounted: no total, and the client is told why it is missing.
         r.meta("offset", offset).meta("limit", limit).meta("counted", false);
-        r.link("self", basePath + "?offset=" + offset + "&limit=" + limit);
+        r.link("self", Response.withPageParams(basePath, offset, limit));
         if (items.size() >= limit) {
-            r.link("next", basePath + "?offset=" + (offset + limit) + "&limit=" + limit);
+            r.link("next", Response.withPageParams(basePath, offset + limit, limit));
         }
         if (offset > 0) {
-            r.link("prev", basePath + "?offset=" + Math.max(0, offset - limit)
-                + "&limit=" + limit);
+            r.link("prev", Response.withPageParams(basePath, Math.max(0, offset - limit), limit));
         }
         return r;
     }

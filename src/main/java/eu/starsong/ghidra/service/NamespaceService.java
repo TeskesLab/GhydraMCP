@@ -26,6 +26,17 @@ public class NamespaceService {
      * only the names on the page become DTOs.
      */
     public PagedCollector.Page<ClassDto> listClasses(Program program, int offset, int limit) {
+        return listClasses(program, offset, limit, null);
+    }
+
+    /**
+     * List one page of classes, optionally restricted to one exact name.
+     *
+     * <p>The filter is applied before the page is cut, so {@code ?name=Foo} answers with
+     * the class itself instead of an empty page when Foo is not on the first page.
+     */
+    public PagedCollector.Page<ClassDto> listClasses(Program program, int offset, int limit,
+                                                      String nameFilter) {
         return GhidraSwing.runRead(() -> {
             Set<String> classNames = new HashSet<>();
             for (Symbol symbol : program.getSymbolTable().getAllSymbols(true)) {
@@ -36,7 +47,9 @@ public class NamespaceService {
             }
             List<String> sorted = new ArrayList<>(classNames);
             Collections.sort(sorted);
-            return PagedCollector.collect(sorted.iterator(), name -> true, offset, limit,
+            boolean filtered = nameFilter != null && !nameFilter.isEmpty();
+            return PagedCollector.collect(sorted.iterator(),
+                name -> !filtered || name.equals(nameFilter), offset, limit,
                 ClassDto::fromQualifiedName);
         });
     }

@@ -138,6 +138,37 @@ class TableFormatter(BaseFormatter):
         panel = Panel("\n".join(lines), title="Function Info", border_style="blue")
         return self._capture(panel)
 
+    def _address_map_table(self, result: Dict[str, Any]) -> Table | None:
+        """The map from a decompiled line to the address behind it.
+
+        The map travels only when the caller asked for it, so an answer that
+        does not carry one is rendered exactly as it was before. One row per
+        entry: the map of a big function is a list of hundreds of them, and a
+        blob of JSON would be worse to read than the code it belongs to.
+        """
+        if not isinstance(result, dict):
+            return None
+        entries = result.get("addressMap")
+        if not isinstance(entries, list) or not entries:
+            return None
+        rows = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            line = entry.get("line")
+            address = entry.get("address")
+            if line is None or address is None:
+                continue
+            rows.append((str(line), str(address)))
+        if not rows:
+            return None
+        table = Table(title=f"Addresses ({len(rows)} lines)", show_lines=False)
+        table.add_column("Line", style="cyan", no_wrap=True)
+        table.add_column("Address", style="green", no_wrap=True)
+        for line, address in rows:
+            table.add_row(escape(line), escape(address))
+        return table
+
     def format_decompiled_code(self, data: Dict[str, Any]) -> str:
         """Format decompiled code with syntax highlighting."""
         result = data.get("result", {})
@@ -178,7 +209,12 @@ class TableFormatter(BaseFormatter):
             word_wrap=False
         )
 
-        return self._capture(syntax)
+        # The map is asked for, not asked about: an answer without one is
+        # rendered exactly as it was before.
+        address_map = self._address_map_table(result)
+        if address_map is None:
+            return self._capture(syntax)
+        return self._capture(Group(syntax, address_map))
 
     def format_disassembly(self, data: Dict[str, Any]) -> str:
         """Format disassembly listing."""
@@ -1645,3 +1681,280 @@ class TableFormatter(BaseFormatter):
                    isinstance(result, dict) and result.get("applied") is True else
                    "No application confirmed.")
         return heading + "\n" + json.dumps(result, ensure_ascii=False, indent=2)
+
+    def format_search_results(self, data: Dict[str, Any]) -> str:
+        """Show the unified search hits, grouped by kind."""
+        result = data.get("result", {}) or {}
+        hits = result.get("hits", []) or []
+        counts = result.get("counts", {}) or {}
+
+        summary = (f"[cyan]Search:[/cyan] {escape(str(result.get('query', '')))}  "
+                   f"[dim]{result.get('count', len(hits))} hit(s)[/dim]")
+        if counts:
+            breakdown = ", ".join(
+                f"{escape(str(kind))}: {count}" for kind, count in counts.items())
+            summary += f"  [dim]({breakdown})[/dim]"
+
+        if not hits:
+            return self._capture(summary + "\n[yellow]Nothing matched[/yellow]")
+
+        table = Table(show_lines=False)
+        table.add_column("Kind", style="yellow", no_wrap=True)
+        table.add_column("Name", style="green", overflow="fold")
+        table.add_column("Address", style="cyan", no_wrap=True)
+        table.add_column("Snippet", style="white", overflow="fold")
+        table.add_column("Score", style="dim", justify="right", no_wrap=True)
+
+        for hit in hits:
+            table.add_row(
+                escape(str(hit.get("kind", "?"))),
+                escape(str(hit.get("name", ""))),
+                escape(str(hit.get("address", ""))),
+                escape(str(hit.get("snippet", ""))),
+                str(hit.get("score", "")),
+            )
+
+        return self._capture(summary) + "\n" + self._capture(table)
+
+    def format_batch_result(self, data: Dict[str, Any]) -> str:
+        """Show what the batch applied and what failed."""
+        result = data.get("result", {}) or {}
+        results = result.get("results", []) or []
+
+        summary = (f"[cyan]Batch:[/cyan] {result.get('applied', 0)} applied, "
+                   f"{result.get('failed', 0)} failed")
+        if result.get("rolledBack"):
+            summary += "  [red](rolled back)[/red]"
+
+        if not results:
+            return self._capture(summary)
+
+        table = Table(show_lines=False)
+        table.add_column("#", style="dim", justify="right", no_wrap=True)
+        table.add_column("Operation", style="cyan", no_wrap=True)
+        table.add_column("Status", no_wrap=True)
+        table.add_column("Detail", overflow="fold")
+
+        for entry in results:
+            ok = bool(entry.get("ok"))
+            detail = entry.get("error") or ""
+            if ok and not detail:
+                detail = "ok"
+            table.add_row(
+                str(entry.get("index", "?")),
+                escape(str(entry.get("op", "?"))),
+                "[green]ok[/green]" if ok else "[red]failed[/red]",
+                escape(str(detail)),
+            )
+
+        return self._capture(summary) + "\n" + self._capture(table)
+
+    def format_programs_list(self, data: Dict[str, Any]) -> str:
+        """Show the programs of the project and whether they are open."""
+        items = data.get("result", [])
+        if not isinstance(items, list) or not items:
+            return self._capture("[yellow]No programs found[/yellow]")
+
+        title = f"Programs ({len(items)})"
+        total = _page_total(data)
+        if total is not None and total > len(items):
+            title += f" of {total}"
+
+        table = Table(title=title, show_lines=False)
+        table.add_column("Name", style="green", no_wrap=True)
+        table.add_column("Path", overflow="fold")
+        table.add_column("Project", style="cyan", no_wrap=True)
+        table.add_column("Version", style="dim", justify="right", no_wrap=True)
+        table.add_column("Open", justify="center", no_wrap=True)
+
+        for item in items:
+            table.add_row(
+                escape(str(item.get("name", "?"))),
+                escape(str(item.get("path", ""))),
+                escape(str(item.get("project", ""))),
+                str(item.get("version", "")),
+                "yes" if item.get("isOpen") else "no",
+            )
+
+        note = _page_note(data, items)
+        if note:
+            return self._capture(Group(table, note))
+
+        return self._capture(table)
+
+    def format_patch_result(self, data: Dict[str, Any]) -> str:
+        """Show the bytes the assembly would write, and whether they were written."""
+        result = data.get("result", {}) or {}
+        applied = bool(result.get("applied"))
+
+        lines = [
+            f"[cyan]Address:[/cyan] {escape(str(result.get('address', '?')))}",
+            f"[cyan]Applied:[/cyan] {'yes' if applied else 'no'}",
+            f"[cyan]Length:[/cyan] {result.get('length', '?')}",
+            f"[cyan]Before:[/cyan] {escape(str(result.get('beforeHex', '')))}",
+            f"[cyan]After:[/cyan] {escape(str(result.get('afterHex', '')))}",
+        ]
+
+        assembly = result.get("assembly")
+        if assembly:
+            lines.append("")
+            lines.append("[cyan]Assembly:[/cyan]")
+            lines.append(escape(str(assembly)))
+
+        heading = ("[green]Applied.[/green]" if applied else
+                   "[yellow]Preview only - nothing was written.[/yellow]")
+        return self._capture(heading + "\n" + "\n".join(lines))
+
+    def format_snapshot_info(self, data: Dict[str, Any]) -> str:
+        """Show the stored snapshot and the hash it is identified by."""
+        result = data.get("result", {}) or {}
+
+        lines = [
+            (f"[cyan]Function:[/cyan] {escape(str(result.get('functionName', '?')))} "
+             f"@ {escape(str(result.get('functionAddress', '')))}"),
+            f"[cyan]Hash:[/cyan] {escape(str(result.get('hash', '')))}",
+            f"[cyan]Timestamp:[/cyan] {result.get('timestamp', '?')}",
+            f"[cyan]Lines:[/cyan] {result.get('lines', '?')}",
+        ]
+
+        return self._capture("\n".join(lines))
+
+    def format_decompile_diff(self, data: Dict[str, Any]) -> str:
+        """Show the diff between the snapshot and the current decompilation."""
+        result = data.get("result", {}) or {}
+        lines = result.get("lines", []) or []
+
+        summary = (f"[cyan]Diff:[/cyan] +{result.get('added', 0)} "
+                   f"-{result.get('removed', 0)} ~{result.get('changed', 0)}")
+        if result.get("previousHash"):
+            summary += f"  [dim]previous {escape(str(result['previousHash']))}[/dim]"
+
+        if not lines:
+            return self._capture(summary + "\n[yellow]The decompilation is unchanged[/yellow]")
+
+        rendered = []
+        for entry in lines:
+            kind = entry.get("type", "equal")
+            text = escape(str(entry.get("text", "")))
+            if kind == "add":
+                rendered.append(f"[green]+ {text}[/green]")
+            elif kind == "remove":
+                rendered.append(f"[red]- {text}[/red]")
+            else:
+                rendered.append(f"  {text}")
+
+        return self._capture(summary + "\n" + "\n".join(rendered))
+
+    def format_decompile_job(self, data: Dict[str, Any]) -> str:
+        """Show the state of a background decompilation and its result."""
+        result = data.get("result", {}) or {}
+
+        lines = [
+            f"[cyan]Job:[/cyan] {escape(str(result.get('jobId', '?')))}",
+            f"[cyan]Status:[/cyan] {escape(str(result.get('status', '?')))}",
+        ]
+
+        error = result.get("error")
+        if error:
+            lines.append(f"[red]Error:[/red] {escape(str(error))}")
+
+        job_result = result.get("result")
+        code = ""
+        if isinstance(job_result, dict):
+            lines.append(
+                f"[cyan]Function:[/cyan] "
+                f"{escape(str(job_result.get('functionName', '?')))} "
+                f"@ {escape(str(job_result.get('functionAddress', '')))}"
+            )
+            code = (job_result.get("decompilation") or "").strip()
+
+        output = self._capture("\n".join(lines))
+        if code:
+            output += "\n" + self._capture(
+                Syntax(code, "c", theme="monokai", line_numbers=True, word_wrap=False))
+        return output
+
+    def format_struct_suggestions(self, data: Dict[str, Any]) -> str:
+        """Show the struct layout the accesses of a function suggest."""
+        result = data.get("result", {}) or {}
+        function = result.get("function", {}) or {}
+        suggestions = result.get("suggestions", []) or []
+
+        header = (f"[cyan]{escape(str(function.get('name', '?')))}[/cyan] @ "
+                  f"{escape(str(function.get('address', '')))}  "
+                  f"[dim]{len(suggestions)} base(s)[/dim]")
+
+        if not suggestions:
+            return self._capture(header + "\n[yellow]No struct layout suggested[/yellow]")
+
+        blocks = []
+        for suggestion in suggestions:
+            table = Table(show_lines=False, box=box.ASCII)
+            table.add_column("Offset", style="cyan", justify="right", no_wrap=True)
+            table.add_column("Size", style="dim", justify="right", no_wrap=True)
+            table.add_column("Accesses", style="yellow", justify="right", no_wrap=True)
+            table.add_column("Type hint", style="green")
+
+            for field in suggestion.get("fields", []) or []:
+                table.add_row(
+                    str(field.get("offset", "?")),
+                    str(field.get("size", "?")),
+                    str(field.get("accesses", "?")),
+                    escape(str(field.get("typeHint", ""))),
+                )
+
+            title = (f"base {escape(str(suggestion.get('base', '?')))} "
+                     f"({suggestion.get('totalSize', '?')} bytes, "
+                     f"{suggestion.get('accesses', '?')} accesses)")
+            blocks.append(Group(title, table))
+
+        return self._capture(header) + "\n" + self._capture(Group(*blocks))
+
+    def format_undo_state(self, data: Dict[str, Any]) -> str:
+        """Show what can be undone and redone, and the transaction names."""
+        result = data.get("result", {}) or {}
+
+        lines = [
+            (f"[cyan]Can undo:[/cyan] {'yes' if result.get('canUndo') else 'no'}  "
+             f"[dim]{escape(str(result.get('undoName') or ''))}[/dim]"),
+            (f"[cyan]Can redo:[/cyan] {'yes' if result.get('canRedo') else 'no'}  "
+             f"[dim]{escape(str(result.get('redoName') or ''))}[/dim]"),
+        ]
+
+        undo_stack = result.get("undoStack", []) or []
+        redo_stack = result.get("redoStack", []) or []
+
+        if undo_stack:
+            lines.append("")
+            lines.append("[cyan]Undo stack:[/cyan]")
+            lines.extend(f"  {index + 1}. {escape(str(name))}"
+                         for index, name in enumerate(undo_stack))
+
+        if redo_stack:
+            lines.append("")
+            lines.append("[cyan]Redo stack:[/cyan]")
+            lines.extend(f"  {index + 1}. {escape(str(name))}"
+                         for index, name in enumerate(redo_stack))
+
+        return self._capture("\n".join(lines))
+
+    def format_undo_result(self, data: Dict[str, Any]) -> str:
+        """Show the transactions an undo or a redo applied."""
+        result = data.get("result", {}) or {}
+
+        undone = result.get("undone")
+        redone = result.get("redone")
+        if undone is not None:
+            names = undone or []
+            heading = "[cyan]Undone:[/cyan]"
+        else:
+            names = redone or []
+            heading = "[cyan]Redone:[/cyan]"
+
+        lines = [f"{heading} {len(names)} step(s)"]
+        lines.extend(f"  {escape(str(name))}" for name in names)
+        lines.append("")
+        lines.append(f"[cyan]Can undo:[/cyan] {'yes' if result.get('canUndo') else 'no'}")
+        lines.append(f"[cyan]Can redo:[/cyan] {'yes' if result.get('canRedo') else 'no'}")
+
+        return self._capture("\n".join(lines))

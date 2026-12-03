@@ -11,9 +11,9 @@
     "takes_instance": "the tool names a Ghidra instance through its port"
   },
   "counts": {
-    "tools": 145,
-    "namespaces": 38,
-    "with_formatter": 145,
+    "tools": 157,
+    "namespaces": 41,
+    "with_formatter": 157,
     "with_reserved_parameter": 0
   },
   "tools": [
@@ -159,6 +159,19 @@
         "max_depth",
         "port",
         "to_function"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "batch_run",
+      "namespace": "batch",
+      "group": "functions",
+      "parameters": [
+        "operations",
+        "port",
+        "stop_on_error"
       ],
       "reserved_parameters": [],
       "takes_instance": true,
@@ -685,7 +698,8 @@
         "style",
         "syntax_tree",
         "timeout",
-        "use_cache"
+        "use_cache",
+        "with_addresses"
       ],
       "reserved_parameters": [],
       "takes_instance": true,
@@ -699,6 +713,23 @@
         "address",
         "name",
         "port"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "functions_diff",
+      "namespace": "functions",
+      "group": "functions",
+      "parameters": [
+        "address",
+        "context",
+        "port",
+        "style",
+        "syntax_tree",
+        "timeout",
+        "with_addresses"
       ],
       "reserved_parameters": [],
       "takes_instance": true,
@@ -808,6 +839,46 @@
       "has_formatter": true
     },
     {
+      "name": "functions_job_cancel",
+      "namespace": "functions",
+      "group": "functions",
+      "parameters": [
+        "job_id",
+        "port"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "functions_job_start",
+      "namespace": "functions",
+      "group": "functions",
+      "parameters": [
+        "address",
+        "port",
+        "style",
+        "syntax_tree",
+        "timeout",
+        "with_addresses"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "functions_job_status",
+      "namespace": "functions",
+      "group": "functions",
+      "parameters": [
+        "job_id",
+        "port"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
       "name": "functions_list",
       "namespace": "functions",
       "group": "functions",
@@ -819,6 +890,20 @@
         "name_contains",
         "name_matches_regex",
         "offset",
+        "port"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "functions_patch",
+      "namespace": "functions",
+      "group": "functions",
+      "parameters": [
+        "address",
+        "apply",
+        "assembly",
         "port"
       ],
       "reserved_parameters": [],
@@ -861,6 +946,35 @@
         "name",
         "port",
         "signature"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "functions_snapshot",
+      "namespace": "functions",
+      "group": "functions",
+      "parameters": [
+        "address",
+        "port",
+        "style",
+        "syntax_tree",
+        "timeout",
+        "with_addresses"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "functions_struct_suggestions",
+      "namespace": "functions",
+      "group": "functions",
+      "parameters": [
+        "address",
+        "port",
+        "timeout"
       ],
       "reserved_parameters": [],
       "takes_instance": true,
@@ -1269,10 +1383,46 @@
       "has_formatter": true
     },
     {
+      "name": "program_redo",
+      "namespace": "program",
+      "group": "core",
+      "parameters": [
+        "port",
+        "steps"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "program_undo",
+      "namespace": "program",
+      "group": "core",
+      "parameters": [
+        "port",
+        "steps"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "program_undo_state",
+      "namespace": "program",
+      "group": "core",
+      "parameters": [
+        "port"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
       "name": "programs_delete",
       "namespace": "programs",
       "group": "core",
       "parameters": [
+        "force",
         "port",
         "program_id"
       ],
@@ -1298,6 +1448,7 @@
       "group": "core",
       "parameters": [
         "limit",
+        "name_contains",
         "offset",
         "port",
         "project"
@@ -1553,6 +1704,20 @@
         "name",
         "port",
         "source"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "search_query",
+      "namespace": "search",
+      "group": "core",
+      "parameters": [
+        "kinds",
+        "limit",
+        "port",
+        "query"
       ],
       "reserved_parameters": [],
       "takes_instance": true,

@@ -36,7 +36,7 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 
 ## Every command
 
-`172` commands in `42` groups.
+`184` commands in `45` groups.
 
 | Command | What it does |
 | --- | --- |
@@ -54,6 +54,7 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 | `ghydra analysis trace-call-path` | Trace how one function reaches another. |
 | `ghydra assert` | Assert facts about the binary and exit non-zero when one fails. |
 | `ghydra audit` | Show the mutations the plugin allowed, newest last. |
+| `ghydra batch run` | Apply a batch of analysis edits in one transaction. |
 | `ghydra bsim apply-match` | Apply the exact prepared signature/types in one native transaction. |
 | `ghydra bsim apply-names` | Name a function after the stored function it most resembles (R1). |
 | `ghydra bsim batch-query` | Search only the explicitly selected source entries; never bulk apply. |
@@ -102,7 +103,9 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 | `ghydra functions create` | Create a new function at specified address. |
 | `ghydra functions decompile` | Decompile a function to C pseudocode. |
 | `ghydra functions decompile-batch` | Decompile a list of functions in one call. |
+| `ghydra functions decompile-job` | Start a background decompilation of a function. |
 | `ghydra functions delete` | Delete a function. |
+| `ghydra functions diff` | Compare the current decompilation with the stored snapshot. |
 | `ghydra functions disassemble` | Get disassembly for a function. |
 | `ghydra functions get` | Get detailed information about a function. |
 | `ghydra functions get-cfg` | Get control flow graph (basic blocks and edges). |
@@ -111,12 +114,17 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 | `ghydra functions get-pcode` | Get pcode operations (low-level intermediate representation). |
 | `ghydra functions get-prev` | Get the previous function before the given address (by memory order). |
 | `ghydra functions get-variables` | Get variables for a function. |
+| `ghydra functions job-cancel` | Ask a background decompilation to stop. |
+| `ghydra functions job-status` | Show the state of a background decompilation. |
 | `ghydra functions list` | List all functions with optional filtering. |
+| `ghydra functions patch` | Assemble instructions at a function and optionally write them. |
 | `ghydra functions rename` | Rename a function. |
 | `ghydra functions search` | Search for functions by name. |
 | `ghydra functions set-comment` | Set a decompiler-friendly comment at a function. |
 | `ghydra functions set-signature` | Set function signature/prototype. |
 | `ghydra functions set-variable` | Rename or change the type of a function variable. |
+| `ghydra functions snapshot` | Store the current decompilation of a function as a snapshot. |
+| `ghydra functions struct-suggestions` | Show the struct layout the accesses of a function suggest. |
 | `ghydra headless start` | Analyse BINARY and serve the API from it. |
 | `ghydra headless status` | What is running on the port. |
 | `ghydra headless stop` | Stop the headless run on the port. |
@@ -149,7 +157,10 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 | `ghydra mission show` | Read a dossier from its checkpoint, without calling anything. |
 | `ghydra mission start` | Run a mission from the beginning. |
 | `ghydra namespaces list` | List namespaces in the program. |
-| `ghydra project delete-program` | Delete/close program by ID or current. |
+| `ghydra program redo` | Redo transactions of the current program. |
+| `ghydra program undo` | Undo transactions of the current program. |
+| `ghydra program undo-state` | Show what can be undone and redone. |
+| `ghydra project delete-program` | Close an open program by ID or current. |
 | `ghydra project get-program` | Get program details by ID or current. |
 | `ghydra project get-project` | Get project details by name. |
 | `ghydra project info` | Get information about the currently open Ghidra project. |
@@ -172,6 +183,7 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 | `ghydra scalars search` | Search for occurrences of a scalar VALUE (hex 0x... or decimal) in instructions. |
 | `ghydra scripts list` | List Ghidra scripts available to run. |
 | `ghydra scripts run` | Run a Ghidra script by --name, or ad-hoc from --file / --code. |
+| `ghydra search query` | Search the program for QUERY. |
 | `ghydra segments list` | List memory segments/blocks. |
 | `ghydra session close` | Close a session, saving the analysis on its way out. |
 | `ghydra session list` | The sessions, and what state they are in. |

@@ -61,7 +61,13 @@ public class SymbolResource implements Resource {
             pagination.limit(), pagination.counted());
 
         var result = new PaginatedResult<>(page.items(), page.total(), pagination.offset(),
-            pagination.limit(), "/symbols", pagination.counted())
+            pagination.limit(), Paginator.withFilters("/symbols",
+                "name", ctx.queryParam("name"),
+                "name_contains", ctx.queryParam("name_contains"),
+                "name_matches_regex", ctx.queryParam("name_matches_regex"),
+                "type", ctx.queryParam("type"),
+                "is_external", ctx.queryParam("is_external"),
+                "is_global", ctx.queryParam("is_global")), pagination.counted())
             .withItemLinks(sym -> Links.builder()
                 .self("/symbols/{}", sym.address())
                 .build());

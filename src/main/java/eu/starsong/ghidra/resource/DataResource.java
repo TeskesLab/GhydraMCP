@@ -58,7 +58,11 @@ public class DataResource implements Resource {
 
         var page = dataService.list(program, filter, pagination.offset(), pagination.limit());
 
-        var result = new PaginatedResult<>(page.items(), page.total(), pagination.offset(), pagination.limit(), "/data")
+        var result = new PaginatedResult<>(page.items(), page.total(), pagination.offset(),
+                pagination.limit(), Paginator.withFilters("/data",
+                        "label", ctx.queryParam("label"),
+                        "label_contains", ctx.queryParam("label_contains"),
+                        "type", ctx.queryParam("type")))
             .withItemLinks(d -> Links.builder()
                 .self("/data/{}", d.address())
                 .link("memory", "/memory/{}", d.address())
@@ -77,7 +81,8 @@ public class DataResource implements Resource {
 
         var page = dataService.listStrings(program, filter, pagination.offset(), pagination.limit());
 
-        var result = new PaginatedResult<>(page.items(), page.total(), pagination.offset(), pagination.limit(), "/strings")
+        var result = new PaginatedResult<>(page.items(), page.total(), pagination.offset(),
+                pagination.limit(), Paginator.withFilters("/strings", "filter", filter))
             .withItemLinks(d -> Links.builder()
                 .self("/data/{}", d.address())
                 .build());

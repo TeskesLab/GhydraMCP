@@ -21,6 +21,9 @@ import java.util.function.Function;
  */
 public class MemoryResource implements Resource {
 
+    /** Upper bound for counting instructions at an address; beyond it the total is capped. */
+    private static final int HARD_CAP = 100_000;
+
     private final MemoryService memoryService;
 
     public MemoryResource() {
@@ -43,16 +46,18 @@ public class MemoryResource implements Resource {
         var program = ctx.requireProgram();
         String address = ctx.pathParam("address");
         var pagination = ctx.pagination();
-        // long sum then clamp: offset has no upper bound, so int addition could overflow
-        // negative and turn into an unbounded instruction dump downstream.
-        int total = (int) Math.min((long) pagination.offset() + pagination.limit(), 100_000L);
         // The page is built server-side: the skipped prefix is walked but no
         // DTO is created for it.
         List<eu.starsong.ghidra.dto.DisassemblyInstructionDto> instructions =
             memoryService.disassembleAt(program, address, pagination.offset(), pagination.limit());
+        // Publish the REAL total (or a flagged cap), not the collected budget: the budget
+        // made meta.total grow with the requested offset and suppressed the next link.
+        int total = memoryService.countInstructionsAt(program, address, HARD_CAP);
+        boolean truncated = total > HARD_CAP;
         var result = new PaginatedResult<>(instructions, total,
                 pagination.offset(), pagination.limit(), "/memory/" + address + "/disassembly");
         ctx.json(result.toResponse(ctx.ctx(), ctx.port())
+            .meta("truncated", truncated)
             .link("memory", "/memory/{}", address)
             .build());
     }

@@ -104,11 +104,22 @@ def _http_session() -> requests.Session:
 
     The session is per thread because requests.Session is not thread-safe and
     the bridge runs a discovery thread next to the request path.
+
+    The optional bearer token is applied here, on every call, so the value the
+    environment carries right now is the one that is used and every direct call
+    site is covered — instance registration, the discovery scan and the health
+    check reach the plugin through this session without going through
+    ``_make_request``, and a token-protected instance answers them 401 otherwise.
     """
     session = getattr(_http_local, "session", None)
     if session is None:
         session = requests.Session()
         _http_local.session = session
+    token = _auth_token()
+    if token:
+        session.headers["Authorization"] = f"Bearer {token}"
+    else:
+        session.headers.pop("Authorization", None)
     return session
 
 
@@ -938,6 +949,31 @@ def _request_with_connection_retry(method: str, url: str, attempts: int = 3,
     raise RuntimeError("unreachable")
 
 
+def _auth_token() -> str | None:
+    """The bearer token the plugin expects, or None when the API is open.
+
+    The plugin only asks for a token when it was started with one
+    (``GHYDRA_AUTH_TOKEN`` or ``-Dghidra.mcp.auth.token``); with no token the
+    API stays as open as it was before, and the bridge sends no header at all.
+    The variable is read on every request, so the value the environment carries
+    right now is the one that is used, and it never reaches a log or an answer.
+    """
+    token = os.environ.get("GHYDRA_AUTH_TOKEN")
+    return token if token else None
+
+
+def _auth_headers() -> dict:
+    """The Authorization header the plugin expects, or no header at all.
+
+    The plugin only asks for a token when it was started with one; with no
+    token the API stays open, and an empty bearer token would only make that
+    open server answer 401. The token is read on every request, and it never
+    reaches a log, an error message or an answer.
+    """
+    token = _auth_token()
+    return {"Authorization": f"Bearer {token}"} if token else {}
+
+
 def _make_request(method: str, port: int, endpoint: str, params: dict | None = None, 
                  json_data: dict | None = None, data: str | None = None, 
                  headers: dict | None = None) -> dict:
@@ -952,6 +988,12 @@ def _make_request(method: str, port: int, endpoint: str, params: dict | None = N
     
     if headers:
         request_headers.update(headers)
+
+    # Optional bearer-token auth: the plugin only enforces it when it was
+    # started with a token. The token is read here and is never logged.
+    token = _auth_token()
+    if token:
+        request_headers['Authorization'] = f"Bearer {token}"
 
     request_timeout = DEFAULT_TIMEOUT
     if "decompile" in endpoint:
@@ -1000,6 +1042,24 @@ def _make_request(method: str, port: int, endpoint: str, params: dict | None = N
             return {
                 "success": True,
                 "status_code": response.status_code,
+                "timestamp": int(time.time() * 1000)
+            }
+
+        if response.status_code == 401:
+            # The plugin's optional bearer auth refused the request. The answer
+            # says what to do about it; the token itself never appears in it.
+            return {
+                "success": False,
+                "error": {
+                    "code": "AUTH_TOKEN_REQUIRED",
+                    "message": (
+                        "The Ghidra plugin requires a bearer token. Set "
+                        "GHYDRA_AUTH_TOKEN for this bridge to the same value the "
+                        "plugin was started with (GHYDRA_AUTH_TOKEN or "
+                        "-Dghidra.mcp.auth.token)."
+                    )
+                },
+                "status_code": 401,
                 "timestamp": int(time.time() * 1000)
             }
 
@@ -2510,6 +2570,33 @@ def format_function_info(response: dict, **kwargs) -> str:
     return "\n".join(lines)
 
 
+def _address_map_text(result: dict) -> str:
+    """The map from a decompiled line to the address behind it.
+
+    The map travels only when the caller asked for it, so an answer that
+    does not carry one is rendered exactly as it was before. Every entry is
+    one line: the map of a big function is a list of hundreds of them, and a
+    blob of JSON would be worse to read than the code it belongs to.
+    """
+    if not isinstance(result, dict):
+        return ""
+    entries = result.get("addressMap")
+    if not isinstance(entries, list) or not entries:
+        return ""
+    lines = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        line = entry.get("line")
+        address = entry.get("address")
+        if line is None or address is None:
+            continue
+        lines.append(f"//   {line}: {address}")
+    if not lines:
+        return ""
+    return "\n".join([f"// Addresses ({len(lines)} lines):"] + lines)
+
+
 def format_decompile(response: dict, **kwargs) -> str:
     """Format decompiled code - just return the code"""
     if not response.get("success", False):
@@ -2549,6 +2636,10 @@ def format_decompile(response: dict, **kwargs) -> str:
         if decompile_error:
             advisory_lines.append(f"// Decompiler error: {decompile_error}")
 
+    # The address map is asked for, not asked about: an answer without one
+    # is rendered exactly as it was before.
+    address_map = _address_map_text(result)
+
     if advisory_lines:
         advisory_text = "\n".join(advisory_lines)
         if not code:
@@ -2557,12 +2648,13 @@ def format_decompile(response: dict, **kwargs) -> str:
         # code.lower() allocated a lowercased copy of the whole function
         # just to answer "is the advisory already in there?".
         if not re.search(re.escape(advisory_text), code, re.IGNORECASE):
-            return f"{code.rstrip()}\n\n{advisory_text}"
+            body = f"{code.rstrip()}\n\n{advisory_text}"
+            return f"{body}\n\n{address_map}" if address_map else body
 
     if not code:
         return "Error: No decompiled code returned"
 
-    return code
+    return f"{code}\n\n{address_map}" if address_map else code
 
 
 def format_disassembly(response: dict, **kwargs) -> str:
@@ -4822,6 +4914,251 @@ def format_bsim_diff(response: dict, **kwargs) -> str:
     return "\n".join(lines)
 
 
+def format_search(response: dict, **kwargs) -> str:
+    """Format a program-wide search as plain text."""
+    if not response.get("success", False):
+        return format_error(response)
+
+    result = response.get("result", {})
+    if not isinstance(result, dict):
+        return str(result)
+
+    hits = result.get("hits") or []
+    counts = result.get("counts") or {}
+
+    lines = [f"Search '{result.get('query', '')}': {result.get('count', len(hits))} hit(s)"]
+    if counts:
+        lines.append("  " + ", ".join(f"{kind}: {count}" for kind, count in counts.items()))
+    lines.append("")
+
+    for hit in hits:
+        if not isinstance(hit, dict):
+            lines.append(f"  {hit}")
+            continue
+        head = f"  [{hit.get('kind', '?')}] {hit.get('name') or hit.get('address') or ''}"
+        if hit.get("address"):
+            head += f" @ {hit['address']}"
+        if hit.get("score") is not None:
+            head += f" (score {hit['score']})"
+        lines.append(head)
+        snippet = str(hit.get("snippet") or "").strip()
+        if snippet:
+            lines.append(f"      {snippet}")
+
+    if not hits:
+        lines.append("  no hit")
+    return "\n".join(lines)
+
+
+def format_functions_patch(response: dict, **kwargs) -> str:
+    """Format a patch as the bytes before and after."""
+    if not response.get("success", False):
+        return format_error(response)
+
+    result = response.get("result", {})
+    if not isinstance(result, dict):
+        return str(result)
+
+    applied = bool(result.get("applied"))
+    state = "applied" if applied else "preview only (nothing written)"
+    return "\n".join([
+        f"Patch at {result.get('address', '?')}: {state}",
+        f"  assembly: {result.get('assembly', '')}",
+        f"  before:   {result.get('beforeHex', '')}",
+        f"  after:    {result.get('afterHex', '')}",
+        f"  length:   {result.get('length', '')}",
+    ])
+
+
+def format_functions_snapshot(response: dict, **kwargs) -> str:
+    """Format a stored decompilation snapshot."""
+    if not response.get("success", False):
+        return format_error(response)
+
+    result = response.get("result", {})
+    if not isinstance(result, dict):
+        return str(result)
+
+    return "\n".join([
+        f"Snapshot of {result.get('functionName', '?')} @ {result.get('functionAddress', '?')}",
+        f"  hash: {result.get('hash', '')}",
+        f"  timestamp: {result.get('timestamp', '')}",
+        f"  lines: {result.get('lines', '')}",
+    ])
+
+
+def format_functions_diff(response: dict, **kwargs) -> str:
+    """Format the diff between a stored snapshot and the current decompilation."""
+    if not response.get("success", False):
+        return format_error(response)
+
+    result = response.get("result", {})
+    if not isinstance(result, dict):
+        return str(result)
+
+    lines = [
+        f"Diff against the snapshot {result.get('previousHash', '')} "
+        f"(taken {result.get('previousTimestamp', '')})",
+        f"  +{result.get('added', 0)} added, -{result.get('removed', 0)} removed, "
+        f"~{result.get('changed', 0)} changed",
+        "",
+    ]
+
+    for entry in result.get("lines") or []:
+        if not isinstance(entry, dict):
+            continue
+        kind = entry.get("type", "equal")
+        text = entry.get("text", "")
+        if kind == "add":
+            lines.append(f"  + {text}")
+        elif kind == "remove":
+            lines.append(f"  - {text}")
+        else:
+            lines.append(f"    {text}")
+
+    return "\n".join(lines)
+
+
+def format_functions_job(response: dict, **kwargs) -> str:
+    """Format the state of a background decompilation."""
+    if not response.get("success", False):
+        return format_error(response)
+
+    result = response.get("result", {})
+    if not isinstance(result, dict):
+        return str(result)
+
+    lines = []
+    if result.get("status"):
+        lines.append(f"Job {result.get('jobId', '?')}: {result['status']}")
+    else:
+        lines.append(f"Job {result.get('jobId', '?')}")
+    if result.get("cancelRequested"):
+        lines.append("  cancel requested")
+    if result.get("error"):
+        lines.append(f"  error: {result['error']}")
+    decompilation = result.get("result")
+    if isinstance(decompilation, dict):
+        lines.append(f"  decompilation: {decompilation.get('functionName', '')} "
+                     f"@ {decompilation.get('functionAddress', '')}")
+    return "\n".join(lines)
+
+
+def format_functions_struct_suggestions(response: dict, **kwargs) -> str:
+    """Format the struct layouts a function's memory accesses suggest."""
+    if not response.get("success", False):
+        return format_error(response)
+
+    result = response.get("result", {})
+    if not isinstance(result, dict):
+        return str(result)
+
+    function = result.get("function") or {}
+    suggestions = result.get("suggestions") or []
+    lines = [f"Struct suggestions for {function.get('name', '?')} "
+             f"@ {function.get('address', '?')}", ""]
+
+    for suggestion in suggestions:
+        if not isinstance(suggestion, dict):
+            continue
+        lines.append(f"  {suggestion.get('base', '?')} (size {suggestion.get('totalSize', '?')}, "
+                     f"{suggestion.get('accesses', '?')} access(es))")
+        for field in suggestion.get("fields") or []:
+            if not isinstance(field, dict):
+                continue
+            lines.append(f"    +{field.get('offset', '?')} size {field.get('size', '?')} "
+                         f"{field.get('typeHint', '')} "
+                         f"({field.get('accesses', '?')} access(es))")
+
+    if not suggestions:
+        lines.append("  no suggestion")
+    return "\n".join(lines)
+
+
+def format_batch(response: dict, **kwargs) -> str:
+    """Format the outcome of a batch of analysis edits."""
+    if not response.get("success", False):
+        return format_error(response)
+
+    result = response.get("result", {})
+    if not isinstance(result, dict):
+        return str(result)
+
+    lines = [f"Batch: {result.get('applied', 0)} applied, {result.get('failed', 0)} failed"]
+    if result.get("rolledBack"):
+        lines.append("  rolled back")
+    lines.append("")
+
+    for entry in result.get("results") or []:
+        if not isinstance(entry, dict):
+            continue
+        head = f"  [{entry.get('index', '?')}] {entry.get('op', '?')}"
+        if entry.get("ok"):
+            lines.append(f"{head}: ok")
+        else:
+            lines.append(f"{head}: failed - {entry.get('error', '')}")
+
+    return "\n".join(lines)
+
+
+def format_program_undo_state(response: dict, **kwargs) -> str:
+    """Format the undo/redo state of the current program."""
+    if not response.get("success", False):
+        return format_error(response)
+
+    result = response.get("result", {})
+    if not isinstance(result, dict):
+        return str(result)
+
+    lines = [
+        f"canUndo: {result.get('canUndo', False)} ({result.get('undoName', '')})",
+        f"canRedo: {result.get('canRedo', False)} ({result.get('redoName', '')})",
+    ]
+
+    undo_stack = result.get("undoStack") or []
+    redo_stack = result.get("redoStack") or []
+    if undo_stack:
+        lines.append("  undo stack: " + " | ".join(str(name) for name in undo_stack))
+    if redo_stack:
+        lines.append("  redo stack: " + " | ".join(str(name) for name in redo_stack))
+
+    return "\n".join(lines)
+
+
+def format_program_undo(response: dict, **kwargs) -> str:
+    """Format the transactions an undo reverted."""
+    if not response.get("success", False):
+        return format_error(response)
+
+    result = response.get("result", {})
+    if not isinstance(result, dict):
+        return str(result)
+
+    undone = result.get("undone") or []
+    return "\n".join([
+        "undone: " + (", ".join(str(name) for name in undone) if undone else "nothing"),
+        f"canUndo: {result.get('canUndo', False)}",
+        f"canRedo: {result.get('canRedo', False)}",
+    ])
+
+
+def format_program_redo(response: dict, **kwargs) -> str:
+    """Format the transactions a redo replayed."""
+    if not response.get("success", False):
+        return format_error(response)
+
+    result = response.get("result", {})
+    if not isinstance(result, dict):
+        return str(result)
+
+    redone = result.get("redone") or []
+    return "\n".join([
+        "redone: " + (", ".join(str(name) for name in redone) if redone else "nothing"),
+        f"canUndo: {result.get('canUndo', False)}",
+        f"canRedo: {result.get('canRedo', False)}",
+    ])
+
+
 FORMATTERS = {
     "functions_list": format_functions_list,
     "functions_get": format_function_info,
@@ -4830,6 +5167,13 @@ FORMATTERS = {
     "functions_get_prev": format_functions_list,
     "functions_decompile": format_decompile,
     "functions_batch_decompile": format_batch_decompile,
+    "functions_patch": format_functions_patch,
+    "functions_snapshot": format_functions_snapshot,
+    "functions_diff": format_functions_diff,
+    "functions_job_start": format_functions_job,
+    "functions_job_status": format_functions_job,
+    "functions_job_cancel": format_functions_job,
+    "functions_struct_suggestions": format_functions_struct_suggestions,
     "functions_analyze": format_function_analysis,
     "functions_disassemble": format_disassembly,
     "functions_get_variables": format_variables,
@@ -4870,6 +5214,11 @@ FORMATTERS = {
     "programs_list": format_generic_list,
     "programs_get": format_generic_dict,
     "programs_overview": format_overview,
+    "search_query": format_search,
+    "batch_run": format_batch,
+    "program_undo_state": format_program_undo_state,
+    "program_undo": format_program_undo,
+    "program_redo": format_program_redo,
     "project_info": format_project_info,
     "project_list_files": format_project_files,
     "classes_list": format_classes_list,
@@ -5075,8 +5424,12 @@ def _suggested_calls(response: dict, limit: int = 4, *, port: int | None = None)
             continue
         args = []
         if values:
-            arg_name = "address" if _ADDRESSISH.match(values[-1]) else "name"
-            args.append(f'{arg_name}="{values[-1]}"')
+            # The address is the part of the path that looks like one. A path
+            # with a verb in the middle ("/functions/0x401000/decompile/diff")
+            # has the address first, so the last value is not always it.
+            address = next((value for value in values if _ADDRESSISH.match(value)), None)
+            arg_name = "address" if address else "name"
+            args.append(f'{arg_name}="{address or values[-1]}"')
         for pair in query.split("&"):
             key, sep, value = pair.partition("=")
             if sep and (key in ("offset", "limit") or
@@ -6429,6 +6782,7 @@ def functions_get_prev(address: str, port: int | None = None) -> dict:
 @text_output
 def functions_decompile(name: str | None = None, address: str | None = None,
                         syntax_tree: bool = False, style: str = "normalize",
+                        with_addresses: bool = False,
                         show_constants: bool = True, timeout: int = DEFAULT_DECOMPILATION_TIMEOUT,
                         start_line: int | None = None, end_line: int | None = None, max_lines: int | None = None,
                         use_cache: bool = False, max_age: int = 86400,
@@ -6440,6 +6794,8 @@ def functions_decompile(name: str | None = None, address: str | None = None,
         address: Function address in hex format (mutually exclusive with name)
         syntax_tree: Include syntax tree (default: False)
         style: Decompiler style (default: "normalize")
+        with_addresses: Include the map from a decompiled line to the address
+            behind it (default: False)
         show_constants: Show actual constant values (strings, numbers) instead of placeholder addresses (default: True)
         timeout: Decompilation timeout in seconds (default: GHIDRA_DECOMP_TIMEOUT or auto default)
         start_line: Start at this line number (1-indexed, optional)
@@ -6489,6 +6845,11 @@ def functions_decompile(name: str | None = None, address: str | None = None,
         params["end_line"] = str(end_line)
     if max_lines is not None:
         params["max_lines"] = str(max_lines)
+
+    # The address map travels only when it is asked for: the request of a
+    # caller that does not want it stays the request it was before.
+    if with_addresses:
+        params["with_addresses"] = "true"
 
     if address:
         endpoint = f"functions/{address}/decompile"
@@ -6612,6 +6973,284 @@ def functions_batch_decompile(targets: TargetsText,
             result_of=simplify_response)
 
     response = safe_post(port, "functions/decompile-batch", payload)
+    return simplify_response(response)
+
+
+# ================= Recompile and review =================
+# The tools a recompile pass needs: assemble a replacement instruction and see
+# the bytes before they are written, keep a snapshot of a decompilation, diff
+# the next one against it, and run a long decompilation in the background.
+
+
+def _decompile_option_params(style: str, syntax_tree: bool, with_addresses: bool,
+                             timeout: int) -> dict:
+    """The query the decompiler options travel in.
+
+    The server reads ``?style=``, ``?syntax_tree=`` and ``?with_addresses=``,
+    and it takes a boolean as the word it understands ("true"/"false").
+    """
+    return {
+        "timeout": str(timeout),
+        "style": style,
+        "syntax_tree": str(syntax_tree).lower(),
+        "with_addresses": str(with_addresses).lower(),
+    }
+
+
+@mcp.tool()
+@text_output
+def functions_patch(address: str, assembly: str, apply: bool = False,
+                    port: int | None = None) -> dict:
+    """Assemble replacement code at an address
+
+    The default is a preview: the text is assembled and the bytes before and
+    after are answered, but the program is not touched. Applying writes those
+    bytes in one transaction and re-creates the instructions.
+
+    Args:
+        address: The address to patch (hex format)
+        assembly: The instruction(s) to assemble, e.g. "mov eax, 1"
+        apply: Write the bytes into the program (default: False, a preview only)
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: The address, the bytes before and after, and whether they were applied
+    """
+    if not address:
+        return {
+            "success": False,
+            "error": {
+                "code": "MISSING_PARAMETER",
+                "message": "Address parameter is required"
+            },
+            "timestamp": int(time.time() * 1000)
+        }
+
+    if not assembly:
+        return {
+            "success": False,
+            "error": {
+                "code": "MISSING_PARAMETER",
+                "message": "Assembly parameter is required"
+            },
+            "timestamp": int(time.time() * 1000)
+        }
+
+    port = _get_instance_port(port)
+
+    # The server reads an absent dryRun as a dry run, so the flag always
+    # travels: the preview is the default and writing is the explicit opt-in.
+    payload = {"assembly": assembly, "dryRun": not apply}
+    response = safe_post(port, f"functions/{address}/patch", payload)
+    return simplify_response(response)
+
+
+@mcp.tool()
+@text_output
+def functions_snapshot(address: str, timeout: int = DEFAULT_DECOMPILATION_TIMEOUT,
+                       style: str = "normalize", syntax_tree: bool = False,
+                       with_addresses: bool = False, port: int | None = None) -> dict:
+    """Store the current decompilation of a function as a snapshot
+
+    The snapshot keeps the text and its hash, so a later diff can say what
+    changed without comparing the text itself.
+
+    Args:
+        address: The function address (hex format)
+        timeout: Decompilation timeout in seconds (default: GHIDRA_DECOMP_TIMEOUT or auto default)
+        style: Decompiler style: decompile, normalize, paramid or raw (default: "normalize")
+        syntax_tree: Include the decompiler's syntax tree (default: False)
+        with_addresses: Include the map from a decompiled line to its address (default: False)
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: The function, the hash of the snapshot, its timestamp and its line count
+    """
+    if not address:
+        return {
+            "success": False,
+            "error": {
+                "code": "MISSING_PARAMETER",
+                "message": "Address parameter is required"
+            },
+            "timestamp": int(time.time() * 1000)
+        }
+
+    port = _get_instance_port(port)
+
+    params = _decompile_option_params(style, syntax_tree, with_addresses, timeout)
+    response = safe_post(port, f"functions/{address}/decompile/snapshot", {}, params)
+    return simplify_response(response)
+
+
+@mcp.tool()
+@text_output
+def functions_diff(address: str, context: int = 3,
+                   timeout: int = DEFAULT_DECOMPILATION_TIMEOUT,
+                   style: str = "normalize", syntax_tree: bool = False,
+                   with_addresses: bool = False, port: int | None = None) -> dict:
+    """Diff the current decompilation of a function against its stored snapshot
+
+    The snapshot has to exist: take one with functions_snapshot first.
+
+    Args:
+        address: The function address (hex format)
+        context: How many unchanged lines are kept around a change (default: 3)
+        timeout: Decompilation timeout in seconds (default: GHIDRA_DECOMP_TIMEOUT or auto default)
+        style: Decompiler style: decompile, normalize, paramid or raw (default: "normalize")
+        syntax_tree: Include the decompiler's syntax tree (default: False)
+        with_addresses: Include the map from a decompiled line to its address (default: False)
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: The added, removed and changed counts, the lines of the diff and
+              the hash and timestamp of the snapshot it was taken against
+    """
+    if not address:
+        return {
+            "success": False,
+            "error": {
+                "code": "MISSING_PARAMETER",
+                "message": "Address parameter is required"
+            },
+            "timestamp": int(time.time() * 1000)
+        }
+
+    port = _get_instance_port(port)
+
+    params = _decompile_option_params(style, syntax_tree, with_addresses, timeout)
+    params["context"] = str(context)
+    response = safe_get(port, f"functions/{address}/decompile/diff", params)
+    return simplify_response(response)
+
+
+@mcp.tool()
+@text_output
+def functions_job_start(address: str, timeout: int = DEFAULT_DECOMPILATION_TIMEOUT,
+                        style: str = "normalize", syntax_tree: bool = False,
+                        with_addresses: bool = False, port: int | None = None) -> dict:
+    """Decompile a function in the background
+
+    The call answers as soon as the job is running; the decompilation is
+    picked up later with functions_job_status.
+
+    Args:
+        address: The function address (hex format)
+        timeout: Decompilation timeout in seconds (default: GHIDRA_DECOMP_TIMEOUT or auto default)
+        style: Decompiler style: decompile, normalize, paramid or raw (default: "normalize")
+        syntax_tree: Include the decompiler's syntax tree (default: False)
+        with_addresses: Include the map from a decompiled line to its address (default: False)
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: The id of the job and its state
+    """
+    if not address:
+        return {
+            "success": False,
+            "error": {
+                "code": "MISSING_PARAMETER",
+                "message": "Address parameter is required"
+            },
+            "timestamp": int(time.time() * 1000)
+        }
+
+    port = _get_instance_port(port)
+
+    params = _decompile_option_params(style, syntax_tree, with_addresses, timeout)
+    response = safe_post(port, f"functions/{address}/decompile/jobs", {}, params)
+    return simplify_response(response)
+
+
+@mcp.tool()
+@text_output
+def functions_job_status(job_id: str, port: int | None = None) -> dict:
+    """The state of a background decompilation
+
+    Args:
+        job_id: The id functions_job_start answered with
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: The id, the state (running, cancelling, done or failed), the
+              error of a failed job and the decompilation of a finished one
+    """
+    if not job_id:
+        return {
+            "success": False,
+            "error": {
+                "code": "MISSING_PARAMETER",
+                "message": "The job_id parameter is required"
+            },
+            "timestamp": int(time.time() * 1000)
+        }
+
+    port = _get_instance_port(port)
+
+    response = safe_get(port, f"decompile/jobs/{quote(job_id, safe='')}")
+    return simplify_response(response)
+
+
+@mcp.tool()
+@text_output
+def functions_job_cancel(job_id: str, port: int | None = None) -> dict:
+    """Ask a background decompilation to stop
+
+    Args:
+        job_id: The id functions_job_start answered with
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: The id of the job and the fact that the cancellation was asked for
+    """
+    if not job_id:
+        return {
+            "success": False,
+            "error": {
+                "code": "MISSING_PARAMETER",
+                "message": "The job_id parameter is required"
+            },
+            "timestamp": int(time.time() * 1000)
+        }
+
+    port = _get_instance_port(port)
+
+    response = safe_post(port, f"decompile/jobs/{quote(job_id, safe='')}/cancel", {})
+    return simplify_response(response)
+
+
+@mcp.tool()
+@text_output
+def functions_struct_suggestions(address: str, timeout: int = DEFAULT_DECOMPILATION_TIMEOUT,
+                                 port: int | None = None) -> dict:
+    """The struct layout a function's memory accesses suggest
+
+    The accesses of the decompiled function are grouped by base address, so a
+    struct that is not in the program yet can be written down from what the
+    code reads and writes.
+
+    Args:
+        address: The function address (hex format)
+        timeout: Decompilation timeout in seconds (default: GHIDRA_DECOMP_TIMEOUT or auto default)
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: The function and the suggested structs with their fields
+    """
+    if not address:
+        return {
+            "success": False,
+            "error": {
+                "code": "MISSING_PARAMETER",
+                "message": "Address parameter is required"
+            },
+            "timestamp": int(time.time() * 1000)
+        }
+
+    port = _get_instance_port(port)
+
+    response = safe_get(port, f"functions/{address}/struct-suggestions",
+                        {"timeout": str(timeout)})
     return simplify_response(response)
 
 
@@ -8050,6 +8689,175 @@ def functions_set_comment(address: str, comment: str = "", port: int | None = No
     # Fallback: Set as a "pre" comment using the comments_set tool
     print(f"Falling back to setting 'pre' comment for address {address}", file=sys.stderr)
     return comments_set(address=address, comment=comment, comment_type="pre", port=port_to_use)
+
+
+# ================= Program-wide search and batch edits =================
+# One query across the program, and many edits in one transaction. Both are
+# endpoints of their own on the server, so both are tools of their own here.
+
+
+def _search_kinds_text(value: Any) -> Any:
+    """Take the search kinds as one piece of text.
+
+    A client that hands over a list of kinds flattens it, and every value of
+    the list arrives as a string. The text is the form nothing gets in the way
+    of, so the schema asks for it; a list is still accepted, for the clients
+    that deliver one.
+    """
+    if isinstance(value, (list, tuple)):
+        return ",".join(str(item).strip() for item in value if str(item).strip())
+    return value
+
+
+# The kinds to search, as comma-separated text.
+SearchKindsText = Annotated[str, BeforeValidator(_search_kinds_text)]
+
+
+@mcp.tool()
+@text_output
+def search_query(query: str, kinds: SearchKindsText | None = None, limit: int = 100,
+                 port: int | None = None) -> dict:
+    """Search the program for functions, symbols, strings, comments and bytes
+
+    One query across the program: the kinds decide what is searched, and every
+    hit carries its kind, its name, its address and the snippet that matched.
+
+    Args:
+        query: The text to look for
+        kinds: What to search, comma-separated: functions, symbols, strings,
+               comments, bytes (default: all of them)
+        limit: Maximum number of hits to return (default: 100)
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: The query, the kinds searched, the count per kind and the hits
+    """
+    if not query or not str(query).strip():
+        return {
+            "success": False,
+            "error": {
+                "code": "MISSING_PARAMETER",
+                "message": "The query parameter is required"
+            },
+            "timestamp": int(time.time() * 1000)
+        }
+
+    port = _get_instance_port(port)
+
+    params = {"q": str(query)}
+    kinds_text = str(kinds or "").strip()
+    if kinds_text:
+        params["kinds"] = kinds_text
+    params["limit"] = limit
+
+    response = safe_get(port, "search", params)
+    return simplify_response(response)
+
+
+def _batch_operations_text(value: Any) -> Any:
+    """Take the batch operations as one piece of text.
+
+    A client that hands over a list of operation objects flattens it, and
+    every value of the list arrives as a string. The text is the form nothing
+    gets in the way of, so the schema asks for it; a list is still accepted,
+    for the clients that deliver one.
+    """
+    if isinstance(value, (list, tuple)):
+        return json.dumps(list(value))
+    return value
+
+
+# The operations of a batch, as JSON text. The schema says string on purpose,
+# the same way functions_batch_decompile and scripts_run do.
+BatchOperationsText = Annotated[str, BeforeValidator(_batch_operations_text)]
+
+
+def _parse_batch_operations(text: str) -> list[dict]:
+    """The batch operations, from JSON text.
+
+    Args:
+        text: JSON text ('[{"op": "rename_function", "address": "0x401000"}]')
+
+    Returns:
+        list[dict]: The operations, in order.
+
+    Raises:
+        ValueError: when the text is not JSON, not a list, or holds an entry
+                    that is not an operation object.
+    """
+    try:
+        parsed = json.loads(text)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"the operations are not valid JSON: {exc}") from exc
+
+    if not isinstance(parsed, list):
+        raise ValueError("the operations must be a JSON array of operation objects")
+
+    for index, operation in enumerate(parsed):
+        if not isinstance(operation, dict):
+            raise ValueError(f"operation {index} is not an object")
+        if not str(operation.get("op") or "").strip():
+            raise ValueError(f"operation {index} has no op")
+
+    return parsed
+
+
+@mcp.tool()
+@text_output
+def batch_run(operations: BatchOperationsText, stop_on_error: bool = True,
+              port: int | None = None) -> dict:
+    """Apply many analysis edits in one transaction
+
+    The operations run in the order they are given. With stop_on_error (the
+    default) the first failure rolls the whole batch back; without it the
+    batch carries on and every failure is reported on its own.
+
+    The ops and the arguments they take:
+      rename_function{address,new_name}, set_function_comment{address,comment},
+      set_function_signature{address,signature}, create_function{address,name},
+      delete_function{address}, rename_data{address,name},
+      set_data_type{address,data_type}, rename_symbol{address,new_name},
+      delete_symbol{address}, create_struct{name,category,size,description},
+      add_struct_field{struct_name,field_name,field_type,offset,comment},
+      delete_struct{name}, set_comment{address,comment_type,comment},
+      write_memory{address,bytes}
+
+    Args:
+        operations: JSON text array of the operations to apply
+        stop_on_error: Roll the batch back on the first failure (default: True)
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: How many operations were applied, how many failed, whether the
+              batch was rolled back, and one entry per operation
+    """
+    try:
+        wanted = _parse_batch_operations(operations)
+    except ValueError as e:
+        return {
+            "success": False,
+            "error": {
+                "code": "INVALID_OPERATIONS",
+                "message": str(e)
+            },
+            "timestamp": int(time.time() * 1000)
+        }
+
+    if not wanted:
+        return {
+            "success": False,
+            "error": {
+                "code": "MISSING_PARAMETER",
+                "message": "The operations parameter is required - a JSON array with at least one operation"
+            },
+            "timestamp": int(time.time() * 1000)
+        }
+
+    port = _get_instance_port(port)
+
+    payload = {"operations": wanted, "stopOnError": stop_on_error}
+    response = safe_post(port, "batch", payload)
+    return simplify_response(response)
 
 
 # ================= Kuna tools =================
@@ -10140,13 +10948,15 @@ def projects_get(name: str, port: int | None = None) -> dict:
 
 @mcp.tool()
 @text_output
-def programs_list(project: str | None = None, offset: int = 0, limit: int = 100, port: int | None = None) -> dict:
+def programs_list(project: str | None = None, offset: int = 0, limit: int = 100,
+                  name_contains: str | None = None, port: int | None = None) -> dict:
     """List programs in the current project context
 
     Args:
         project: Optional project name filter
         offset: Pagination offset (default: 0)
         limit: Maximum items to return (default: 100)
+        name_contains: Optional substring filter on the program name
         port: Specific Ghidra instance port (optional)
 
     Returns:
@@ -10156,6 +10966,8 @@ def programs_list(project: str | None = None, offset: int = 0, limit: int = 100,
     params = {"offset": offset, "limit": limit}
     if project:
         params["project"] = project
+    if name_contains:
+        params["name_contains"] = name_contains
     response = safe_get(port, "programs", params)
     return simplify_response(response)
 
@@ -10229,11 +11041,17 @@ def programs_overview(import_limit: int = 25, port: int | None = None) -> dict:
 
 @mcp.tool()
 @text_output
-def programs_delete(program_id: str = "current", port: int | None = None) -> dict:
+def programs_delete(program_id: str = "current", force: bool = False,
+                    port: int | None = None) -> dict:
     """Delete/close a program by program ID or 'current'
+
+    A program with unsaved changes is refused (409): the changes would be
+    discarded silently. Save it with programs_save first, or close it with
+    force=True to discard them on purpose.
 
     Args:
         program_id: Program ID or 'current'
+        force: Close the program even when it has unsaved changes (default: False)
         port: Specific Ghidra instance port (optional)
 
     Returns:
@@ -10241,7 +11059,63 @@ def programs_delete(program_id: str = "current", port: int | None = None) -> dic
     """
     port = _get_instance_port(port)
     endpoint = "programs/current" if program_id == "current" else f"programs/{quote(program_id, safe='')}"
-    response = safe_delete(port, endpoint)
+    params = {"force": "true"} if force else None
+    response = safe_delete(port, endpoint, params)
+    return simplify_response(response)
+
+
+@mcp.tool()
+@text_output
+def program_undo_state(port: int | None = None) -> dict:
+    """What the current program can undo and redo
+
+    The names are the transactions of the analysis database, so they say what
+    an undo would revert.
+
+    Args:
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: canUndo, canRedo, the name of the next undo and redo, and both stacks
+    """
+    port = _get_instance_port(port)
+    response = safe_get(port, "program/undo-state")
+    return simplify_response(response)
+
+
+@mcp.tool()
+@text_output
+def program_undo(steps: int = 1, port: int | None = None) -> dict:
+    """Undo transactions of the current program
+
+    Args:
+        steps: How many transactions to undo (default: 1)
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: The names of the transactions that were undone, and what can be
+              undone and redone now
+    """
+    port = _get_instance_port(port)
+    response = safe_post(port, "program/undo", {}, {"steps": str(steps)})
+    return simplify_response(response)
+
+
+@mcp.tool()
+@text_output
+def program_redo(steps: int = 1, port: int | None = None) -> dict:
+    """Redo transactions of the current program
+
+    Args:
+        steps: How many transactions to redo (default: 1)
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: The names of the transactions that were redone, and what can be
+              undone and redone now
+    """
+    port = _get_instance_port(port)
+    response = safe_post(port, "program/redo", {}, {"steps": str(steps)})
     return simplify_response(response)
 
 
@@ -11669,9 +12543,14 @@ def _headless_project_dir() -> str:
 
 
 def _headless_api_answers(host: str, port: int, timeout: float = 5.0) -> bool:
-    """Whether the API answers on the port."""
+    """Whether the API answers on the port.
+
+    The probe carries the bearer token: a worker that enforces one answers
+    401 without it, and that looks exactly like a worker that is not there.
+    """
     try:
-        response = requests.get(f"http://{host}:{int(port)}/", timeout=timeout)
+        response = requests.get(f"http://{host}:{int(port)}/", timeout=timeout,
+                                headers=_auth_headers())
     except Exception:
         return False
     return response.status_code == 200
@@ -12218,7 +13097,8 @@ def _headless_stop_raw(port: int = HEADLESS_DEFAULT_PORT, timeout: int = 20,
     else:
         try:
             response = requests.post(
-                f"http://{state.get('host') or ghidra_host}:{int(port)}/program/save", timeout=30)
+                f"http://{state.get('host') or ghidra_host}:{int(port)}/program/save",
+                timeout=30, headers=_auth_headers())
             saved = response.ok
         except Exception:
             saved = False
@@ -14807,11 +15687,11 @@ def repositories_checkin(profile: str, path: str, comment: str,
 
 
 _TOOL_GROUPS = {
-    "core": {"programs", "project", "projects", "instances", "ui", "doctor",
-             "connections", "repositories",
+    "core": {"programs", "program", "project", "projects", "instances", "ui",
+             "doctor", "connections", "repositories", "search",
              "evidence", "session", "tasks", "tools", "mission", "cache"},
     "functions": {"functions", "analysis", "inspect", "variables", "memory",
-                  "bsim"},
+                  "bsim", "batch"},
     "data": {"data", "xrefs", "scalars", "comments", "segments"},
     "types": {"structs", "datatypes", "classes", "raw", "symbols",
               "namespaces"},
@@ -14952,7 +15832,8 @@ def tools_search(query: str, limit: int = 20) -> dict:
 
     Matches the query against tool names, their one-line summaries and their
     namespaces — so an agent that needs a capability can find the tool and
-    the group to load, instead of carrying the whole list in context.
+    the group to load, instead of carrying the whole list in context. A tool
+    whose name holds the query is offered before one whose summary does.
 
     Args:
         query: What to look for (e.g. "decompile", "struct", "x64dbg")
@@ -14963,15 +15844,24 @@ def tools_search(query: str, limit: int = 20) -> dict:
               whether each one is currently loaded
     """
     needle = (query or "").lower()
-    matches = []
+    # A tool whose NAME holds the query is a better answer than one whose
+    # prose happens to hold it, so the names come first and the summaries
+    # fill the rest of the window. Both keep their alphabetical order, and
+    # the set of tools that match does not change - only the order they are
+    # offered in, which is what decides who is left out when the limit bites.
+    named = []
+    described = []
     for name, entry in sorted(_tool_catalog().items()):
         haystack = f"{name} {entry['summary']} {entry['namespace']} " \
                    f"{entry['group']}".lower()
         if needle not in haystack:
             continue
-        matches.append({**entry, "loaded": _tool_loaded(name)})
-        if len(matches) >= limit:
-            break
+        match = {**entry, "loaded": _tool_loaded(name)}
+        if needle in name.lower():
+            named.append(match)
+        else:
+            described.append(match)
+    matches = (named + described)[:limit]
     return {"success": True,
             "result": {"query": query, "count": len(matches),
                        "matches": matches}}

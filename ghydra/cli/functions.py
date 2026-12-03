@@ -260,6 +260,8 @@ def get_function(ctx, name, address):
 @click.option('--address', '-a', help='Function address (hex)')
 @click.option('--syntax-tree', is_flag=True, help='Include syntax tree in output')
 @click.option('--style', default='normalize', help='Decompiler style (default: normalize)')
+@click.option('--with-addresses', is_flag=True,
+              help='Include the address of every line in the output')
 @click.option('--no-constants', is_flag=True, help='Hide constant values')
 @click.option('--timeout', type=int, default=DEFAULT_DECOMPILATION_TIMEOUT,
               help=f'Decompilation timeout in seconds (default: {DEFAULT_DECOMPILATION_TIMEOUT})')
@@ -271,8 +273,8 @@ def get_function(ctx, name, address):
 @click.option('--max-age', type=int, default=86400, show_default=True,
               help='How old a cached answer may be, in seconds')
 @click.pass_context
-def decompile(ctx, name, address, syntax_tree, style, no_constants, timeout,
-              start_line, end_line, max_lines, use_cache, max_age):
+def decompile(ctx, name, address, syntax_tree, style, with_addresses, no_constants,
+              timeout, start_line, end_line, max_lines, use_cache, max_age):
     """Decompile a function to C pseudocode.
 
     Either --name or --address must be specified.
@@ -316,6 +318,10 @@ def decompile(ctx, name, address, syntax_tree, style, no_constants, timeout,
             params['end_line'] = end_line
         if max_lines:
             params['max_lines'] = max_lines
+        # Only sent when it was asked for: the answer of a request that does
+        # not mention it must stay exactly what it was.
+        if with_addresses:
+            params['with_addresses'] = 'true'
 
         # Keep HTTP timeout slightly above requested decompilation timeout
         # so client transport timeout does not fire first.
@@ -871,4 +877,305 @@ def set_variable(ctx, name, address, variable, new_name, data_type):
         click.echo(output)
     except GhidraError as e:
         rich_echo(formatter.format_error(e), err=True)
+        ctx.exit(1)
+
+
+def _decompiler_params(timeout, style, syntax_tree, with_addresses):
+    """The query parameters of the per-request decompiler options."""
+    params = {
+        'timeout': timeout,
+        'syntax_tree': str(syntax_tree).lower(),
+        'with_addresses': str(with_addresses).lower()
+    }
+
+    if style:
+        params['style'] = style
+
+    return params
+
+
+@functions.command('patch')
+@click.option('--address', '-a', required=True, help='Function address (hex)')
+@click.option('--assembly', required=True,
+              help='Assembly to assemble at the address (one instruction per line)')
+@click.option('--apply', 'apply_patch', is_flag=True,
+              help='Write the assembled bytes; without it the server only previews them')
+@click.pass_context
+def patch(ctx, address, assembly, apply_patch):
+    """Assemble instructions at a function and optionally write them.
+
+    The preview is the default: the server assembles the text and answers
+    with the bytes it would write, but the program does not change. Writing
+    is opt-in, with --apply.
+
+    \b
+    Examples:
+        ghydra functions patch --address 0x401000 --assembly "mov eax, 1"
+        ghydra functions patch --address 0x401000 --assembly "mov eax, 1\\nret" --apply
+    """
+    client = ctx.obj['client']
+    formatter = ctx.obj['formatter']
+    config = ctx.obj['config']
+
+    try:
+        addr = quote(validate_address(address))
+
+        # dryRun is always sent, and always explicit: the server treats an
+        # absent flag as a dry run, so only "false" writes the bytes.
+        response = client.post(f'functions/{addr}/patch', json_data={
+            'assembly': assembly,
+            'dryRun': not apply_patch
+        })
+        output = formatter.format_patch_result(response)
+
+        if should_page(config, ctx.obj['output_json']):
+            page_output(output, use_pager=config.page_output)
+        else:
+            click.echo(output)
+
+    except GhidraError as e:
+        error_output = formatter.format_error(e)
+        rich_echo(error_output, err=True)
+        ctx.exit(1)
+
+
+@functions.command('snapshot')
+@click.option('--address', '-a', required=True, help='Function address (hex)')
+@click.option('--timeout', type=int, default=DEFAULT_DECOMPILATION_TIMEOUT,
+              help=f'Decompilation timeout in seconds (default: {DEFAULT_DECOMPILATION_TIMEOUT})')
+@click.option('--style', help='Decompiler style')
+@click.option('--syntax-tree', is_flag=True, help='Include the syntax tree')
+@click.option('--with-addresses', is_flag=True, help='Include the address of every line')
+@click.pass_context
+def snapshot(ctx, address, timeout, style, syntax_tree, with_addresses):
+    """Store the current decompilation of a function as a snapshot.
+
+    The snapshot keeps the text and its hash, so a later diff can say
+    "unchanged" without comparing the text.
+
+    \b
+    Examples:
+        ghydra functions snapshot --address 0x401000
+        ghydra functions snapshot --address 0x401000 --with-addresses
+    """
+    client = ctx.obj['client']
+    formatter = ctx.obj['formatter']
+    config = ctx.obj['config']
+
+    try:
+        addr = quote(validate_address(address))
+        params = _decompiler_params(timeout, style, syntax_tree, with_addresses)
+
+        # The transport must not fire before the decompilation is done.
+        original_timeout = client.timeout
+        client.timeout = max(original_timeout, timeout + 30)
+        try:
+            response = client.post(f'functions/{addr}/decompile/snapshot', params=params)
+        finally:
+            client.timeout = original_timeout
+
+        output = formatter.format_snapshot_info(response)
+
+        if should_page(config, ctx.obj['output_json']):
+            page_output(output, use_pager=config.page_output)
+        else:
+            click.echo(output)
+
+    except GhidraError as e:
+        error_output = formatter.format_error(e)
+        rich_echo(error_output, err=True)
+        ctx.exit(1)
+
+
+@functions.command('diff')
+@click.option('--address', '-a', required=True, help='Function address (hex)')
+@click.option('--context', type=int, default=3,
+              help='How many unchanged lines to keep around a change (default: 3)')
+@click.option('--timeout', type=int, default=DEFAULT_DECOMPILATION_TIMEOUT,
+              help=f'Decompilation timeout in seconds (default: {DEFAULT_DECOMPILATION_TIMEOUT})')
+@click.option('--style', help='Decompiler style')
+@click.option('--syntax-tree', is_flag=True, help='Include the syntax tree')
+@click.option('--with-addresses', is_flag=True, help='Include the address of every line')
+@click.pass_context
+def diff(ctx, address, context, timeout, style, syntax_tree, with_addresses):
+    """Compare the current decompilation with the stored snapshot.
+
+    Without a snapshot the server answers 404; take one with
+    "ghydra functions snapshot" first.
+
+    \b
+    Examples:
+        ghydra functions diff --address 0x401000
+        ghydra functions diff --address 0x401000 --context 10
+    """
+    client = ctx.obj['client']
+    formatter = ctx.obj['formatter']
+    config = ctx.obj['config']
+
+    try:
+        addr = quote(validate_address(address))
+        params = _decompiler_params(timeout, style, syntax_tree, with_addresses)
+        params['context'] = context
+
+        original_timeout = client.timeout
+        client.timeout = max(original_timeout, timeout + 30)
+        try:
+            response = client.get(f'functions/{addr}/decompile/diff', params=params)
+        finally:
+            client.timeout = original_timeout
+
+        output = formatter.format_decompile_diff(response)
+
+        if should_page(config, ctx.obj['output_json']):
+            page_output(output, use_pager=config.page_output)
+        else:
+            click.echo(output)
+
+    except GhidraError as e:
+        error_output = formatter.format_error(e)
+        rich_echo(error_output, err=True)
+        ctx.exit(1)
+
+
+@functions.command('decompile-job')
+@click.option('--address', '-a', required=True, help='Function address (hex)')
+@click.option('--timeout', type=int, default=DEFAULT_DECOMPILATION_TIMEOUT,
+              help=f'Decompilation timeout in seconds (default: {DEFAULT_DECOMPILATION_TIMEOUT})')
+@click.option('--style', help='Decompiler style')
+@click.option('--syntax-tree', is_flag=True, help='Include the syntax tree')
+@click.option('--with-addresses', is_flag=True, help='Include the address of every line')
+@click.pass_context
+def decompile_job(ctx, address, timeout, style, syntax_tree, with_addresses):
+    """Start a background decompilation of a function.
+
+    The answer carries the job id; the decompilation itself runs on the
+    server, so a long function does not hold the request open.
+
+    \b
+    Examples:
+        ghydra functions decompile-job --address 0x401000
+        ghydra functions job-status --job-id 42
+    """
+    client = ctx.obj['client']
+    formatter = ctx.obj['formatter']
+    config = ctx.obj['config']
+
+    try:
+        addr = quote(validate_address(address))
+        params = _decompiler_params(timeout, style, syntax_tree, with_addresses)
+
+        response = client.post(f'functions/{addr}/decompile/jobs', params=params)
+        output = formatter.format_decompile_job(response)
+
+        if should_page(config, ctx.obj['output_json']):
+            page_output(output, use_pager=config.page_output)
+        else:
+            click.echo(output)
+
+    except GhidraError as e:
+        error_output = formatter.format_error(e)
+        rich_echo(error_output, err=True)
+        ctx.exit(1)
+
+
+@functions.command('job-status')
+@click.option('--job-id', required=True,
+              help='Job id returned by "ghydra functions decompile-job"')
+@click.pass_context
+def job_status(ctx, job_id):
+    """Show the state of a background decompilation.
+
+    \b
+    Examples:
+        ghydra functions job-status --job-id 42
+    """
+    client = ctx.obj['client']
+    formatter = ctx.obj['formatter']
+    config = ctx.obj['config']
+
+    try:
+        response = client.get(f'decompile/jobs/{quote(job_id)}')
+        output = formatter.format_decompile_job(response)
+
+        if should_page(config, ctx.obj['output_json']):
+            page_output(output, use_pager=config.page_output)
+        else:
+            click.echo(output)
+
+    except GhidraError as e:
+        error_output = formatter.format_error(e)
+        rich_echo(error_output, err=True)
+        ctx.exit(1)
+
+
+@functions.command('job-cancel')
+@click.option('--job-id', required=True,
+              help='Job id returned by "ghydra functions decompile-job"')
+@click.pass_context
+def job_cancel(ctx, job_id):
+    """Ask a background decompilation to stop.
+
+    \b
+    Examples:
+        ghydra functions job-cancel --job-id 42
+    """
+    client = ctx.obj['client']
+    formatter = ctx.obj['formatter']
+    config = ctx.obj['config']
+
+    try:
+        response = client.post(f'decompile/jobs/{quote(job_id)}/cancel')
+        output = formatter.format_decompile_job(response)
+
+        if should_page(config, ctx.obj['output_json']):
+            page_output(output, use_pager=config.page_output)
+        else:
+            click.echo(output)
+
+    except GhidraError as e:
+        error_output = formatter.format_error(e)
+        rich_echo(error_output, err=True)
+        ctx.exit(1)
+
+
+@functions.command('struct-suggestions')
+@click.option('--address', '-a', required=True, help='Function address (hex)')
+@click.option('--timeout', type=int, default=DEFAULT_DECOMPILATION_TIMEOUT,
+              help=f'Decompilation timeout in seconds (default: {DEFAULT_DECOMPILATION_TIMEOUT})')
+@click.pass_context
+def struct_suggestions(ctx, address, timeout):
+    """Show the struct layout the accesses of a function suggest.
+
+    The decompiler's memory accesses are grouped by base pointer, and the
+    offsets give the fields a struct would need.
+
+    \b
+    Examples:
+        ghydra functions struct-suggestions --address 0x401000
+    """
+    client = ctx.obj['client']
+    formatter = ctx.obj['formatter']
+    config = ctx.obj['config']
+
+    try:
+        addr = quote(validate_address(address))
+
+        original_timeout = client.timeout
+        client.timeout = max(original_timeout, timeout + 30)
+        try:
+            response = client.get(f'functions/{addr}/struct-suggestions',
+                                  params={'timeout': timeout})
+        finally:
+            client.timeout = original_timeout
+
+        output = formatter.format_struct_suggestions(response)
+
+        if should_page(config, ctx.obj['output_json']):
+            page_output(output, use_pager=config.page_output)
+        else:
+            click.echo(output)
+
+    except GhidraError as e:
+        error_output = formatter.format_error(e)
+        rich_echo(error_output, err=True)
         ctx.exit(1)
