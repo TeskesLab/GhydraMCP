@@ -209,6 +209,44 @@ class BridgeToolTests(unittest.TestCase):
                 self._tools()["functions_get"].fn(address="0x401000")
         self.assertIn("no active instance", str(caught.exception))
 
+    def test_plain_text_tools_omit_redundant_structured_output(self):
+        """Bridge tools return formatted text, not wrapped {"result": str} objects."""
+        import asyncio
+
+        tools = asyncio.run(bridge.mcp.list_tools())
+        with_schema = [t.name for t in tools if t.outputSchema is not None]
+        self.assertEqual([], with_schema)
+
+        with mock.patch.dict(os.environ, {"GHYDRA_TELEMETRY": "0"}), \
+             mock.patch.object(bridge, "RAW_OUTPUT", False):
+            result = asyncio.run(bridge.mcp.call_tool("tools_groups", {}))
+        self.assertIsInstance(result, list)
+        self.assertTrue(any("Tool groups" in getattr(item, "text", "") for item in result))
+
+    def test_pep723_and_pyproject_mcp_specifier_match(self):
+        """Standalone PEP 723 metadata and pyproject.toml must agree on mcp."""
+        import re
+        import tomllib
+
+        root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+        with open(os.path.join(root, "pyproject.toml"), "rb") as handle:
+            pyproject_deps = tomllib.load(handle)["project"]["dependencies"]
+        pyproject_mcp = [d for d in pyproject_deps if re.match(r"^mcp([<>=!~]|$)", d)]
+
+        with open(os.path.join(root, "bridge_mcp_hydra.py"), encoding="utf-8") as handle:
+            head = "".join(handle.readline() for _ in range(25))
+        block = re.search(r"# /// script\n(.*?)# ///", head, re.DOTALL)
+        self.assertIsNotNone(block, "missing PEP 723 script block in bridge_mcp_hydra.py")
+        pep723_toml = "\n".join(
+            line[2:] if line.startswith("# ") else line.lstrip("#")
+            for line in block.group(1).splitlines()
+        )
+        pep723_deps = tomllib.loads(pep723_toml)["dependencies"]
+        pep723_mcp = [d for d in pep723_deps if re.match(r"^mcp([<>=!~]|$)", d)]
+
+        self.assertEqual(pyproject_mcp, pep723_mcp)
+        self.assertEqual(1, len(pyproject_mcp))
+
 
 if __name__ == "__main__":
     unittest.main()

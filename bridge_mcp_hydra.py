@@ -1,14 +1,8 @@
 # /// script
 # requires-python = ">=3.11"
 # dependencies = [
-#     "mcp==1.6.0",
+#     "mcp>=1.30.0,<2",
 #     "requests==2.32.3",
-#     # Same ceiling as pyproject.toml: mcp 1.6.0 imports
-#     # pydantic._internal._typing_extra.eval_type_backport, which pydantic
-#     # 2.14 removed. Without it a fresh resolve picks pydantic >= 2.14 and
-#     # `import mcp.server.fastmcp` dies with an ImportError - measured with
-#     # uv 0.10.10, which resolved 2.14.1 and failed to import.
-#     "pydantic<2.14",
 # ]
 # ///
 # GhydraMCP Bridge for Ghidra HATEOAS API - Optimized for MCP integration
@@ -813,7 +807,18 @@ The API is organized into namespaces for different types of operations:
 - datatypes_* : For data type management
 """
 
-mcp = FastMCP("GhydraMCP", instructions=instructions)
+class _BridgeFastMCP(FastMCP):
+    """FastMCP with plain-text tool output (no redundant {"result": str} wrapper)."""
+
+    def add_tool(self, fn, *args, structured_output=None, **kwargs):
+        if structured_output is None:
+            structured_output = False
+        return super().add_tool(
+            fn, *args, structured_output=structured_output, **kwargs
+        )
+
+
+mcp = _BridgeFastMCP("GhydraMCP", instructions=instructions)
 
 # Backward-compatible host env resolution:
 # - GHIDRA_HYDRA_HOST: current preferred variable

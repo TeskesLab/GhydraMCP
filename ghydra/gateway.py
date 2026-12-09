@@ -189,7 +189,7 @@ def build_server(factory: Optional[Factory] = None):
             return None, None, _failure(exc)
 
     @server.tool()
-    def target_open() -> Dict[str, Any]:
+    def target_open() -> dict[str, Any]:
         """Analyze the open target: image base, module base, and whether the two
         sides are looking at the same file (required before any address is used)."""
         ghidra, debugger, failure = clients(True)
@@ -198,7 +198,7 @@ def build_server(factory: Optional[Factory] = None):
         return open_target(ghidra, debugger)
 
     @server.tool()
-    def target_locate(name: str) -> Dict[str, Any]:
+    def target_locate(name: str) -> dict[str, Any]:
         """Find a function's static address by name or address.
 
         Args:
@@ -210,7 +210,7 @@ def build_server(factory: Optional[Factory] = None):
         return locate_function(ghidra, name)
 
     @server.tool()
-    def target_breakpoint(name: str) -> Dict[str, Any]:
+    def target_breakpoint(name: str) -> dict[str, Any]:
         """Set a breakpoint in the debugger on a function Ghidra knows.
 
         The static address is located and translated into the running process. If
@@ -228,7 +228,7 @@ def build_server(factory: Optional[Factory] = None):
     @server.tool()
     def target_run_to(name: str,
                       timeout_ms: int = target_helper.RUN_TO_TIMEOUT_MS
-                      ) -> Dict[str, Any]:
+                      ) -> dict[str, Any]:
         """Run the debuggee to a function and report the registers at the stop.
 
         Args:
@@ -242,7 +242,7 @@ def build_server(factory: Optional[Factory] = None):
         return run_to(ghidra, debugger, name, timeout_ms=timeout_ms)
 
     @server.tool()
-    def target_decompile(name: str, style: str = "normalize") -> Dict[str, Any]:
+    def target_decompile(name: str, style: str = "normalize") -> dict[str, Any]:
         """Decompile a function to C pseudocode, addressed statically.
 
         Args:
