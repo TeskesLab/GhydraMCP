@@ -73,13 +73,13 @@ This creates:
 Install the required Python dependencies:
 
 ```bash
-pip install mcp==1.6.0 requests==2.32.3
+pip install "mcp>=1.30.0,<2" requests==2.32.3
 ```
 
 Or use uv:
 
 ```bash
-uv pip install mcp==1.6.0 requests==2.32.3
+uv pip install "mcp>=1.30.0,<2" requests==2.32.3
 ```
 
 ## Versioning
