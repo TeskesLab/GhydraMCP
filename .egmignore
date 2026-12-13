@@ -1,6 +1,8 @@
 # Dependencies and build outputs
 .venv/
 venv/
+env/
+ENV/
 target/
 lib/
 

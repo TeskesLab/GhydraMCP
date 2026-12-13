@@ -27,8 +27,8 @@ ROOT = Path(__file__).resolve().parent.parent
 
 DEFAULT_IGNORE_DIRS = {
     ".git", ".antigravity", ".github", ".gitea", "node_modules", "venv", ".venv",
-    "dist", "build", "third_party", "__pycache__", ".pytest_cache", ".ruff_cache",
-    "target", "tests", "testing", "testdata", "test",
+    "env", "ENV", "dist", "build", "third_party", "__pycache__", ".pytest_cache",
+    ".ruff_cache", "target", "tests", "testing", "testdata", "test",
 }
 
 CODE_EXTS = {
@@ -61,7 +61,7 @@ IGNORED_TOKENS = {
     "list", "None", "True", "False", "re-exports", "constants",
 }
 
-CITE_BRACKET_RE = re.compile(r"\[([^\]]+\.(?:py|java|sh):[^\]]+)\]")
+CITE_BRACKET_RE = re.compile(r"\[([^\[\]]+\.(?:py|java|sh):[^\[\]]+)\]")
 CITE_SPLIT_RE = re.compile(r"[;,]\s*(?=[A-Za-z0-9_./-]+\.(?:py|java|sh):)")
 CITE_PART_RE = re.compile(r"^([A-Za-z0-9_./-]+\.(?:py|java|sh)):(.+)$")
 LINK_RE = re.compile(r"\]\(([^)\s]+)\)")
@@ -79,31 +79,42 @@ def _is_test_file(name: str) -> bool:
     )
 
 
-def _load_egmignore(root: Path) -> list[str]:
-    path = root / ".egmignore"
-    if not path.exists():
-        return []
-    patterns = []
-    for raw in path.read_text(encoding="utf-8").splitlines():
-        line = raw.strip()
-        if not line or line.startswith("#"):
+def _load_ignore_patterns(root: Path) -> list[tuple[str, bool]]:
+    """Load ignore rules from .gitignore and .egmignore as (pattern, anchored)."""
+    patterns: list[tuple[str, bool]] = []
+    for filename in (".gitignore", ".egmignore"):
+        path = root / filename
+        if not path.exists():
             continue
-        patterns.append(line.rstrip("/"))
+        for raw in path.read_text(encoding="utf-8").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#") or line.startswith("!"):
+                continue
+            anchored = line.startswith("/")
+            pat = line.lstrip("/").rstrip("/")
+            if not pat:
+                continue
+            if "/" in pat:
+                anchored = True
+            patterns.append((pat, anchored))
     return patterns
 
 
-def _is_ignored(rel: str, name: str, patterns: list[str]) -> bool:
+def _is_ignored(rel: str, name: str, patterns: list[tuple[str, bool]]) -> bool:
     if name.startswith(".") or name in DEFAULT_IGNORE_DIRS:
         return True
-    for pat in patterns:
-        if fnmatch.fnmatch(rel, pat) or fnmatch.fnmatch(name, pat):
+    for pat, anchored in patterns:
+        if anchored:
+            if fnmatch.fnmatch(rel, pat):
+                return True
+        elif fnmatch.fnmatch(name, pat) or fnmatch.fnmatch(rel, pat):
             return True
     return False
 
 
 def discover_contract_dirs(root: Path = ROOT) -> tuple[set[str], set[str]]:
     """Return (code_dirs, intermediate_dirs) relative to root ('.' for root)."""
-    patterns = _load_egmignore(root)
+    patterns = _load_ignore_patterns(root)
     has_direct_code: dict[str, bool] = {}
 
     for dirpath, dirnames, filenames in os.walk(root):
