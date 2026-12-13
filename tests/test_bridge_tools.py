@@ -234,8 +234,8 @@ class BridgeToolTests(unittest.TestCase):
         pyproject_mcp = [d for d in pyproject_deps if re.match(r"^mcp([<>=!~]|$)", d)]
 
         with open(os.path.join(root, "bridge_mcp_hydra.py"), encoding="utf-8") as handle:
-            head = "".join(handle.readline() for _ in range(25))
-        block = re.search(r"# /// script\n(.*?)# ///", head, re.DOTALL)
+            head = handle.read(4096)
+        block = re.search(r"^# /// script\n(.*?)^# ///", head, re.DOTALL | re.MULTILINE)
         self.assertIsNotNone(block, "missing PEP 723 script block in bridge_mcp_hydra.py")
         pep723_toml = "\n".join(
             line[2:] if line.startswith("# ") else line.lstrip("#")

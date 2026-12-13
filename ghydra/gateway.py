@@ -188,6 +188,8 @@ def build_server(factory: Optional[Factory] = None):
         except Exception as exc:  # noqa: BLE001 - the reason is the answer
             return None, None, _failure(exc)
 
+    # Use builtin dict[str, Any] (types.GenericAlias) rather than typing.Dict:
+    # mcp >= 1.30 only unwraps dict[str, ...] and wraps Dict[...] in {"result": ...}.
     @server.tool()
     def target_open() -> dict[str, Any]:
         """Analyze the open target: image base, module base, and whether the two

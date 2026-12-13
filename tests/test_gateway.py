@@ -238,6 +238,10 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     ["target_breakpoint", "target_decompile", "target_locate",
                      "target_open", "target_run_to"], names)
+                for tool in listed.tools:
+                    self.assertIsNotNone(tool.outputSchema, tool.name)
+                    self.assertEqual("object", tool.outputSchema.get("type"), tool.name)
+                    self.assertNotIn("result", tool.outputSchema.get("properties") or {}, tool.name)
 
                 answer = await session.call_tool("target_locate", {"name": "main"})
                 text = answer.content[0].text if answer.content else ""
@@ -245,6 +249,9 @@ class ProtocolTests(unittest.IsolatedAsyncioTestCase):
                 self.assertFalse(document["success"], document)
                 self.assertTrue(str(document["code"]).startswith("TARGET_"),
                                 document)
+                self.assertIsInstance(answer.structuredContent, dict, answer)
+                self.assertNotIn("result", answer.structuredContent, answer)
+                self.assertEqual(document, answer.structuredContent)
 
 
 class EnvironmentTests(unittest.TestCase):
