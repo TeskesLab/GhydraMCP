@@ -79,3 +79,8 @@ offline example and compares the output, it validates `asserts.json` against the
 kinds the code has, it checks that every path this README names exists, and it
 loads the snapshot through `ghydra/twin.py` and checks its version and md5. An
 example that stops working fails the build.
+
+## Subdirectories & Boundaries
+- fleet: [`./fleet/README.md`](./fleet/README.md) - Multi-binary fleet CLI workflow example
+- mission: [`./mission/README.md`](./mission/README.md) - Goal-driven bounded headless dossier workflow
+- twin: [`./twin/README.md`](./twin/README.md) - Offline synthetic twin snapshot example

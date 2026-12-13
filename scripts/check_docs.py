@@ -395,6 +395,16 @@ def broken_link_problems() -> list:
     return problems
 
 
+def egm_contract_problems() -> list:
+    """Verify EGM directory contracts, headings, relative links, and citations."""
+    try:
+        module = _load_script("check_egm_contracts")
+    except Exception as failure:  # noqa: BLE001 - report, do not crash
+        return [f"cannot load scripts/check_egm_contracts.py: {failure}"]
+    problems, _counts = module.check_all(ROOT)
+    return problems
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", action="store_true", help="print the counts")
@@ -421,6 +431,7 @@ def main() -> int:
     problems.extend(cheatsheet_current_problems())
     problems.extend(x64dbg_vocabulary_problems())
     problems.extend(runner_flags_problems())
+    problems.extend(egm_contract_problems())
     if not version_copy_ok():
         problems.append(
             "ghydra/x64dbg.py must use __version__ (scripts/version.py's sixth copy)")

@@ -1,0 +1,13 @@
+# Dependencies and build outputs
+.venv/
+venv/
+target/
+lib/
+
+# Test suites and fixtures
+tests/
+src/test/
+
+# Narrative plans and media
+docs/plans/
+images/
