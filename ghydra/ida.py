@@ -2051,7 +2051,15 @@ def _collect_mcp_export_functions(
             or addr.lower() in wanted_lower
         )
 
+    wanted_ea_by_target = {}
+    for w in wanted:
+        w_low = w.lower()
+        wanted_ea_by_target[w] = (
+            core_ida_sync.parse_ea(w) if (w_low.startswith("0x") or ":" in w) else None
+        )
+
     matched_targets: set[str] = set()
+    exact_matched_targets: set[str] = set()
     for _page in range(max_pages):
         if limit == 0:
             break
@@ -2080,11 +2088,21 @@ def _collect_mcp_export_functions(
             selected.append(fn)
             name = str(fn.get("name") or "").strip()
             addr = str(fn.get("addr") or fn.get("address") or "").strip()
+            fn_ea = core_ida_sync.parse_ea(addr) if addr else None
             if name:
                 matched_targets.add(name.lower())
             if addr:
                 matched_targets.add(addr.lower())
-            if len(selected) >= limit:
+            if wanted_set:
+                for w in wanted:
+                    w_ea = wanted_ea_by_target[w]
+                    if (
+                        name == w
+                        or addr.lower() == w.lower()
+                        or (w_ea is not None and fn_ea is not None and fn_ea == w_ea)
+                    ):
+                        exact_matched_targets.add(w)
+            elif len(selected) >= limit:
                 break
 
         nxt = fn_page.get("next_offset")
@@ -2096,12 +2114,12 @@ def _collect_mcp_export_functions(
         else:
             nxt_int = None
 
-        if len(selected) >= limit:
+        if not wanted_set and len(selected) >= limit:
             has_more = (nxt_int is not None) or (
                 total_functions is not None and len(selected) < total_functions
             )
             break
-        if wanted_set and wanted_lower.issubset(matched_targets):
+        if wanted_set and wanted_set.issubset(exact_matched_targets):
             break
         if nxt_int is None or nxt_int <= offset or not fn_items:
             has_more = False
@@ -2110,11 +2128,9 @@ def _collect_mcp_export_functions(
     else:
         has_more = True
 
-    if wanted_set and len(selected) < limit:
+    if wanted_set and not wanted_set.issubset(exact_matched_targets):
         for target in wanted:
-            if len(selected) >= limit:
-                break
-            if target.lower() in matched_targets:
+            if target in exact_matched_targets:
                 continue
             try:
                 res = client.call_tool("lookup_funcs", {"queries": target})
@@ -2138,7 +2154,7 @@ def _collect_mcp_export_functions(
                 selected.append(fn)
                 break
 
-    selected = selected[:limit]
+    selected = core_ida_sync.select_filtered_functions(selected, wanted, limit) if wanted_set else selected[:limit]
     if wanted_set:
         complete = False
     elif total_functions is not None:
@@ -2161,6 +2177,11 @@ def _fetch_full_disasm_lines(
     for _page in range(max_pages):
         dis = client.disasm(addr, max_instructions=page_size, offset=offset, fetch_full=True)
         dis_data = dis.get("data") if isinstance(dis.get("data"), dict) else {}
+        if dis.get("truncated") or dis_data.get("truncated"):
+            raise IDAError(
+                f"IDA disasm output for {addr} was truncated and could not be fetched in full.",
+                code="IDA_TRUNCATED",
+            )
         lines = format_disasm_lines(dis_data)
         if lines:
             all_lines.extend(lines)
@@ -2323,9 +2344,11 @@ def export_database(
             except IDAError:
                 break
             payload = res.get("data") if isinstance(res.get("data"), dict) else {}
+            if res.get("truncated") or payload.get("truncated"):
+                continue
             entries = payload.get("functions") if isinstance(payload.get("functions"), list) else []
             for entry in entries:
-                if isinstance(entry, dict) and entry.get("addr"):
+                if isinstance(entry, dict) and entry.get("addr") and not entry.get("truncated"):
                     batch_map[str(entry["addr"]).lower()] = entry
 
         for fn in selected:
@@ -2346,13 +2369,20 @@ def export_database(
                 try:
                     dec = client.decompile(addr, fetch_full=True)
                     dec_data = dec.get("data") if isinstance(dec.get("data"), dict) else {}
+                    if dec.get("truncated") or dec_data.get("truncated"):
+                        raise IDAError(
+                            f"IDA decompile output for {addr} was truncated and could not be fetched in full.",
+                            code="IDA_TRUNCATED",
+                        )
                     code = str(dec_data.get("code") or "")
                     if code:
                         (dest / file_c).write_text(code + ("\n" if not code.endswith("\n") else ""), encoding="utf-8")
                     else:
                         file_c = None
                         failed += 1
-                except IDAError:
+                except IDAError as exc:
+                    if exc.code == "IDA_TRUNCATED":
+                        raise
                     file_c = None
                     failed += 1
 
@@ -2375,7 +2405,9 @@ def export_database(
                         if lines:
                             file_asm = f"{slug}.asm"
                             (dest / file_asm).write_text("\n".join(lines) + "\n", encoding="utf-8")
-                    except IDAError:
+                    except IDAError as exc:
+                        if exc.code == "IDA_TRUNCATED":
+                            raise
                         file_asm = None
 
             rec: Dict[str, Any] = {

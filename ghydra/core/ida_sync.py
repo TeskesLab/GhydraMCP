@@ -14,6 +14,12 @@ SYNC_DIRECTIONS = ("ghidra-to-ida", "ida-to-ghidra")
 
 MAX_EXPORT_STEM_LEN = 120
 
+WINDOWS_RESERVED_STEMS = (
+    "con", "prn", "aux", "nul",
+    "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+    "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+)
+
 _GENERIC_NAME_RE = re.compile(
     r"^(?:FUN_|sub_|LAB_|loc_|j_sub_|nullsub_)[0-9a-fA-F]+$",
     re.IGNORECASE,
@@ -58,20 +64,62 @@ try:
         pass
     all_eas = list(idautils.Functions())
     total_functions = len(all_eas)
+    selected_entries = []
+    if wanted:
+        all_entries = [(ea, ida_funcs.get_func_name(ea) or hex(ea), hex(ea)) for ea in all_eas]
+        seen_eas = set()
+        exact_targets = set()
+        for target in wanted:
+            t_low = target.lower()
+            t_ea = None
+            if t_low.startswith("0x"):
+                try:
+                    t_ea = int(target, 16)
+                except ValueError:
+                    t_ea = None
+            exact_hits = [item for item in all_entries if item[1] == target]
+            if not exact_hits:
+                exact_hits = [
+                    item for item in all_entries
+                    if item[2].lower() == t_low or (t_ea is not None and item[0] == t_ea)
+                ]
+            if exact_hits:
+                exact_targets.add(target)
+                for item in exact_hits:
+                    if item[0] not in seen_eas:
+                        seen_eas.add(item[0])
+                        selected_entries.append(item)
+        for target in wanted:
+            if target in exact_targets:
+                continue
+            t_low = target.lower()
+            ci_hits = [item for item in all_entries if item[1].lower() == t_low]
+            if len(ci_hits) == 1 and ci_hits[0][0] not in seen_eas:
+                seen_eas.add(ci_hits[0][0])
+                selected_entries.append(ci_hits[0])
+        if max_count >= 0:
+            selected_entries = selected_entries[:max_count]
+    else:
+        for ea in all_eas:
+            if max_count >= 0 and len(selected_entries) >= max_count:
+                break
+            selected_entries.append((ea, ida_funcs.get_func_name(ea) or hex(ea), hex(ea)))
+
+    reserved_stems = (
+        "con", "prn", "aux", "nul",
+        "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",
+        "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",
+    )
     records = []
     failed = 0
     seen_slugs = set()
-    for ea in all_eas:
-        if max_count >= 0 and len(records) >= max_count:
-            break
-        name = ida_funcs.get_func_name(ea) or hex(ea)
-        addr_hex = hex(ea)
-        if wanted_lower and name not in wanted_set and name.lower() not in wanted_lower and addr_hex.lower() not in wanted_lower:
-            continue
+    for ea, name, addr_hex in selected_entries:
         max_stem = 120
         cleaned = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-")
         if not cleaned or cleaned in (".", ".."):
             cleaned = f"fn_{ea:x}"
+        if cleaned.split(".", 1)[0].lower() in reserved_stems:
+            cleaned = f"fn_{cleaned}"
         if len(cleaned) > max_stem:
             digest8 = hashlib.sha256(name.encode("utf-8", errors="replace")).hexdigest()[:8]
             prefix = cleaned[:max_stem - 9].rstrip("._-") or "fn"
@@ -151,6 +199,8 @@ def safe_function_slug(name: str, addr: str = "", max_len: int = MAX_EXPORT_STEM
     if not cleaned or cleaned in (".", ".."):
         addr_clean = re.sub(r"[^A-Za-z0-9_]+", "_", str(addr or "0").strip()) or "0"
         cleaned = f"fn_{addr_clean}"
+    if cleaned.split(".", 1)[0].lower() in WINDOWS_RESERVED_STEMS:
+        cleaned = f"fn_{cleaned}"
     if len(cleaned) > limit:
         digest8 = hashlib.sha256((raw_name or cleaned).encode("utf-8", errors="replace")).hexdigest()[:8]
         prefix = cleaned[:limit - 9].rstrip("._-") or "fn"
@@ -506,13 +556,24 @@ def export_covers(
 
     wanted = [str(f).strip() for f in (functions or []) if str(f).strip()]
     if wanted:
-        available = set()
-        for entry in (state.get("names") or []) + (state.get("addrs") or []):
+        available_names = {str(entry or "").strip() for entry in (state.get("names") or []) if str(entry or "").strip()}
+        available_addrs = set()
+        for entry in (state.get("addrs") or []):
             text = str(entry or "").strip()
-            if text:
-                available.add(text)
-                available.add(text.lower())
-        return all((w in available or w.lower() in available) for w in wanted)
+            if not text:
+                continue
+            available_addrs.add(text.lower())
+            ea = parse_ea(text)
+            if ea is not None:
+                available_addrs.add(hex(ea))
+        for w in wanted:
+            if w in available_names or w.lower() in available_addrs:
+                continue
+            w_ea = parse_ea(w) if (w.lower().startswith("0x") or ":" in w) else None
+            if w_ea is not None and hex(w_ea) in available_addrs:
+                continue
+            return False
+        return True
 
     if state.get("filtered"):
         return False
@@ -529,6 +590,80 @@ def export_covers(
             return False
 
     return True
+
+
+def select_filtered_functions(
+    candidates: List[Dict[str, Any]],
+    wanted: List[str],
+    limit: int,
+) -> List[Dict[str, Any]]:
+    """Select up to *limit* matching functions, preferring exact names/addresses over case-insensitive fallbacks."""
+    cap = max(0, int(limit))
+    if cap == 0:
+        return []
+    targets = [str(w).strip() for w in (wanted or []) if str(w).strip()]
+    rows = [fn for fn in (candidates or []) if isinstance(fn, dict)]
+    if not targets:
+        return rows[:cap]
+
+    def _fn_key(fn: Dict[str, Any]) -> str:
+        addr = str(fn.get("addr") or fn.get("address") or "").strip().lower()
+        return addr or str(fn.get("name") or "").strip().lower()
+
+    pool: List[Dict[str, Any]] = []
+    pool_keys: set = set()
+    for fn in rows:
+        key = _fn_key(fn)
+        if key and key in pool_keys:
+            continue
+        if key:
+            pool_keys.add(key)
+        pool.append(fn)
+
+    selected: List[Dict[str, Any]] = []
+    seen_keys: set = set()
+    exact_targets: set = set()
+
+    for target in targets:
+        t_low = target.lower()
+        t_ea = parse_ea(target) if (t_low.startswith("0x") or ":" in target) else None
+        exact_hits = [fn for fn in pool if str(fn.get("name") or "").strip() == target]
+        if not exact_hits:
+            for fn in pool:
+                r_addr = str(fn.get("addr") or fn.get("address") or "").strip()
+                if not r_addr:
+                    continue
+                if r_addr.lower() == t_low:
+                    exact_hits.append(fn)
+                    continue
+                if t_ea is not None:
+                    r_ea = parse_ea(r_addr)
+                    if r_ea is not None and r_ea == t_ea:
+                        exact_hits.append(fn)
+        if exact_hits:
+            exact_targets.add(target)
+            for fn in exact_hits:
+                key = _fn_key(fn)
+                if key and key in seen_keys:
+                    continue
+                if key:
+                    seen_keys.add(key)
+                selected.append(fn)
+
+    for target in targets:
+        if target in exact_targets:
+            continue
+        t_low = target.lower()
+        ci_hits = [fn for fn in pool if str(fn.get("name") or "").strip().lower() == t_low]
+        if len(ci_hits) == 1:
+            fn = ci_hits[0]
+            key = _fn_key(fn)
+            if not key or key not in seen_keys:
+                if key:
+                    seen_keys.add(key)
+                selected.append(fn)
+
+    return selected[:cap]
 
 
 def resolve_export_record(

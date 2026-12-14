@@ -2440,16 +2440,18 @@ def _core_raw_import_arguments(options):
 # <<< end generated from ghydra/core/raw_import.py
 
 
-# >>> generated from ghydra/core/ida_sync.py (6b9f8f09a060da1a) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/ida_sync.py (5bd96334a158ee3f) — edit the core, then run scripts/gen_core.py
 _CORE_IDA_SYNC_DIRECTIONS = ('ghidra-to-ida', 'ida-to-ghidra')
 
 _CORE_IDA_MAX_EXPORT_STEM_LEN = 120
+
+_CORE_IDA_WINDOWS_RESERVED_STEMS = ('con', 'prn', 'aux', 'nul', 'com1', 'com2', 'com3', 'com4', 'com5', 'com6', 'com7', 'com8', 'com9', 'lpt1', 'lpt2', 'lpt3', 'lpt4', 'lpt5', 'lpt6', 'lpt7', 'lpt8', 'lpt9')
 
 _CORE_IDA_GENERIC_NAME_RE = re.compile('^(?:FUN_|sub_|LAB_|loc_|j_sub_|nullsub_)[0-9a-fA-F]+$', re.IGNORECASE)
 
 _CORE_IDA_PATH_DRIVE_RE = re.compile('^[A-Za-z]:')
 
-_CORE_IDALIB_EXPORT_SCRIPT = '\nimport hashlib, json, os, sys\ntarget, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]\nwanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]\nwanted_set = set(wanted)\nwanted_lower = {w.lower() for w in wanted}\nmax_count = int(max_fns)\nwant_asm = include_disasm == "1"\ntry:\n    import idapro\nexcept ImportError as exc:\n    sys.stderr.write("MISSING_IDAPRO: " + str(exc) + "\\n")\n    sys.exit(12)\n\nrc = idapro.open_database(target, run_auto_analysis=True)\nif rc:\n    sys.stderr.write(f"OPEN_FAILED ({rc}): {target}\\n")\n    sys.exit(13)\n\ntry:\n    import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt\n    idaapi.auto_wait()\n    has_hexrays = bool(ida_hexrays.init_hexrays_plugin())\n    md5_hex = ""\n    try:\n        raw_md5 = ida_nalt.retrieve_input_file_md5()\n        if isinstance(raw_md5, (bytes, bytearray)):\n            md5_hex = raw_md5.hex().lower()\n        else:\n            md5_hex = str(raw_md5 or "").strip().lower()\n        if md5_hex:\n            with open(os.path.join(out_dir, ".idalib_md5"), "w", encoding="utf-8") as mf:\n                mf.write(md5_hex)\n    except Exception:\n        pass\n    all_eas = list(idautils.Functions())\n    total_functions = len(all_eas)\n    records = []\n    failed = 0\n    seen_slugs = set()\n    for ea in all_eas:\n        if max_count >= 0 and len(records) >= max_count:\n            break\n        name = ida_funcs.get_func_name(ea) or hex(ea)\n        addr_hex = hex(ea)\n        if wanted_lower and name not in wanted_set and name.lower() not in wanted_lower and addr_hex.lower() not in wanted_lower:\n            continue\n        max_stem = 120\n        cleaned = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-")\n        if not cleaned or cleaned in (".", ".."):\n            cleaned = f"fn_{ea:x}"\n        if len(cleaned) > max_stem:\n            digest8 = hashlib.sha256(name.encode("utf-8", errors="replace")).hexdigest()[:8]\n            prefix = cleaned[:max_stem - 9].rstrip("._-") or "fn"\n            cleaned = f"{prefix}_{digest8}"\n        base_slug = cleaned\n\n        def _with_suffix(stem, suffix):\n            room = max(1, max_stem - len(suffix))\n            head = stem[:room].rstrip("._-") or "fn"\n            return f"{head}{suffix}"\n\n        slug = base_slug\n        if slug.lower() in seen_slugs:\n            slug = _with_suffix(base_slug, f"_{ea:x}")\n            suffix_idx = 1\n            while slug.lower() in seen_slugs:\n                slug = _with_suffix(base_slug, f"_{suffix_idx}")\n                suffix_idx += 1\n        seen_slugs.add(slug.lower())\n        c_file = f"{slug}.c"\n        asm_file = f"{slug}.asm"\n        c_ok = False\n        if has_hexrays:\n            try:\n                cfunc = ida_hexrays.decompile(ea)\n                if cfunc:\n                    with open(os.path.join(out_dir, c_file), "w", encoding="utf-8") as fh:\n                        fh.write(str(cfunc) + "\\n")\n                    c_ok = True\n            except Exception:\n                c_ok = False\n        if not c_ok:\n            failed += 1\n        asm_ok = False\n        if want_asm:\n            lines = []\n            for item_ea in idautils.FuncItems(ea):\n                dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")\n                lines.append(f"{hex(item_ea)}: {dis}")\n            with open(os.path.join(out_dir, asm_file), "w", encoding="utf-8") as fh:\n                fh.write("\\n".join(lines) + "\\n")\n            asm_ok = True\n        records.append({\n            "addr": addr_hex,\n            "name": name,\n            "slug": slug,\n            "file_c": c_file if c_ok else None,\n            "file_asm": asm_file if asm_ok else None,\n        })\n    with open(os.path.join(out_dir, "index.jsonl"), "w", encoding="utf-8") as ih:\n        for rec in records:\n            ih.write(json.dumps(rec) + "\\n")\n    complete = (not wanted_lower) and (len(records) >= total_functions)\n    try:\n        with open(os.path.join(out_dir, ".idalib_meta.json"), "w", encoding="utf-8") as mf:\n            json.dump({"md5": md5_hex, "total_functions": total_functions, "complete": complete}, mf)\n    except Exception:\n        pass\nfinally:\n    idapro.close_database(save=False)\n'
+_CORE_IDALIB_EXPORT_SCRIPT = '\nimport hashlib, json, os, sys\ntarget, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]\nwanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]\nwanted_set = set(wanted)\nwanted_lower = {w.lower() for w in wanted}\nmax_count = int(max_fns)\nwant_asm = include_disasm == "1"\ntry:\n    import idapro\nexcept ImportError as exc:\n    sys.stderr.write("MISSING_IDAPRO: " + str(exc) + "\\n")\n    sys.exit(12)\n\nrc = idapro.open_database(target, run_auto_analysis=True)\nif rc:\n    sys.stderr.write(f"OPEN_FAILED ({rc}): {target}\\n")\n    sys.exit(13)\n\ntry:\n    import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt\n    idaapi.auto_wait()\n    has_hexrays = bool(ida_hexrays.init_hexrays_plugin())\n    md5_hex = ""\n    try:\n        raw_md5 = ida_nalt.retrieve_input_file_md5()\n        if isinstance(raw_md5, (bytes, bytearray)):\n            md5_hex = raw_md5.hex().lower()\n        else:\n            md5_hex = str(raw_md5 or "").strip().lower()\n        if md5_hex:\n            with open(os.path.join(out_dir, ".idalib_md5"), "w", encoding="utf-8") as mf:\n                mf.write(md5_hex)\n    except Exception:\n        pass\n    all_eas = list(idautils.Functions())\n    total_functions = len(all_eas)\n    selected_entries = []\n    if wanted:\n        all_entries = [(ea, ida_funcs.get_func_name(ea) or hex(ea), hex(ea)) for ea in all_eas]\n        seen_eas = set()\n        exact_targets = set()\n        for target in wanted:\n            t_low = target.lower()\n            t_ea = None\n            if t_low.startswith("0x"):\n                try:\n                    t_ea = int(target, 16)\n                except ValueError:\n                    t_ea = None\n            exact_hits = [item for item in all_entries if item[1] == target]\n            if not exact_hits:\n                exact_hits = [\n                    item for item in all_entries\n                    if item[2].lower() == t_low or (t_ea is not None and item[0] == t_ea)\n                ]\n            if exact_hits:\n                exact_targets.add(target)\n                for item in exact_hits:\n                    if item[0] not in seen_eas:\n                        seen_eas.add(item[0])\n                        selected_entries.append(item)\n        for target in wanted:\n            if target in exact_targets:\n                continue\n            t_low = target.lower()\n            ci_hits = [item for item in all_entries if item[1].lower() == t_low]\n            if len(ci_hits) == 1 and ci_hits[0][0] not in seen_eas:\n                seen_eas.add(ci_hits[0][0])\n                selected_entries.append(ci_hits[0])\n        if max_count >= 0:\n            selected_entries = selected_entries[:max_count]\n    else:\n        for ea in all_eas:\n            if max_count >= 0 and len(selected_entries) >= max_count:\n                break\n            selected_entries.append((ea, ida_funcs.get_func_name(ea) or hex(ea), hex(ea)))\n\n    reserved_stems = (\n        "con", "prn", "aux", "nul",\n        "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",\n        "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",\n    )\n    records = []\n    failed = 0\n    seen_slugs = set()\n    for ea, name, addr_hex in selected_entries:\n        max_stem = 120\n        cleaned = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-")\n        if not cleaned or cleaned in (".", ".."):\n            cleaned = f"fn_{ea:x}"\n        if cleaned.split(".", 1)[0].lower() in reserved_stems:\n            cleaned = f"fn_{cleaned}"\n        if len(cleaned) > max_stem:\n            digest8 = hashlib.sha256(name.encode("utf-8", errors="replace")).hexdigest()[:8]\n            prefix = cleaned[:max_stem - 9].rstrip("._-") or "fn"\n            cleaned = f"{prefix}_{digest8}"\n        base_slug = cleaned\n\n        def _with_suffix(stem, suffix):\n            room = max(1, max_stem - len(suffix))\n            head = stem[:room].rstrip("._-") or "fn"\n            return f"{head}{suffix}"\n\n        slug = base_slug\n        if slug.lower() in seen_slugs:\n            slug = _with_suffix(base_slug, f"_{ea:x}")\n            suffix_idx = 1\n            while slug.lower() in seen_slugs:\n                slug = _with_suffix(base_slug, f"_{suffix_idx}")\n                suffix_idx += 1\n        seen_slugs.add(slug.lower())\n        c_file = f"{slug}.c"\n        asm_file = f"{slug}.asm"\n        c_ok = False\n        if has_hexrays:\n            try:\n                cfunc = ida_hexrays.decompile(ea)\n                if cfunc:\n                    with open(os.path.join(out_dir, c_file), "w", encoding="utf-8") as fh:\n                        fh.write(str(cfunc) + "\\n")\n                    c_ok = True\n            except Exception:\n                c_ok = False\n        if not c_ok:\n            failed += 1\n        asm_ok = False\n        if want_asm:\n            lines = []\n            for item_ea in idautils.FuncItems(ea):\n                dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")\n                lines.append(f"{hex(item_ea)}: {dis}")\n            with open(os.path.join(out_dir, asm_file), "w", encoding="utf-8") as fh:\n                fh.write("\\n".join(lines) + "\\n")\n            asm_ok = True\n        records.append({\n            "addr": addr_hex,\n            "name": name,\n            "slug": slug,\n            "file_c": c_file if c_ok else None,\n            "file_asm": asm_file if asm_ok else None,\n        })\n    with open(os.path.join(out_dir, "index.jsonl"), "w", encoding="utf-8") as ih:\n        for rec in records:\n            ih.write(json.dumps(rec) + "\\n")\n    complete = (not wanted_lower) and (len(records) >= total_functions)\n    try:\n        with open(os.path.join(out_dir, ".idalib_meta.json"), "w", encoding="utf-8") as mf:\n            json.dump({"md5": md5_hex, "total_functions": total_functions, "complete": complete}, mf)\n    except Exception:\n        pass\nfinally:\n    idapro.close_database(save=False)\n'
 
 def _core_ida_is_generic_name(name):
     """Return True if *name* is empty or an auto-generated placeholder name."""
@@ -2466,6 +2468,8 @@ def _core_ida_safe_function_slug(name, addr='', max_len=_CORE_IDA_MAX_EXPORT_STE
     if not cleaned or cleaned in ('.', '..'):
         addr_clean = re.sub('[^A-Za-z0-9_]+', '_', str(addr or '0').strip()) or '0'
         cleaned = f'fn_{addr_clean}'
+    if cleaned.split('.', 1)[0].lower() in _CORE_IDA_WINDOWS_RESERVED_STEMS:
+        cleaned = f'fn_{cleaned}'
     if len(cleaned) > limit:
         digest8 = hashlib.sha256((raw_name or cleaned).encode('utf-8', errors='replace')).hexdigest()[:8]
         prefix = cleaned[:limit - 9].rstrip('._-') or 'fn'
@@ -2722,13 +2726,24 @@ def _core_ida_export_covers(state, functions, *, max_functions=None, include_dis
         return False
     wanted = [str(f).strip() for f in functions or [] if str(f).strip()]
     if wanted:
-        available = set()
-        for entry in (state.get('names') or []) + (state.get('addrs') or []):
+        available_names = {str(entry or '').strip() for entry in state.get('names') or [] if str(entry or '').strip()}
+        available_addrs = set()
+        for entry in state.get('addrs') or []:
             text = str(entry or '').strip()
-            if text:
-                available.add(text)
-                available.add(text.lower())
-        return all((w in available or w.lower() in available for w in wanted))
+            if not text:
+                continue
+            available_addrs.add(text.lower())
+            ea = _core_ida_parse_ea(text)
+            if ea is not None:
+                available_addrs.add(hex(ea))
+        for w in wanted:
+            if w in available_names or w.lower() in available_addrs:
+                continue
+            w_ea = _core_ida_parse_ea(w) if w.lower().startswith('0x') or ':' in w else None
+            if w_ea is not None and hex(w_ea) in available_addrs:
+                continue
+            return False
+        return True
     if state.get('filtered'):
         return False
     if max_functions is not None:
@@ -2742,6 +2757,70 @@ def _core_ida_export_covers(state, functions, *, max_functions=None, include_dis
         except (TypeError, ValueError):
             return False
     return True
+
+def _core_ida_select_filtered_functions(candidates, wanted, limit):
+    """Select up to *limit* matching functions, preferring exact names/addresses over case-insensitive fallbacks."""
+    cap = max(0, int(limit))
+    if cap == 0:
+        return []
+    targets = [str(w).strip() for w in wanted or [] if str(w).strip()]
+    rows = [fn for fn in candidates or [] if isinstance(fn, dict)]
+    if not targets:
+        return rows[:cap]
+
+    def _fn_key(fn):
+        addr = str(fn.get('addr') or fn.get('address') or '').strip().lower()
+        return addr or str(fn.get('name') or '').strip().lower()
+    pool: List[Dict[str, Any]] = []
+    pool_keys: set = set()
+    for fn in rows:
+        key = _fn_key(fn)
+        if key and key in pool_keys:
+            continue
+        if key:
+            pool_keys.add(key)
+        pool.append(fn)
+    selected: List[Dict[str, Any]] = []
+    seen_keys: set = set()
+    exact_targets: set = set()
+    for target in targets:
+        t_low = target.lower()
+        t_ea = _core_ida_parse_ea(target) if t_low.startswith('0x') or ':' in target else None
+        exact_hits = [fn for fn in pool if str(fn.get('name') or '').strip() == target]
+        if not exact_hits:
+            for fn in pool:
+                r_addr = str(fn.get('addr') or fn.get('address') or '').strip()
+                if not r_addr:
+                    continue
+                if r_addr.lower() == t_low:
+                    exact_hits.append(fn)
+                    continue
+                if t_ea is not None:
+                    r_ea = _core_ida_parse_ea(r_addr)
+                    if r_ea is not None and r_ea == t_ea:
+                        exact_hits.append(fn)
+        if exact_hits:
+            exact_targets.add(target)
+            for fn in exact_hits:
+                key = _fn_key(fn)
+                if key and key in seen_keys:
+                    continue
+                if key:
+                    seen_keys.add(key)
+                selected.append(fn)
+    for target in targets:
+        if target in exact_targets:
+            continue
+        t_low = target.lower()
+        ci_hits = [fn for fn in pool if str(fn.get('name') or '').strip().lower() == t_low]
+        if len(ci_hits) == 1:
+            fn = ci_hits[0]
+            key = _fn_key(fn)
+            if not key or key not in seen_keys:
+                if key:
+                    seen_keys.add(key)
+                selected.append(fn)
+    return selected[:cap]
 
 def _core_ida_resolve_export_record(records, query):
     """Resolve an export record preferring exact name/address before case-insensitive fallback."""
@@ -12647,7 +12726,15 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
     wanted_lower = {w.lower() for w in wanted}
     selected = []
     seen_keys = set()
+    wanted_ea_by_target = {}
+    for w in wanted:
+        w_low = str(w).lower()
+        wanted_ea_by_target[w] = (
+            _core_ida_parse_ea(w) if (w_low.startswith("0x") or ":" in str(w)) else None
+        )
+
     matched_targets = set()
+    exact_matched_targets = set()
     total_functions = None
     offset = 0
     has_more = False
@@ -12712,11 +12799,21 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
             selected.append(fn)
             name = str(fn.get("name") or "").strip()
             addr = str(fn.get("addr") or fn.get("address") or "").strip()
+            fn_ea = _core_ida_parse_ea(addr) if addr else None
             if name:
                 matched_targets.add(name.lower())
             if addr:
                 matched_targets.add(addr.lower())
-            if len(selected) >= limit:
+            if wanted_set:
+                for w in wanted:
+                    w_ea = wanted_ea_by_target[w]
+                    if (
+                        name == w
+                        or addr.lower() == str(w).lower()
+                        or (w_ea is not None and fn_ea is not None and fn_ea == w_ea)
+                    ):
+                        exact_matched_targets.add(w)
+            elif len(selected) >= limit:
                 break
 
         nxt = fn_page.get("next_offset") if isinstance(fn_page, dict) else None
@@ -12728,10 +12825,10 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
         else:
             nxt_int = None
 
-        if len(selected) >= limit:
+        if not wanted_set and len(selected) >= limit:
             has_more = (nxt_int is not None) or (total_functions is not None and len(selected) < total_functions)
             break
-        if wanted_set and wanted_lower.issubset(matched_targets):
+        if wanted_set and wanted_set.issubset(exact_matched_targets):
             break
         if nxt_int is None or nxt_int <= offset or not fn_items:
             has_more = False
@@ -12740,11 +12837,9 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
     else:
         has_more = True
 
-    if wanted_set and len(selected) < limit:
+    if wanted_set and not wanted_set.issubset(exact_matched_targets):
         for target in wanted:
-            if len(selected) >= limit:
-                break
-            if target.lower() in matched_targets:
+            if target in exact_matched_targets:
                 continue
             try:
                 res = _ida_call_tool(
@@ -12771,7 +12866,7 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
                 selected.append(fn)
                 break
 
-    selected = selected[:limit]
+    selected = _core_ida_select_filtered_functions(selected, wanted, limit) if wanted_set else selected[:limit]
     if wanted_set:
         complete = False
     elif total_functions is not None:
@@ -12954,8 +13049,10 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
             except _IdaFailure:
                 break
             bdata = bres.get("data") if isinstance(bres.get("data"), dict) else {}
+            if bres.get("truncated") or bdata.get("truncated"):
+                continue
             for entry in (bdata.get("functions") or []):
-                if isinstance(entry, dict) and entry.get("addr"):
+                if isinstance(entry, dict) and entry.get("addr") and not entry.get("truncated"):
                     batch_map[str(entry["addr"]).lower()] = entry
 
         for fn in selected:
@@ -12980,14 +13077,22 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                         allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
                         fetch_full=True,
                     )
-                    code = str((dec.get("data") or {}).get("code") or "") if isinstance(dec.get("data"), dict) else ""
+                    dec_data = dec.get("data") if isinstance(dec.get("data"), dict) else {}
+                    if dec.get("truncated") or dec_data.get("truncated"):
+                        raise _IdaFailure(
+                            f"IDA decompile output for {addr} was truncated and could not be fetched in full.",
+                            "IDA_TRUNCATED",
+                        )
+                    code = str(dec_data.get("code") or "")
                     if code:
                         with open(os.path.join(dest, file_c), "w", encoding="utf-8") as ch:
                             ch.write(code + ("\n" if not code.endswith("\n") else ""))
                     else:
                         file_c = None
                         failed += 1
-                except _IdaFailure:
+                except _IdaFailure as exc:
+                    if exc.code == "IDA_TRUNCATED":
+                        raise
                     file_c = None
                     failed += 1
             file_asm = None
@@ -13016,6 +13121,11 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                                 fetch_full=True,
                             )
                             dis_data = dis.get("data") if isinstance(dis.get("data"), dict) else {}
+                            if dis.get("truncated") or dis_data.get("truncated"):
+                                raise _IdaFailure(
+                                    f"IDA disasm output for {addr} was truncated and could not be fetched in full.",
+                                    "IDA_TRUNCATED",
+                                )
                             lines = _ida_format_disasm_lines(dis_data)
                             if lines:
                                 all_lines.extend(lines)
@@ -13029,7 +13139,9 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                             file_asm = f"{slug}.asm"
                             with open(os.path.join(dest, file_asm), "w", encoding="utf-8") as ah:
                                 ah.write("\n".join(all_lines) + "\n")
-                    except _IdaFailure:
+                    except _IdaFailure as exc:
+                        if exc.code == "IDA_TRUNCATED":
+                            raise
                         file_asm = None
             rec = {
                 "addr": addr, "name": name, "slug": slug,

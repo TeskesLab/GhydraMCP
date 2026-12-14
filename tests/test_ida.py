@@ -1428,7 +1428,7 @@ class CodexReviewRegressionTests(unittest.TestCase):
                     )
                 self.assertEqual(1, filt_exp["functions"])
                 self.assertEqual(["late_target"], filt_exp["names"])
-                self.assertIn("if wanted_lower and name not in wanted_set", ida_helper._IDALIB_EXPORT_SCRIPT)
+                self.assertIn("exact_targets", ida_helper._IDALIB_EXPORT_SCRIPT)
 
                 # Multi-page disasm fallback follows cursor.next before saving .asm.
                 dis_pages = {
@@ -2219,6 +2219,204 @@ class CodexReviewRegressionTests(unittest.TestCase):
             self.assertEqual(["http://[::1]:13337/mcp"], seen_urls)
             self.assertEqual(1, len(found))
             self.assertEqual("http://[::1]:13337/mcp", found[0]["endpoint"])
+
+    def test_round6_artifact_truncation_exact_filtered_export_and_windows_reserved_stems(self):
+        # 1. Reject unresolved truncation in exported function artifacts (fallback & hard error).
+        state = _FakeIDAState(module="trunc_art.exe", md5="77" * 16)
+        state.functions_list = [{"addr": "0x140001000", "name": "main", "size": "0x10"}]
+
+        with _ServerFixture(state) as srv, tempfile.TemporaryDirectory() as tmp:
+            client = ida_helper.Client(port=srv.port)
+
+            # Case A: truncated batch export_funcs is discarded in favor of complete per-function decompile.
+            cli_a = os.path.join(tmp, "cli-trunc-fallback")
+            with mock.patch.object(
+                client, "export_funcs",
+                return_value={"data": {"functions": [{"addr": "0x140001000", "code": "/* partial */"}]}, "truncated": True},
+            ), mock.patch.object(
+                client, "decompile",
+                return_value={"data": {"code": "int main(void) { return 42; }"}, "truncated": False},
+            ):
+                res_a = ida_helper.export_database(client, output=cli_a, include_disasm=False)
+            self.assertEqual(0, res_a["failed"])
+            c_txt = ida_helper.read_export(cli_a, "main", artifact="c")["text"]
+            self.assertIn("return 42", c_txt)
+            self.assertNotIn("partial", c_txt)
+
+            b_a = os.path.join(tmp, "b-trunc-fallback")
+            b_orig = bridge._ida_call_tool
+
+            def _b_fallback(ep, tool, args=None, **kwargs):
+                if tool == "export_funcs":
+                    return {"data": {"functions": [{"addr": "0x140001000", "code": "/* partial */"}]}, "truncated": True}
+                if tool == "decompile":
+                    return {"data": {"code": "int main(void) { return 42; }"}, "truncated": False}
+                return b_orig(ep, tool, args, **kwargs)
+
+            with mock.patch.object(bridge, "_ida_call_tool", side_effect=_b_fallback):
+                cnt_ba, fail_ba = bridge._ida_run_mcp_export(
+                    f"http://127.0.0.1:{srv.port}/mcp",
+                    {"allow_remote": False, "allow_unsafe": False},
+                    b_a, state.input_path, state.md5, [], 10, False,
+                )
+            self.assertEqual((1, 0), (cnt_ba, fail_ba))
+            self.assertIn("return 42", bridge.ida_export_read.__wrapped__(b_a, "main", artifact="c")["result"]["text"])
+
+            # Case B: unresolved decompile truncation raises IDA_TRUNCATED and never writes/caches partial bundle.
+            cli_b = os.path.join(tmp, "cli-trunc-fail")
+            with mock.patch.object(client, "export_funcs", side_effect=ida_helper.IDAError("no batch")), \
+                    mock.patch.object(client, "decompile", return_value={"data": {"code": "/* partial */"}, "truncated": True}):
+                with self.assertRaises(ida_helper.IDAError) as exc_b:
+                    ida_helper.export_database(client, output=cli_b, include_disasm=False)
+            self.assertEqual("IDA_TRUNCATED", exc_b.exception.code)
+            self.assertIsNone(ida_helper.export_state(cli_b))
+
+            b_b = os.path.join(tmp, "b-trunc-fail")
+
+            def _b_trunc_dec(ep, tool, args=None, **kwargs):
+                if tool == "export_funcs":
+                    raise bridge._IdaFailure("no batch", "IDA_ERROR")
+                if tool == "decompile":
+                    return {"data": {"code": "/* partial */"}, "truncated": True}
+                return b_orig(ep, tool, args, **kwargs)
+
+            with mock.patch.object(bridge, "_ida_call_tool", side_effect=_b_trunc_dec):
+                with self.assertRaises(bridge._IdaFailure) as bexc_b:
+                    bridge._ida_run_mcp_export(
+                        f"http://127.0.0.1:{srv.port}/mcp",
+                        {"allow_remote": False, "allow_unsafe": False},
+                        b_b, state.input_path, state.md5, [], 10, False,
+                    )
+            self.assertEqual("IDA_TRUNCATED", bexc_b.exception.code)
+            self.assertIsNone(bridge._ida_export_state(b_b))
+
+            # Case C: unresolved disasm truncation raises IDA_TRUNCATED cleanly.
+            cli_c = os.path.join(tmp, "cli-trunc-disasm")
+            with mock.patch.object(client, "export_funcs", side_effect=ida_helper.IDAError("no batch")), \
+                    mock.patch.object(client, "decompile", return_value={"data": {"code": "int main(void) { return 0; }"}, "truncated": False}), \
+                    mock.patch.object(client, "disasm", return_value={"data": {"asm": {"lines": [{"addr": "0x1", "instruction": "nop"}]}}, "truncated": True}):
+                with self.assertRaises(ida_helper.IDAError) as exc_c:
+                    ida_helper.export_database(client, output=cli_c, include_disasm=True)
+            self.assertEqual("IDA_TRUNCATED", exc_c.exception.code)
+            self.assertIsNone(ida_helper.export_state(cli_c))
+
+            b_c = os.path.join(tmp, "b-trunc-disasm")
+
+            def _b_trunc_dis(ep, tool, args=None, **kwargs):
+                if tool == "export_funcs":
+                    raise bridge._IdaFailure("no batch", "IDA_ERROR")
+                if tool == "decompile":
+                    return {"data": {"code": "int main(void) { return 0; }"}, "truncated": False}
+                if tool == "disasm":
+                    return {"data": {"asm": {"lines": [{"addr": "0x1", "instruction": "nop"}]}}, "truncated": True}
+                return b_orig(ep, tool, args, **kwargs)
+
+            with mock.patch.object(bridge, "_ida_call_tool", side_effect=_b_trunc_dis):
+                with self.assertRaises(bridge._IdaFailure) as bexc_c:
+                    bridge._ida_run_mcp_export(
+                        f"http://127.0.0.1:{srv.port}/mcp",
+                        {"allow_remote": False, "allow_unsafe": False},
+                        b_c, state.input_path, state.md5, [], 10, True,
+                    )
+            self.assertEqual("IDA_TRUNCATED", bexc_c.exception.code)
+            self.assertIsNone(bridge._ida_export_state(b_c))
+
+        # 2. Exact symbol matches beat earlier case-insensitive matches in filtered exports (limit=1).
+        case_state = _FakeIDAState(module="case.exe", md5="88" * 16)
+        case_state.functions_list = [
+            {"addr": "0x1", "name": "foo", "size": "0x10"},
+            {"addr": "0x2", "name": "Foo", "size": "0x10"},
+        ]
+        self.assertFalse(ida_sync_core.export_covers({"names": ["foo"], "addrs": ["0x1"], "filtered": True, "include_disasm": False}, ["Foo"]))
+        self.assertTrue(ida_sync_core.export_covers({"names": ["foo"], "addrs": ["0x1"], "filtered": True, "include_disasm": False}, ["foo"]))
+        self.assertIn("exact_targets", ida_sync_core.IDALIB_EXPORT_SCRIPT)
+
+        with _ServerFixture(case_state) as srv_k, tempfile.TemporaryDirectory() as tmp:
+            cli_exact = os.path.join(tmp, "cli-exact")
+            client_k = ida_helper.Client(port=srv_k.port)
+            pages = {
+                0: {"data": [case_state.functions_list[0]], "next_offset": 1, "total": 2},
+                1: {"data": [case_state.functions_list[1]], "next_offset": None, "total": 2},
+            }
+
+            def _case_pages(*, offset=0, count=100, filter_pattern="", fetch_full=False):
+                return {"data": pages.get(offset, {"data": [], "next_offset": None, "total": 2})}
+
+            with mock.patch.object(client_k, "functions", side_effect=_case_pages), \
+                    mock.patch.object(
+                        client_k, "export_funcs",
+                        return_value={"data": {"functions": [{"addr": "0x2", "code": "int Foo(void) { return 2; }"}]}},
+                    ):
+                res_ex = ida_helper.export_database(client_k, output=cli_exact, functions=["Foo"], max_functions=1, include_disasm=False)
+            self.assertEqual(1, res_ex["functions"])
+            self.assertEqual(["Foo"], res_ex["names"])
+            self.assertIn("return 2", ida_helper.read_export(cli_exact, "Foo", artifact="c")["text"])
+
+            b_exact = os.path.join(tmp, "b-exact")
+            b_orig = bridge._ida_call_tool
+
+            def _case_bridge(ep, tool, args=None, **kwargs):
+                if tool == "list_funcs":
+                    off = (args or {}).get("queries", {}).get("offset", 0)
+                    return {"data": pages.get(off, {"data": [], "next_offset": None, "total": 2})}
+                if tool == "export_funcs":
+                    return {"data": {"functions": [{"addr": "0x2", "code": "int Foo(void) { return 2; }"}]}}
+                return b_orig(ep, tool, args, **kwargs)
+
+            with mock.patch.object(bridge, "_ida_call_tool", side_effect=_case_bridge):
+                cnt_ex, _ = bridge._ida_run_mcp_export(
+                    f"http://127.0.0.1:{srv_k.port}/mcp",
+                    {"allow_remote": False, "allow_unsafe": False},
+                    b_exact, case_state.input_path, case_state.md5, ["Foo"], 1, False,
+                )
+            self.assertEqual(1, cnt_ex)
+            b_ex_recs = bridge._ida_index_records(b_exact)
+            self.assertEqual(["Foo"], [r["name"] for r in b_ex_recs])
+
+        # 3. Escape Windows reserved DOS device names in export filename stems.
+        self.assertEqual("fn_NUL", ida_sync_core.safe_function_slug("NUL"))
+        self.assertEqual("fn_aux", ida_sync_core.safe_function_slug("aux"))
+        self.assertEqual("fn_COM1", ida_sync_core.safe_function_slug("COM1"))
+        self.assertEqual("fn_LPT9.extra", ida_sync_core.safe_function_slug("LPT9.extra"))
+        self.assertIn("reserved_stems", ida_sync_core.IDALIB_EXPORT_SCRIPT)
+
+        win_state = _FakeIDAState(module="win_dev.exe", md5="99" * 16)
+        win_state.functions_list = [
+            {"addr": "0x1", "name": "NUL", "size": "0x10"},
+            {"addr": "0x2", "name": "AUX", "size": "0x10"},
+            {"addr": "0x3", "name": "COM1", "size": "0x10"},
+            {"addr": "0x4", "name": "LPT1", "size": "0x10"},
+            {"addr": "0x5", "name": "fn_NUL", "size": "0x10"},
+        ]
+        with _ServerFixture(win_state) as srv_w, tempfile.TemporaryDirectory() as tmp:
+            cli_w = os.path.join(tmp, "cli-win")
+            client_w = ida_helper.Client(port=srv_w.port)
+            res_w = ida_helper.export_database(client_w, output=cli_w, include_disasm=True)
+            self.assertEqual(5, res_w["functions"])
+            w_recs = ida_helper.index_records(cli_w)
+            self.assertEqual(["NUL", "AUX", "COM1", "LPT1", "fn_NUL"], [r["name"] for r in w_recs])
+            self.assertEqual(5, len({r["file_c"] for r in w_recs}))
+            self.assertEqual(5, len({r["file_asm"] for r in w_recs}))
+            for rec in w_recs:
+                self.assertNotIn(rec["slug"].split(".", 1)[0].lower(), ida_sync_core.WINDOWS_RESERVED_STEMS)
+                self.assertTrue((Path(cli_w) / rec["file_c"]).is_file())
+                self.assertTrue((Path(cli_w) / rec["file_asm"]).is_file())
+            self.assertIn("return 0", ida_helper.read_export(cli_w, "NUL", artifact="c")["text"])
+
+            b_w = os.path.join(tmp, "b-win")
+            b_cnt_w, _ = bridge._ida_run_mcp_export(
+                f"http://127.0.0.1:{srv_w.port}/mcp",
+                {"allow_remote": False, "allow_unsafe": False},
+                b_w, win_state.input_path, win_state.md5, [], 10, True,
+            )
+            self.assertEqual(5, b_cnt_w)
+            b_w_recs = bridge._ida_index_records(b_w)
+            self.assertEqual(5, len({r["file_c"] for r in b_w_recs}))
+            for rec in b_w_recs:
+                self.assertNotIn(rec["slug"].split(".", 1)[0].lower(), ida_sync_core.WINDOWS_RESERVED_STEMS)
+                self.assertTrue((Path(b_w) / rec["file_c"]).is_file())
+                self.assertTrue((Path(b_w) / rec["file_asm"]).is_file())
+            self.assertIn("return 0", bridge.ida_export_read.__wrapped__(b_w, "COM1", artifact="c")["result"]["text"])
 
 
 if __name__ == "__main__":

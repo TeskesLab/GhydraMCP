@@ -164,6 +164,7 @@ CORE_RENAMES = {
     "ghydra/core/ida_sync.py": {
         "SYNC_DIRECTIONS": "_CORE_IDA_SYNC_DIRECTIONS",
         "MAX_EXPORT_STEM_LEN": "_CORE_IDA_MAX_EXPORT_STEM_LEN",
+        "WINDOWS_RESERVED_STEMS": "_CORE_IDA_WINDOWS_RESERVED_STEMS",
         "_GENERIC_NAME_RE": "_CORE_IDA_GENERIC_NAME_RE",
         "_PATH_DRIVE_RE": "_CORE_IDA_PATH_DRIVE_RE",
         "IDALIB_EXPORT_SCRIPT": "_CORE_IDALIB_EXPORT_SCRIPT",
@@ -180,6 +181,7 @@ CORE_RENAMES = {
         "extract_disasm_entry_comment": "_core_ida_extract_disasm_entry_comment",
         "next_disasm_offset": "_core_ida_next_disasm_offset",
         "export_covers": "_core_ida_export_covers",
+        "select_filtered_functions": "_core_ida_select_filtered_functions",
         "resolve_export_record": "_core_ida_resolve_export_record",
         "plan_sync": "_core_ida_plan_sync",
     },
