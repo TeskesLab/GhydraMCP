@@ -88,3 +88,4 @@ act on one.
 | [KUNA-MCP-ANALYSIS.md](KUNA-MCP-ANALYSIS.md) | **implemented** | whether the Kuna parameters belong in MCP, and as RAG |
 | [UNIFICATION-PLAN.md](UNIFICATION-PLAN.md) | **proposal** | unifying this project with the x64dbg MCP server |
 | [plans/2026-04-23-central-plugin-refactor.md](plans/2026-04-23-central-plugin-refactor.md) | **a design note** | one HTTP server on 8192 instead of a port per CodeBrowser |
+| [plans/2026-12-13-egm-adoption.md](plans/2026-12-13-egm-adoption.md) | **proposal** | introducing Elephant-and-Goldfish Model (EGM) directory contracts and automated verification |
