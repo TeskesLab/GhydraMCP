@@ -4,6 +4,9 @@
 Custom Ghidra `DataType` and format/dimension settings definitions for rendering raw pixel buffers in listings.
 
 ## Interface
+<details>
+<summary>Expand interface (10 items)</summary>
+
 - [RawImageDataType.java:RawImageDataType] public class RawImageDataType extends BuiltIn implements Dynamic, Resource with constructors RawImageDataType() and RawImageDataType(DataTypeManager)
 - [RawImageDataType.java:getBuiltInSettingsDefinitions] returns [RawImageWidthSettingsDefinition.DEF, RawImageHeightSettingsDefinition.DEF, RawImageFormatSettingsDefinition.DEF]
 - [RawImageDataType.java:getValue] decodes MemBuffer bytes per settings into RawDataImage (BufferedImage + "png" fileType) or null; getValueClass returns DataImage.class
@@ -15,7 +18,12 @@ Custom Ghidra `DataType` and format/dimension settings definitions for rendering
 - [RawImageHeightSettingsDefinition.java:RawImageHeightSettingsDefinition] public singleton DEF with storageKey "raw_image_height", displayName "Image Height"
 - [RawImageFormatSettingsDefinition.java:RawImageFormatSettingsDefinition] public singleton DEF (EnumSettingsDefinition) with storageKey "raw_image_format", displayName "Pixel Format", constants RGB565=0, RGB888=1, ARGB8888=2, RGB332=3, ARGB4444=4, GRAY_1BPP=5, GRAY_2BPP=6, GRAY_4BPP=7, GRAY_8BPP=8, and static helpers getBytesPerPixel/getBitsPerPixel/getFormatName
 
+</details>
+
 ## Invariants
+<details>
+<summary>Expand invariants (7 items)</summary>
+
 - [RawImageDataType.java:getLength/canSpecifyLength] Dynamic DataType invariant: getLength() returns -1, canSpecifyLength() returns false, and getLength(buf, maxLength) returns maxLength
 - [RawImageDataType.java:getValue] returns null when width <= 0 or height <= 0, when truncated height <= 0, or when format is unknown (decodeImage returns null)
 - [RawImageDataType.java:getValue] if bytesPerRow * height > length, clamps totalBytes = length and reduces height = totalBytes / bytesPerRow; stops reading MemBuffer on MemoryAccessException
@@ -23,6 +31,8 @@ Custom Ghidra `DataType` and format/dimension settings definitions for rendering
 - [RawImageDataType.java:decodeRGB565/decodeARGB4444/decodeGrayscale] multi-byte 16-bit formats (RGB565, ARGB4444) read big-endian; sub-byte grayscale (1/2/4 bpp) unpacks MSB-first within each byte and scales to 0..255; all decoders output TYPE_INT_ARGB
 - [RawImageDimensionSettingsDefinition.java:MAX_VALUE/allowNegativeValue/getValue/hasValue] dimensions disallow negative values, cap at 0xFFFF (65535), prefer decimal (isHexModePreferred()=false), default to 0 when settings is null/unset, and treat 0 as unset (hasValue checks != 0)
 - [RawImageFormatSettingsDefinition.java:getChoice/getDisplayChoice/getFormatName/getBytesPerPixel/getBitsPerPixel] null/unset settings and out-of-range format indices fall back to RGB565 (choice 0, 2 bytes/16 bits per pixel) in getChoice/getDisplayChoice/getFormatName/getBytesPerPixel/getBitsPerPixel (note: getValueString indexes CHOICES[getChoice(settings)] directly)
+
+</details>
 
 ## Side Effects
 - [RawImageDataType.java:getValue] logs a warning via Msg.warn when bytesPerRow * height exceeds available length

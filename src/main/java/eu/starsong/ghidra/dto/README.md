@@ -4,6 +4,9 @@
 Immutable data-transfer objects constructed from Ghidra DB entities inside EDT read transactions.
 
 ## Interface
+<details>
+<summary>Expand interface (21 items)</summary>
+
 - [AddressContextDto.java:AddressContextDto] public record(address, addressSpace, symbol, function, data, instruction, comment, eolComment, xrefsTo, xrefsFrom); method isEmpty()
 - [CallPathDto.java:CallPathDto] public record(found, depth, maxDepth, from, to, path, visited, reason)
 - [ClassDto.java:ClassDto] public record(name, namespace, simpleName); static fromQualifiedName(qualifiedName)
@@ -26,7 +29,12 @@ Immutable data-transfer objects constructed from Ghidra DB entities inside EDT r
 - [VariableDto.java:VariableDto] public record(name, address, type, dataType, function); static factories global(...), local(...)
 - [XrefDto.java:XrefDto] public record(fromAddress, toAddress, refType, isPrimary, fromFunction, fromFunctionAddress, toFunction, toFunctionAddress); static from(Reference, Program)
 
+</details>
+
 ## Invariants
+<details>
+<summary>Expand invariants (19 items)</summary>
+
 - [AddressContextDto.java:isEmpty] Returns true iff symbol, function, data, and instruction are all null
 - [ClassDto.java:fromQualifiedName] Splits on last '.'; defaults namespace to "default" and simpleName to qualifiedName when no '.' is present
 - [DataDto.java:from] Returns null for null input; catches Throwable on primarySymbol.getName(true) (degrading to "<unresolved>") and Exception on data.getValue() (degrading to "<unable to read>"); defaults missing dataType to "undefined" and reads EOL comment
@@ -46,6 +54,8 @@ Immutable data-transfer objects constructed from Ghidra DB entities inside EDT r
 - [UnionDto.java:from] Returns null for null input; defaults null fieldName and comment to ""
 - [VariableDto.java:global] Sets type="global" and function=null; local(...) sets type to "parameter" when isParameter is true else "local"
 - [XrefDto.java:from] Returns null for null input; resolves containing functions via getFunctionContaining using f.getName(true) when program is non-null, leaving function fields null otherwise
+
+</details>
 
 ## Side Effects
 - None

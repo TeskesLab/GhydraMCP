@@ -162,6 +162,9 @@ decompiler. None is a drop-in replacement for the others.
 Direct root-level Python modules (`bridge_mcp_hydra.py` and `run_tests.py`):
 
 ### Root Interface
+<details>
+<summary>Expand root interface (46 items)</summary>
+
 - Constants & globals: ALLOWED_ORIGINS (GHIDRA_ALLOWED_ORIGINS), active_instances, instances_lock, _scan_lock, _last_quick_scan, DEFAULT_GHIDRA_PORT=8192, DEFAULT_GHIDRA_HOST='localhost', MAX_PORT_ATTEMPTS=256, QUICK_DISCOVERY_RANGE (8192..8201), FULL_DISCOVERY_RANGE (8192..8447), DISCOVERY_PROBE_TIMEOUT=0.2, QUICK_SCAN_TTL=1.0, BRIDGE_VERSION='v3.4.0', REQUIRED_API_VERSION=3000, DEFAULT_TIMEOUT (GHIDRA_TIMEOUT, default 900), DEFAULT_DECOMPILATION_TIMEOUT (GHIDRA_DECOMP_TIMEOUT, default max(DEFAULT_TIMEOUT, 1200)), MAX_BATCH_TARGETS=200, current_instance_port, RAW_OUTPUT (GHYDRA_MCP_OUTPUT in ('json','raw')), ghidra_host (GHIDRA_HYDRA_HOST|GHIDRA_HOST|DEFAULT_GHIDRA_HOST), mcp = FastMCP('GhydraMCP', instructions=...) [bridge_mcp_hydra.py:ALLOWED_ORIGINS,BRIDGE_VERSION,REQUIRED_API_VERSION,MAX_BATCH_TARGETS,mcp]
 - Kuna constants: KUNA_ENV_ENABLED='GHYDRA_KUNA', KUNA_ENV_PATH='GHYDRA_KUNA_PATH', KUNA_CONFIG_DIR (~/.ghydra), KUNA_CONFIG_FILE (~/.ghydra/config.json), KUNA_WORK_DIR (~/.ghydra/kuna), KUNA_DEFAULT_TIMEOUT, KUNA_MAX_OUTPUT=8MiB, KUNA_ERROR_CODES (14 codes), KUNA_EXPORT_META='.ghydra.json', KUNA_DIGEST_RE [bridge_mcp_hydra.py:KUNA_ENV_ENABLED,KUNA_ERROR_CODES,KUNA_MAX_OUTPUT,KUNA_EXPORT_META,KUNA_DIGEST_RE]
 - HTTP/instance/auth helpers: _http_session(), _get_instance_port(port=None), get_instance_url(port), validate_origin(headers), _extract_requested_decompile_timeout(params=None), _extract_batch_transport_timeout(json_data=None), _connection_never_established(exc), _request_with_connection_retry(method, url, attempts=3, **kwargs), _auth_token(), _auth_headers(), _make_request(method, port, endpoint, params=None, json_data=None, data=None, headers=None) [bridge_mcp_hydra.py:_http_session,_get_instance_port,get_instance_url,validate_origin,_make_request]
@@ -210,7 +213,12 @@ Direct root-level Python modules (`bridge_mcp_hydra.py` and `run_tests.py`):
 
 - Additional verified root bridge/test-runner symbols omitted for brevity (202 more in `bridge_mcp_hydra.py` and `run_tests.py`).
 
+</details>
+
 ### Root Invariants & Side Effects
+<details>
+<summary>Expand root invariants &amp; side effects (20 items)</summary>
+
 - _http_session() uses a thread-local requests.Session and refreshes/pops the Authorization Bearer header from _auth_token() on every call so GHYDRA_AUTH_TOKEN is applied dynamically and omitted when unset [bridge_mcp_hydra.py:_http_session,_auth_token]
 - State-changing requests (POST, PUT, PATCH, DELETE) must pass validate_origin() against ALLOWED_ORIGINS or _make_request fails with ORIGIN_NOT_ALLOWED (403); requests without an Origin header are allowed [bridge_mcp_hydra.py:validate_origin,_make_request]
 - _request_with_connection_retry() retries ConnectionError (up to 3 attempts, 0.05 * 2**attempt backoff) only when _connection_never_established() detects a pre-connection refusal (NewConnectionError / connection refused), never after bytes may have been sent [bridge_mcp_hydra.py:_connection_never_established,_request_with_connection_retry]
@@ -231,6 +239,8 @@ Direct root-level Python modules (`bridge_mcp_hydra.py` and `run_tests.py`):
 - _kuna_write_export_meta() writes .ghydra.json metadata files inside Kuna export directories (best-effort); other _kuna_* helpers read files and directory listings under ~/.ghydra/config.json and ~/.ghydra/kuna [bridge_mcp_hydra.py:_kuna_config,_kuna_write_export_meta,_kuna_list_exports]
 - safe_put, safe_post, and safe_patch mutate a dict `data` argument in-place via data.pop('headers', None) [bridge_mcp_hydra.py:safe_put, bridge_mcp_hydra.py:safe_post, bridge_mcp_hydra.py:safe_patch]
 - safe_get, safe_put, safe_post, safe_patch, and safe_delete perform HTTP network I/O to a Ghidra instance by calling _make_request [bridge_mcp_hydra.py:safe_get, bridge_mcp_hydra.py:safe_put, bridge_mcp_hydra.py:safe_post, bridge_mcp_hydra.py:safe_patch, bridge_mcp_hydra.py:safe_delete]
+
+</details>
 
 ## Subdirectories & System Boundaries
 - ghydra: [`./ghydra/README.md`](./ghydra/README.md) - Click CLI, `ghydra-gateway` MCP server, HTTP client, core logic, formatters, headless/BSim/triage/x64dbg/Kuna drivers

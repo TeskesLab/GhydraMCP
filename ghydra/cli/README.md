@@ -4,6 +4,9 @@
 Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg, IDA Pro MCP, Kuna, sessions, and local workflows.
 
 ## Interface
+<details>
+<summary>Expand interface (107 items)</summary>
+
 - Lazy CLI export `__all__ = ["cli"]` and `__getattr__(name)` returning `.main.cli` [ghydra/cli/__init__.py:__getattr__]
 - Module entry point `python -m ghydra.cli` invoking `cli()` when `__name__ == "__main__"` [ghydra/cli/__main__.py:cli]
 - Root Click group `GhydraCLI(click.Group)` and `cli(ctx, host, port, output_json, dry_run, no_color, verbose)` with `--host`/`-h` (`GHYDRA_HOST`), `--port`/`-p` (`GHYDRA_PORT`), `--json` (`GHYDRA_JSON`), `--dry-run`, `--no-color`, `--verbose`/`-v`, `--version` [ghydra/cli/main.py:GhydraCLI], [ghydra/cli/main.py:cli]
@@ -112,7 +115,12 @@ Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg,
 - 'ghydra xrefs to <address>' (--type, --offset default 0, --limit default 100) — GET xrefs with to_addr [ghydra/cli/xrefs.py:xrefs_to]
 - 'ghydra xrefs from <address>' (--type, --offset default 0, --limit default 100) — GET xrefs with from_addr [ghydra/cli/xrefs.py:xrefs_from]
 
+</details>
+
 ## Invariants
+<details>
+<summary>Expand invariants (69 items)</summary>
+
 - `ghydra.cli` avoids eager import of `.main` to prevent Python `runpy` double-execution `RuntimeWarning` when invoked as `python -m ghydra.cli.main` [ghydra/cli/__init__.py:__getattr__], [ghydra/cli/__main__.py]
 - `GhydraCLI.main` accepts `--json` in any argv position by lifting it into `os.environ["GHYDRA_JSON"] = "1"` and stripping it before Click parses subcommands [ghydra/cli/main.py:GhydraCLI.main]
 - `cli` initializes `ctx.obj` with `config` (falling back to `GhidraConfig()` on load error), `verbose`, `client` (`GhydraHTTPClient`), `formatter` (`JSONFormatter(pretty=True)` or `TableFormatter`), `output_json`, and `dry_run` [ghydra/cli/main.py:cli]
@@ -183,7 +191,12 @@ Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg,
 - Address arguments in xrefs list/to/from are validated via validate_address, and name in find_by_name is URL-encoded via quote(name) [ghydra/cli/xrefs.py:list_xrefs] [ghydra/cli/xrefs.py:find_by_name] [ghydra/cli/xrefs.py:xrefs_to] [ghydra/cli/xrefs.py:xrefs_from]
 - xrefs commands route output through page_output when should_page(config, ctx.obj['output_json']) is true and exit 1 after formatting GhidraError to stderr [ghydra/cli/xrefs.py:list_xrefs] [ghydra/cli/xrefs.py:find_by_name] [ghydra/cli/xrefs.py:xrefs_to] [ghydra/cli/xrefs.py:xrefs_from]
 
+</details>
+
 ## Side Effects
+<details>
+<summary>Expand side effects (53 items)</summary>
+
 - Mutates `os.environ["GHYDRA_JSON"]` when `--json` is passed, reconfigures `sys.stdout`/`sys.stderr` to UTF-8 (`errors="replace"`), loads config via `ConfigManager.load`, and prints to stdout/stderr [ghydra/cli/main.py:GhydraCLI.main], [ghydra/cli/main.py:cli], [ghydra/cli/main.py:version_cmd]
 - `analysis run` triggers remote program analysis via `POST analysis/run`; other `analysis` subcommands execute HTTP GET requests against Ghidra instance(s) and write formatted output to stdout/pager or errors to stderr with exit code 1 [ghydra/cli/analysis.py:run_analysis], [ghydra/cli/analysis.py:diff_cmd]
 - `assert_cmd` reads the JSON assertions file, queries the Ghidra REST API via `evaluate`, and writes the rendered report to `--output` (UTF-8 file) or stdout [ghydra/cli/assertions_cmd.py:assert_cmd]
@@ -237,6 +250,8 @@ Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg,
 - x64dbg commands write formatted output to stdout, errors to stderr, and terminate via ctx.exit(0/1) [ghydra/cli/x64dbg.py:_emit] [ghydra/cli/x64dbg.py:_fail] [ghydra/cli/x64dbg.py:_preview]
 - HTTP GET requests via ctx.obj['client'].get to 'xrefs' and 'xrefs/to-name/<name>' [ghydra/cli/xrefs.py:list_xrefs] [ghydra/cli/xrefs.py:find_by_name] [ghydra/cli/xrefs.py:xrefs_to] [ghydra/cli/xrefs.py:xrefs_from]
 - xrefs commands write results to stdout or pager, errors to stderr, and call ctx.exit(1) on missing filter or GhidraError [ghydra/cli/xrefs.py:list_xrefs] [ghydra/cli/xrefs.py:find_by_name] [ghydra/cli/xrefs.py:xrefs_to] [ghydra/cli/xrefs.py:xrefs_from]
+
+</details>
 
 ## Verification
 - Run: `python3 run_tests.py --no-ghidra`

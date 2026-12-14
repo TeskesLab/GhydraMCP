@@ -4,6 +4,9 @@
 Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py`) covering analysis, BSim comparison, evidence, fleet, missions, runbooks, taint, tasks, and telemetry.
 
 ## Interface
+<details>
+<summary>Expand interface (56 items)</summary>
+
 - [ghydra/core/bsim_compare.py:BSimComparisonError] Exception (ValueError subclass) with `.code` (default 'BSIM_COMPARISON_INVALID')
 - [ghydra/core/bsim_compare.py:compare_match] compare_match(selection, target, reference) -> Dict[str, Any] non-mutating BSim comparison report
 - [ghydra/core/bsim_compare.py:render_comparison] render_comparison(result) -> str human-readable comparison renderer
@@ -61,7 +64,12 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/telemetry.py:recommendations] recommendations(entries: List[Dict[str, Any]]) -> List[str]
 - [ghydra/core/telemetry.py:summarize] summarize(entries: List[Dict[str, Any]], days: int = 7, path: str = "") -> Dict[str, Any]
 
+</details>
+
 ## Invariants
+<details>
+<summary>Expand invariants (30 items)</summary>
+
 - [ghydra/core/__init__.py:module] Core package modules must remain pure functions with no I/O, network calls, or caller-managed global state so scripts/gen_core.py can embed copies in bridge_mcp_hydra.py
 - [ghydra/core/bsim_compare.py:compare_match] Raises BSimComparisonError('BSIM_COMPARISON_INVALID') unless selection/target/reference are dicts containing dict selection.match, selection.target, reference.snapshot, and dict program/function on both target and snapshot
 - [ghydra/core/bsim_compare.py:compare_match,_bsim_md5,_bsim_address,_bsim_same_address] Raises BSimComparisonError('BSIM_IDENTITY_MISMATCH') unless match_id is non-empty str matching selection, reference, and selection.match; reference.identity_verified is True; 32-hex MD5s match on reference and target; target/reference function addresses match in offset and compatible space; and target.modification and selection.target.modification are equal non-bool ints
@@ -92,6 +100,8 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/telemetry.py:filter_recent] Clamps days window to at least 1 day (max(1, int(days)) * 86400) before cutoff comparison
 - [ghydra/core/telemetry.py:recommendations] Emits at most 5 recommendations; triggers composed-tool suggestions at >= 4 calls (inspection, listing, functions_decompile) and slow-tool warnings for successful calls >= 500 ms (top 3 slowest)
 - [ghydra/core/telemetry.py:summarize] Returns at most the top 25 tools sorted by descending call count and sets report['message'] when entries is empty
+
+</details>
 
 ## Side Effects
 - None

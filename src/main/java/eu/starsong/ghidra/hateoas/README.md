@@ -11,6 +11,9 @@ Standardized JSON response envelope, HATEOAS link builders, and pagination helpe
 - public class Response: static ok(), ok(Object), ok(Context, int, Object), error(String, String), error(Context, int, String, String); instance self(String, Object...), link(String, String, Object...), linkWithMethod(String, String, String, Object...), meta(String, Object), pagination(int, int, int, String), build(); package-private pagination(int, int, int, int, String), static withPageParams(String, int, int) [Response.java:Response]
 
 ## Invariants
+<details>
+<summary>Expand invariants (8 items)</summary>
+
 - LinkFormat.format returns template unchanged when args is null/empty; substitutes {} and {name} placeholders left-to-right and leaves unmatched placeholders literal [LinkFormat.java:format]
 - Links.build returns a defensive LinkedHashMap copy preserving insertion order; linkWithMethod is kept separate from link so single-arg template calls cannot resolve to the method parameter [Links.java:build,linkWithMethod]
 - PaginatedResult distinguishes counted vs uncounted mode: when counted is false, metadata omits total and sets counted=false, while hasNext and next link check items.size() >= limit; when counted is true, next checks offset + items.size() < total [PaginatedResult.java:hasNext,toResponse,metadata]
@@ -19,6 +22,8 @@ Standardized JSON response envelope, HATEOAS link builders, and pagination helpe
 - Paginator.withFilters skips null/empty keys or values and URL-encodes values in UTF-8; Paginator.withQueryParams and Response.withPageParams choose '&' vs '?' based on whether basePath already contains '?' [Paginator.java:withFilters,withQueryParams;Response.java:withPageParams]
 - Response.build promotes meta keys 'id', 'instance', and 'timestamp' to top-level response fields, nests remaining meta keys under 'meta' (omitted when empty), and omits '_links' when empty [Response.java:build]
 - Response.addMeta uses header X-Request-ID or falls back to a random UUID, sets instance to http://localhost:<port>, and sets timestamp to System.currentTimeMillis() [Response.java:addMeta]
+
+</details>
 
 ## Side Effects
 - None

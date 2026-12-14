@@ -4,6 +4,9 @@
 Server lifecycle, port binding, program context resolution, active-program/managed-program guards, and Gson serialization.
 
 ## Interface
+<details>
+<summary>Expand interface (9 items)</summary>
+
 - [ActiveProgram.java:ActiveProgram] Package-private final AutoCloseable class holding initial and selected Program/Project for headless servers; methods: program(), project(), hasSelection(), activate(Program, Project), close()
 - [GhidraContext.java:GhidraContext] Public Javalin Context wrapper with constructors (Context, PluginTool, int, Map<Integer, ?>) and (..., Program, Project); request/response helpers ctx(), pathParam(String), queryParam(String), queryParam(String, String), queryParamAsInt(String, int), method(), path(), bodyAsClass(Class<T>), status(int), json(Object), pagination(); Ghidra helpers tool(), isHeadless(), port(), activeInstances(), program(), requireProgram(), programOptional(), project(), hasRepositorySelection(), activateProgram(Program, Project), projectOptional(), instanceUrl()
 - [GhidraContext.java:Pagination] Public record Pagination(int offset, int limit, boolean counted) with secondary constructor Pagination(int offset, int limit)
@@ -14,7 +17,12 @@ Server lifecycle, port binding, program context resolution, active-program/manag
 - [ManagedProgramGuard.java:ManagedProgramGuard] Public final utility class with static registerReadOnly(Program), isManaged(Program), validateMutation(Program), validateSave(Program)
 - [Resource.java:Resource] Public @FunctionalInterface with void register(Javalin app, Function<io.javalin.http.Context, GhidraContext> contextFactory)
 
+</details>
+
 ## Invariants
+<details>
+<summary>Expand invariants (13 items)</summary>
+
 - [ActiveProgram.java:program] Returns selectedProgram when non-null, otherwise initialProgram; all methods are synchronized on the ActiveProgram instance
 - [ActiveProgram.java:activate] No-ops if previous == program; throws ConnectionException(REPOSITORY_CONFLICT, 409) if the currently active program has unsaved changes (previous != null && previous.isChanged())
 - [GhidraContext.java:Pagination] Clamps offset < 0 to 0, limit < 1 to 100, and limit > 1000 to 1000; default pagination() uses offset=0, limit=100, and counted=true unless query param count is false, 0, or no (case-insensitive)
@@ -29,7 +37,12 @@ Server lifecycle, port binding, program context resolution, active-program/manag
 - [GsonMapper.java:GsonMapper] Default Gson disables HTML escaping, serializes nulls, and omits pretty printing; fromJsonStream reads using UTF-8
 - [ManagedProgramGuard.java:validate] Returns false for unmanaged programs (neither in identity-based READ_ONLY set nor having a RepositoryService consumer); for managed programs throws ConnectionException(REPOSITORY_CONFLICT, 409) if closed, not actively owned by an open ProgramManager or ActiveProgram, a visible modal Dialog exists in GUI mode, or program.isLocked(), and throws ConnectionException(REPOSITORY_READ_ONLY, 403) when writing and (READ_ONLY || !isChangeable() || getDomainFile().isReadOnly())
 
+</details>
+
 ## Side Effects
+<details>
+<summary>Expand side effects (11 items)</summary>
+
 - [ActiveProgram.java:activate] Calls program.addConsumer(this) on the newly activated program and release(this) on the previously selected program
 - [ActiveProgram.java:close] Releases this consumer from selectedProgram and clears selectedProgram/selectedProject
 - [GhidraContext.java:status] Mutates HTTP response status code on the underlying Javalin Context
@@ -41,6 +54,8 @@ Server lifecycle, port binding, program context resolution, active-program/manag
 - [GhydraServer.java:configureMiddleware] Logs IncompatibleGhidraBuildException via Msg.error
 - [GhydraServerFactory.java:Handle.stop] May spawn platform thread 'ghydra-server-close', stops HTTP server, disposes native DecompilerService, releases ActiveProgram, and closes RepositoryService
 - [ManagedProgramGuard.java:registerReadOnly] Mutates static READ_ONLY identity set and attaches a close listener to remove the program on close
+
+</details>
 
 ## Verification
 - Run: `mvn test`
