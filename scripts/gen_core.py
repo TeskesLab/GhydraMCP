@@ -46,6 +46,7 @@ CORE_MODULES = (
     "ghydra/core/mission.py",
     "ghydra/core/bsim_compare.py",
     "ghydra/core/raw_import.py",
+    "ghydra/core/ida_sync.py",
 )
 
 #: Per module, the public name -> the private name the bridge uses.
@@ -159,6 +160,13 @@ CORE_RENAMES = {
     "ghydra/core/raw_import.py": {
         "normalize_raw_import": "_core_normalize_raw_import",
         "raw_import_arguments": "_core_raw_import_arguments",
+    },
+    "ghydra/core/ida_sync.py": {
+        "SYNC_DIRECTIONS": "_CORE_IDA_SYNC_DIRECTIONS",
+        "_GENERIC_NAME_RE": "_CORE_IDA_GENERIC_NAME_RE",
+        "is_generic_name": "_core_ida_is_generic_name",
+        "parse_ea": "_core_ida_parse_ea",
+        "plan_sync": "_core_ida_plan_sync",
     },
 }
 

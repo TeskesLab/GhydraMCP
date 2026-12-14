@@ -15,8 +15,8 @@ decompilation, annotation, and data manipulation.
   subsequent instances walk up to `MAX_PORT_ATTEMPTS` = 256 ports (8192–8447).
 - The bridge auto-discovers instances on startup and on a daemon timer, but `QUICK_DISCOVERY_RANGE`
   only scans **8192–8201**. Instances above 8202 need `instances_register` / the CLI.
-- 157 MCP tools in 41 namespaces: `analysis_*`, `batch_*`, `bsim_*`, `classes_*`, `comments_*`, `connections_*`, `data_*`, `cache_*`, `datatypes_*`,
-  `doctor_*`, `evidence_*`, `fleet_*`, `functions_*`, `headless_*`, `inspect_*`, `instances_*`, `kuna_*`,
+- 165 MCP tools in 42 namespaces: `analysis_*`, `batch_*`, `bsim_*`, `classes_*`, `comments_*`, `connections_*`, `data_*`, `cache_*`, `datatypes_*`,
+  `doctor_*`, `evidence_*`, `fleet_*`, `functions_*`, `headless_*`, `ida_*`, `inspect_*`, `instances_*`, `kuna_*`,
   `memory_*`, `mission_*`, `namespaces_*`, `program_*`, `programs_*`, `project_*`, `projects_*`, `repositories_*`, `raw_image_*`, `scalars_*`,
   `scripts_*`, `search_*`, `segments_*`, `session_*`, `structs_*`, `symbols_*`, `tasks_*`, `telemetry_*`, `tools_*`, `ui_*`,
   `variables_*`, `x64dbg_*`, `runbook_*`, `xrefs_*`.

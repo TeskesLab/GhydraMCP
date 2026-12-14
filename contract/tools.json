@@ -11,9 +11,9 @@
     "takes_instance": "the tool names a Ghidra instance through its port"
   },
   "counts": {
-    "tools": 157,
-    "namespaces": 41,
-    "with_formatter": 157,
+    "tools": 165,
+    "namespaces": 42,
+    "with_formatter": 165,
     "with_reserved_parameter": 0
   },
   "tools": [
@@ -1036,6 +1036,131 @@
       ],
       "reserved_parameters": [],
       "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "ida_call",
+      "namespace": "ida",
+      "group": "ida",
+      "parameters": [
+        "fetch_full",
+        "ida_port",
+        "ida_url",
+        "timeout",
+        "tool",
+        "tool_arguments"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "ida_decompile",
+      "namespace": "ida",
+      "group": "ida",
+      "parameters": [
+        "fetch_full",
+        "ida_port",
+        "ida_url",
+        "include_addresses",
+        "max_lines",
+        "offset",
+        "target"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "ida_disasm",
+      "namespace": "ida",
+      "group": "ida",
+      "parameters": [
+        "fetch_full",
+        "ida_port",
+        "ida_url",
+        "max_instructions",
+        "offset",
+        "target"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "ida_functions",
+      "namespace": "ida",
+      "group": "ida",
+      "parameters": [
+        "count",
+        "filter_pattern",
+        "ida_port",
+        "ida_url",
+        "offset"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "ida_status",
+      "namespace": "ida",
+      "group": "ida",
+      "parameters": [
+        "ida_port",
+        "ida_url"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "ida_survey",
+      "namespace": "ida",
+      "group": "ida",
+      "parameters": [
+        "detail_level",
+        "fetch_full",
+        "ida_port",
+        "ida_url"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "ida_sync",
+      "namespace": "ida",
+      "group": "ida",
+      "parameters": [
+        "apply",
+        "direction",
+        "ida_port",
+        "ida_url",
+        "include_comments",
+        "max_functions",
+        "overwrite_named",
+        "port"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "ida_xrefs",
+      "namespace": "ida",
+      "group": "ida",
+      "parameters": [
+        "direction",
+        "ida_port",
+        "ida_url",
+        "limit",
+        "offset",
+        "target",
+        "xref_type"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
       "has_formatter": true
     },
     {

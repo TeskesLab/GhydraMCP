@@ -1,7 +1,7 @@
 # Ghydra Python Package (`ghydra`)
 
 ## Overview
-Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server, headless runner, evidence/session ledgers, triage, Kuna/x64dbg local drivers, and shared core logic.
+Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server, headless runner, evidence/session ledgers, triage, Kuna/x64dbg/IDA local drivers, and shared core logic.
 
 ## Interface
 ### Child Contracts
@@ -35,7 +35,7 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - Constants PAGE_LIMIT = 1000, MAX_PAGES = 20, PROGRAM_FIELDS = core_diff.PROGRAM_FIELDS [ghydra/diff.py:PROGRAM_FIELDS]
 - collect_snapshot(client, include_strings: bool = True), imports_page_names(page), diff_snapshots(a, b), to_text(report) [ghydra/diff.py:collect_snapshot]
 - STATUS_OK = "ok", STATUS_WARN = "warn", STATUS_FAIL = "fail" [ghydra/doctor.py:STATUS_OK], [ghydra/doctor.py:STATUS_WARN], [ghydra/doctor.py:STATUS_FAIL]
-- CHECK_ORDER = ("ghidra", "jdk", "extension", "config", "port", "project", "api", "kuna", "x64dbg") [ghydra/doctor.py:CHECK_ORDER]
+- CHECK_ORDER = ("ghidra", "jdk", "extension", "config", "port", "project", "api", "kuna", "x64dbg", "ida") [ghydra/doctor.py:CHECK_ORDER]
 - @dataclass class Check(name: str, status: str, detail: str, hint: str = "") with .to_dict() [ghydra/doctor.py:Check]
 - @dataclass class Report(checks: List[Check]) with .add(check), properties .failures/.warnings/.ok, and .to_dict() [ghydra/doctor.py:Report]
 - check_ghidra(explicit: str = "") -> Check [ghydra/doctor.py:check_ghidra]
@@ -47,6 +47,7 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - check_api(host: str, port: int) -> Check [ghydra/doctor.py:check_api]
 - check_kuna(config: GhidraConfig) -> Check [ghydra/doctor.py:check_kuna]
 - check_x64dbg(config: GhidraConfig) -> Check [ghydra/doctor.py:check_x64dbg]
+- check_ida(config: GhidraConfig) -> Check [ghydra/doctor.py:check_ida]
 - run_checks(config: Optional[GhidraConfig] = None, host: str = "127.0.0.1", port: int = 8192, ghidra_home: str = "", java_home: str = "", project_dir: str = "") -> Report [ghydra/doctor.py:run_checks]
 - render_text(report: Report) -> str [ghydra/doctor.py:render_text]
 - KINDS = ("function", "string", "xref", "data", "note", "vulnerability", "custom") [ghydra/evidence.py:KINDS]
@@ -104,6 +105,11 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - process_command_line(pid: int) -> str, live_processes() -> List[tuple], process_is_ours(pid: int, marker=SCRIPT_NAME, port=None) -> bool, process_alive(pid: int) -> bool [ghydra/headless.py:process_is_ours]
 - class HeadlessRunner with from_instance(instance), project_exists(), program_in_project(), resolve_java_home(), command(), environment(), start(timeout=DEFAULT_TIMEOUT), wait_ready(timeout=DEFAULT_TIMEOUT), save(), stop(timeout=20) [ghydra/headless.py:HeadlessRunner]
 - status(port: int = DEFAULT_PORT, host: str = "127.0.0.1") -> Dict[str, Any] [ghydra/headless.py:status]
+- Constants DEFAULT_HOST='127.0.0.1', DEFAULT_PORT=13337, ENV_ENABLED='GHYDRA_IDA', ERROR_CODES (14 IDA_* codes), READ_ONLY_TOOLS, UNSAFE_TOOLS [ghydra/ida.py:DEFAULT_PORT], [ghydra/ida.py:ENV_ENABLED], [ghydra/ida.py:ERROR_CODES], [ghydra/ida.py:READ_ONLY_TOOLS], [ghydra/ida.py:UNSAFE_TOOLS]
+- class IDAError(Exception) with .code (default 'IDA_ERROR') and .details [ghydra/ida.py:IDAError]
+- class Client(host=DEFAULT_HOST, port=DEFAULT_PORT, *, url='', timeout=READ_TIMEOUT, allow_remote=False, allow_unsafe=False) with list_tools(), call_tool(), read_resource(), health(), metadata(), survey(), functions(), decompile(), disasm(), xrefs(), strings(), download_output() [ghydra/ida.py:Client]
+- resolve_config(), require_enabled(), validate_endpoint_url(), discover_instances(), select_instance(), resolve_client(), sync_annotations(), correlate_target(), ida_to_ghidra_address(), ghidra_to_ida_address() [ghydra/ida.py:resolve_config], [ghydra/ida.py:require_enabled], [ghydra/ida.py:validate_endpoint_url], [ghydra/ida.py:discover_instances], [ghydra/ida.py:select_instance], [ghydra/ida.py:resolve_client], [ghydra/ida.py:sync_annotations], [ghydra/ida.py:correlate_target], [ghydra/ida.py:ida_to_ghidra_address], [ghydra/ida.py:ghidra_to_ida_address]
+- Client.rename_functions(items, *, dry_run=False, allow_overwrite=False) and Client.set_comments(items) [ghydra/ida.py:Client.rename_functions], [ghydra/ida.py:Client.set_comments]
 - Constants ENV_ENABLED="GHYDRA_KUNA", ENV_PATH="GHYDRA_KUNA_PATH", CONFIG_DIR, CONFIG_FILE, WORK_DIR, DEFAULT_TIMEOUT, MAX_OUTPUT=8*1024*1024, EXPORT_META=".ghydra.json", DIGEST_RE [ghydra/kuna.py:ENV_ENABLED], [ghydra/kuna.py:MAX_OUTPUT], [ghydra/kuna.py:EXPORT_META], [ghydra/kuna.py:DIGEST_RE]
 - class KunaError(Exception) with .code (default "KUNA_ERROR") [ghydra/kuna.py:KunaError]
 - truthy(value: Any) -> bool (re-export of .utils.validators.truthy) [ghydra/kuna.py:truthy]
@@ -130,7 +136,8 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - address_is_local(address: str) -> bool [ghydra/report.py:address_is_local]
 - local_addresses() -> set [ghydra/report.py:local_addresses]
 - class ReportError(Exception) initialized with (message: str, code: str = 'REPORT_ERROR'), exposing .code [ghydra/report.py:ReportError]
-- @dataclass class ReportRequest(binary, output=None, port=8192, host='127.0.0.1', ghidra_home=None, java_home=None, timeout=900, with_kuna=True, with_headless=True, keep=False, max_functions=400, max_strings=300, max_decompile=12, max_annotations=60) [ghydra/report.py:ReportRequest]
+- @dataclass class ReportRequest(binary, output=None, port=8192, host='127.0.0.1', ghidra_home=None, java_home=None, timeout=900, with_kuna=True, with_headless=True, keep=False, max_functions=400, max_strings=300, max_decompile=12, max_annotations=60, with_ida=False, ida_host='', ida_port=0, ida_url='', ida_config=None) [ghydra/report.py:ReportRequest]
+- collect_ida(ghidra, request), collect_ida_code(ida_data, chosen, limit), compare_ghidra_ida(ghidra, ida_data) [ghydra/report.py:collect_ida], [ghydra/report.py:collect_ida_code], [ghydra/report.py:compare_ghidra_ida]
 - collect_ghidra(client: GhidraHTTPClient, request: ReportRequest) -> Dict[str, Any] [ghydra/report.py:collect_ghidra]
 - decompile_top(client: GhidraHTTPClient, addresses: List[str], limit: int) -> List[Dict[str, Any]] [ghydra/report.py:decompile_top]
 - collect_kuna(binary: str, request: ReportRequest) -> Dict[str, Any] [ghydra/report.py:collect_kuna]
@@ -289,6 +296,8 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - HeadlessRunner.stop never signals the worker during normal shutdown (clearing the stop flag and raising HEADLESS_STOP_REFUSED on timeout); only _abort_start cleanup terminates/kills the child, and _clear_own_state/_release_claim only remove state matching their own PID or reservation token [ghydra/headless.py:HeadlessRunner.stop]
 - _drop_stale_lock deletes <project>.lock and <project>.lock~ only when _lock_has_live_owner finds no live Ghidra process referencing project_dir [ghydra/headless.py:HeadlessRunner._drop_stale_lock]
 - status() returns known=False/running=False when load_state(port) is None; otherwise computes read_only=bool(instance.repository_profile and not instance.writable), falls back program to instance.binary, and merges normalize_raw_import(...) [ghydra/headless.py:status]
+- IDA Pro MCP integration is opt-in (config['enabled'] overrides GHYDRA_IDA), enforces loopback URLs unless allow_remote=True (IDA_REMOTE_REFUSED) and rejects ?ext=unsafe / UNSAFE_TOOLS unless allow_unsafe=True (IDA_UNSAFE_REFUSED) [ghydra/ida.py:resolve_config], [ghydra/ida.py:require_enabled], [ghydra/ida.py:validate_endpoint_url]
+- IDA three-channel error classification, RVA identity verification (IDA_NOT_SAME_BINARY), and read-only-only transport retry (IDA_UNCERTAIN) [ghydra/ida.py:Client], [ghydra/ida.py:correlate_target], [ghydra/ida.py:_classify_error_message]
 - Kuna integration is opt-in: config["enabled"] (when non-None) overrides GHYDRA_KUNA; require_binary raises KunaError with KUNA_DISABLED or KUNA_MISSING [ghydra/kuna.py:is_enabled], [ghydra/kuna.py:require_binary]
 - kuna.run() decodes subprocess output as UTF-8, enforces MAX_OUTPUT (8 MiB, KUNA_TOO_LARGE), rejects non-JSON (KUNA_NO_JSON), non-zero exit or JSON error field (KUNA_FAILED), timeouts (KUNA_TIMEOUT), and OSError (KUNA_LAUNCH) [ghydra/kuna.py:run]
 - Kuna export directories under ~/.ghydra/kuna are keyed by the first 12 hex chars of SHA-256 of "<abspath>|<mtime>" [ghydra/kuna.py:work_dir], [ghydra/kuna.py:DIGEST_RE]
@@ -450,6 +459,7 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - Network I/O: Client._post sends HTTP POST JSON-RPC 2.0 requests (with Bearer auth when configured) to http://{host}:{port}/; discover spawns ThreadPoolExecutor(max_workers=min(16, len(group))) to probe candidate ports via Client.initialize [ghydra/x64dbg.py:Client._post], [ghydra/x64dbg.py:discover]
 - In-memory state mutation: Client mutates _request_id, _read_only, and _schemas; discover reads, evicts, and populates global _INSTANCE_CACHE [ghydra/x64dbg.py:Client._post], [ghydra/x64dbg.py:Client._load_catalogue], [ghydra/x64dbg.py:discover]
 - Remote debugger state reads and mutations: collect_snapshot invokes GetDebugState, ListModules, GetAllRegisters, ListBreakpoints, Disassemble, GetMemoryMap, GetCallStack; Client.call_tool can execute arbitrary plugin tools; apply_annotations mutates debuggee annotations via CommentOrLabelAtAddress and optionally ExecuteDebuggerCommand ('bookmarkset <addr>') across up to passes retries [ghydra/x64dbg.py:collect_snapshot], [ghydra/x64dbg.py:Client.call_tool], [ghydra/x64dbg.py:apply_annotations]
+- IDA Pro MCP client discovers instance_*.json files under default_instances_dir() and issues stateless POST /mcp JSON-RPC 2.0 and GET /output/<uuid>.json HTTP requests via requests; check_ida probes configured or discovered endpoints [ghydra/ida.py:discover_instances], [ghydra/ida.py:Client], [ghydra/doctor.py:check_ida]
 
 ## Verification
 - Run: `python3 run_tests.py --no-ghidra`

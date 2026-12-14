@@ -1,0 +1,713 @@
+#!/usr/bin/env python3
+"""Offline integration tests for Phase 1 IDA Pro MCP support.
+
+Requires neither Ghidra nor an installed IDA Pro / idalib license. Starts a
+lightweight HTTP/1.1 JSON-RPC fake implementing the ``mrexodia/ida-pro-mcp``
+protocol (``POST /mcp`` + ``GET /output/<id>.json`` + discovery files) and tests
+configuration precedence, security guardrails, 3-channel error classification,
+retry safety, RVA/MD5 correlation, truncation download, Click CLI commands, and
+``ghydra doctor``.
+
+Run with:  python tests/test_ida.py
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import socket
+import sys
+import tempfile
+import threading
+import unittest
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from unittest import mock
+
+from click.testing import CliRunner
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+import bridge_mcp_hydra as bridge  # noqa: E402
+from ghydra import doctor  # noqa: E402
+from ghydra import ida as ida_helper  # noqa: E402
+from ghydra import report as report_module  # noqa: E402
+from ghydra.cli.main import cli  # noqa: E402
+from ghydra.config.config_manager import ConfigManager  # noqa: E402
+from ghydra.config.defaults import GhidraConfig  # noqa: E402
+from ghydra.core import ida_sync as ida_sync_core  # noqa: E402
+
+
+class _FakeIDAState:
+    """Mutable behavior table for a local fake ida-pro-mcp server."""
+
+    def __init__(self, *, module: str = "sample.exe", md5: str = "aa" * 16, base: str = "0x140000000") -> None:
+        self.module = module
+        self.input_path = f"/bins/{module}"
+        self.idb_path = f"/bins/{module}.i64"
+        self.md5 = md5
+        self.sha256 = "bb" * 32
+        self.imagebase = base
+        self.hexrays_ready = True
+        self.busy = False
+        self.calls: list[dict] = []
+        self.drop_first_for: set[str] = set()
+        self.overflow_payload = {"items": ["full-data"], "count": 1}
+        self.functions_list = [
+            {"addr": "0x140001000", "name": "sub_140001000", "size": "0x40"},
+            {"addr": "0x140001100", "name": "ida_custom_fn", "size": "0x20"},
+        ]
+        self.renames_applied: list[dict] = []
+        self.comments_applied: list[dict] = []
+
+
+def _make_handler(state: _FakeIDAState):
+    class _Handler(BaseHTTPRequestHandler):
+        protocol_version = "HTTP/1.1"
+
+        def log_message(self, format, *args):  # noqa: A002
+            return
+
+        def _send_json(self, status: int, body: dict) -> None:
+            raw = json.dumps(body).encode("utf-8")
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):  # noqa: N802
+            if self.path == "/output/full-123.json":
+                self._send_json(200, state.overflow_payload)
+                return
+            self._send_json(404, {"error": "not found"})
+
+        def do_POST(self):  # noqa: N802
+            length = int(self.headers.get("Content-Length") or 0)
+            raw = self.rfile.read(length) if length else b"{}"
+            req = json.loads(raw.decode("utf-8"))
+            req_id = req.get("id", 1)
+            method = req.get("method", "")
+            params = req.get("params") or {}
+
+            if method == "tools/list":
+                self._send_json(200, {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "tools": [
+                            {"name": "decompile", "annotations": {"readOnlyHint": True}, "inputSchema": {"type": "object"}},
+                            {"name": "rename_funcs", "annotations": {"readOnlyHint": False}, "inputSchema": {"type": "object"}},
+                            {
+                                "name": "echo_typed",
+                                "annotations": {"readOnlyHint": True},
+                                "inputSchema": {
+                                    "type": "object",
+                                    "properties": {"count": {"type": "integer"}, "flag": {"type": "boolean"}},
+                                },
+                            },
+                        ]
+                    },
+                })
+                return
+
+            if method == "resources/read":
+                uri = params.get("uri")
+                if uri == "ida://idb/metadata":
+                    meta = {
+                        "path": state.input_path,
+                        "module": state.module,
+                        "base": state.imagebase,
+                        "size": "0x20000",
+                        "md5": state.md5,
+                        "sha256": state.sha256,
+                        "crc32": "0x12345678",
+                        "filesize": 131072,
+                    }
+                    self._send_json(200, {
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "result": {"contents": [{"uri": uri, "mimeType": "application/json", "text": json.dumps(meta)}]},
+                    })
+                    return
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": f"Unknown resource {uri}"}})
+                return
+
+            if method != "tools/call":
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32601, "message": "Method not found"}})
+                return
+
+            tool = params.get("name", "")
+            args = params.get("arguments") or {}
+            state.calls.append({"tool": tool, "args": args, "path": self.path})
+
+            if tool in state.drop_first_for:
+                state.drop_first_for.remove(tool)
+                # Close socket abruptly after reading the request to simulate mid-reply TCP reset.
+                self.connection.shutdown(socket.SHUT_RDWR)
+                self.connection.close()
+                return
+
+            if tool == "server_health":
+                if state.busy:
+                    payload = {"status": "busy", "busy_tool": "survey_binary", "busy_sec": 4.2, "queued_calls": 1}
+                else:
+                    payload = {
+                        "status": "ok",
+                        "uptime_sec": 12.5,
+                        "idb_path": state.idb_path,
+                        "module": state.module,
+                        "input_path": state.input_path,
+                        "imagebase": state.imagebase,
+                        "auto_analysis_ready": True,
+                        "hexrays_ready": state.hexrays_ready,
+                    }
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": payload, "isError": False}})
+                return
+
+            if tool == "survey_binary":
+                payload = {
+                    "metadata": {"module": state.module, "md5": state.md5, "path": state.input_path},
+                    "statistics": {"function_count": 42, "string_count": 7, "segment_count": 3},
+                    "entrypoints": [{"name": "main", "addr": "0x140001000"}],
+                }
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": payload, "isError": False}})
+                return
+
+            if tool == "list_funcs":
+                payload = [{"data": list(state.functions_list), "next_offset": None, "total": len(state.functions_list)}]
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": {"result": payload}, "isError": False}})
+                return
+
+            if tool == "rename":
+                batch = args.get("batch") or {}
+                items = batch.get("func") or []
+                dry = bool(batch.get("dry_run"))
+                out_funcs = []
+                for it in items:
+                    out_funcs.append({"addr": it.get("addr"), "new": it.get("name"), "dry_run": dry})
+                    if not dry:
+                        state.renames_applied.append(dict(it))
+                self._send_json(200, {
+                    "jsonrpc": "2.0", "id": req_id,
+                    "result": {"structuredContent": {"func": out_funcs, "summary": {"total": len(out_funcs), "ok": len(out_funcs), "failed": 0, "dry_run": dry}}, "isError": False},
+                })
+                return
+
+            if tool == "set_comments":
+                items = args.get("items") or []
+                if isinstance(items, dict):
+                    items = [items]
+                out_cmts = []
+                for it in items:
+                    state.comments_applied.append(dict(it))
+                    out_cmts.append({"addr": it.get("addr")})
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": {"result": out_cmts}, "isError": False}})
+                return
+
+            if tool == "lookup_funcs":
+                q = args.get("queries")
+                if q == "missing_fn":
+                    payload = [{"query": q, "fn": None, "error": "Not found"}]
+                else:
+                    payload = [{"query": q, "fn": {"addr": "0x140001000", "name": str(q), "size": "0x40"}, "error": None}]
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": {"result": payload}, "isError": False}})
+                return
+
+            if tool == "decompile":
+                if not state.hexrays_ready:
+                    payload = {"addr": args.get("addr"), "code": None, "error": "Hex-Rays decompiler is not available"}
+                else:
+                    payload = {"addr": args.get("addr"), "code": "int main(void) { return 0; }", "lines": 1}
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": payload, "isError": False}})
+                return
+
+            if tool == "disasm":
+                payload = {"addr": args.get("addr"), "name": "main", "lines": ["push rbp", "mov rbp, rsp", "ret"]}
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": payload, "isError": False}})
+                return
+
+            if tool == "xref_query":
+                payload = [{
+                    "addr": "0x140001000",
+                    "xrefs": [{"direction": "to", "type": "code", "addr": "0x140001200", "from": "0x140001200", "to": "0x140001000", "fn": {"name": "start"}}],
+                    "more": False,
+                }]
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": {"result": payload}, "isError": False}})
+                return
+
+            if tool == "find_regex":
+                payload = {"n": 1, "matches": [{"addr": "0x140005000", "string": "hello world"}], "cursor": {"done": True}}
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": payload, "isError": False}})
+                return
+
+            if tool == "truncated_demo":
+                self._send_json(200, {
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "result": {
+                        "structuredContent": {"preview": "partial"},
+                        "isError": False,
+                        "_meta": {"ida_mcp": {"output_truncated": True, "total_chars": 90000, "download_url": "/output/full-123.json"}},
+                    },
+                })
+                return
+
+            if tool == "rpc_error_locked":
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "error": {"code": -32000, "message": "Database IDB is locked by another process"}})
+                return
+
+            if tool == "mcp_error_flag":
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"isError": True, "content": [{"type": "text", "text": "Address not mapped: 0xdeadbeef"}]}})
+                return
+
+            if tool in ("rename_funcs", "echo_typed"):
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": {"ok": True, "echo": args, "path": self.path}, "isError": False}})
+                return
+
+            self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": {"tool": tool, "args": args}, "isError": False}})
+
+    return _Handler
+
+
+class _ServerFixture:
+    def __init__(self, state: _FakeIDAState) -> None:
+        self.state = state
+        self.httpd = ThreadingHTTPServer(("127.0.0.1", 0), _make_handler(state))
+        self.port = self.httpd.server_port
+        self.thread = threading.Thread(target=self.httpd.serve_forever, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.httpd.shutdown()
+        self.httpd.server_close()
+        self.thread.join(timeout=2)
+
+
+class ConfigAndSecurityTests(unittest.TestCase):
+    def test_disabled_by_default_and_config_beats_env(self):
+        with mock.patch.dict(os.environ, {}, clear=True):
+            cfg = ida_helper.resolve_config({})
+            self.assertFalse(cfg["enabled"])
+            self.assertEqual("default", cfg["source"])
+            with self.assertRaises(ida_helper.IDAError) as ctx:
+                ida_helper.require_enabled(cfg)
+            self.assertEqual("IDA_DISABLED", ctx.exception.code)
+
+        with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False):
+            env_cfg = ida_helper.resolve_config({})
+            self.assertTrue(env_cfg["enabled"])
+            self.assertEqual("env", env_cfg["source"])
+
+            overridden = ida_helper.resolve_config({"enabled": False})
+            self.assertFalse(overridden["enabled"])
+            self.assertEqual("config", overridden["source"])
+
+    def test_config_round_trip_and_manager(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = GhidraConfig(
+                ida_enabled=True,
+                ida_host="127.0.0.1",
+                ida_port=13437,
+                ida_url="",
+                ida_allow_remote=False,
+                ida_allow_unsafe=True,
+            )
+            with mock.patch.object(ConfigManager, "CONFIG_DIR", Path(tmp)), \
+                    mock.patch.object(ConfigManager, "CONFIG_FILE", Path(tmp) / "config.json"):
+                ConfigManager.save(cfg)
+                loaded = ConfigManager.load()
+            self.assertTrue(loaded.ida_enabled)
+            self.assertEqual(13437, loaded.ida_port)
+            self.assertTrue(loaded.ida_allow_unsafe)
+            self.assertFalse(loaded.ida_allow_remote)
+            self.assertTrue(loaded.ida_section()["enabled"])
+
+    def test_loopback_and_unsafe_guardrails(self):
+        with self.assertRaises(ida_helper.IDAError) as ctx:
+            ida_helper.Client(url="http://192.168.1.55:13337/mcp")
+        self.assertEqual("IDA_REMOTE_REFUSED", ctx.exception.code)
+
+        remote_ok = ida_helper.Client(url="http://192.168.1.55:13337/mcp", allow_remote=True)
+        self.assertEqual("http://192.168.1.55:13337/mcp", remote_ok.endpoint)
+
+        with self.assertRaises(ida_helper.IDAError) as ctx_u:
+            ida_helper.Client(url="http://127.0.0.1:13337/mcp?ext=unsafe")
+        self.assertEqual("IDA_UNSAFE_REFUSED", ctx_u.exception.code)
+
+        client = ida_helper.Client(port=13337)
+        with self.assertRaises(ida_helper.IDAError) as ctx_tool:
+            client.call_tool("py_eval", {"code": "1+1"})
+        self.assertEqual("IDA_UNSAFE_REFUSED", ctx_tool.exception.code)
+
+        unsafe_client = ida_helper.Client(port=13337, allow_unsafe=True)
+        self.assertIn("ext=unsafe", unsafe_client.endpoint)
+
+
+class DiscoveryAndCorrelationTests(unittest.TestCase):
+    def test_discovery_wildcard_dead_pid_and_ambiguity(self):
+        s1 = _FakeIDAState(module="alpha.exe", md5="11" * 16)
+        s2 = _FakeIDAState(module="beta.exe", md5="22" * 16)
+        with _ServerFixture(s1) as srv1, _ServerFixture(s2) as srv2, tempfile.TemporaryDirectory() as tmp:
+            d = Path(tmp)
+            # Live instance 1 listening with wildcard host 0.0.0.0 -> normalized to 127.0.0.1
+            (d / f"instance_{srv1.port}.json").write_text(json.dumps({
+                "host": "0.0.0.0", "port": srv1.port, "pid": os.getpid(),
+                "binary": "alpha.exe", "backend": "gui",
+            }), encoding="utf-8")
+            # Live instance 2 as idalib worker
+            (d / f"instance_{srv2.port}.json").write_text(json.dumps({
+                "host": "127.0.0.1", "port": srv2.port, "pid": os.getpid(),
+                "binary": "beta.exe", "backend": "worker",
+            }), encoding="utf-8")
+            # Dead PID entry must be filtered out when check_pid=True
+            (d / "instance_19999.json").write_text(json.dumps({
+                "host": "127.0.0.1", "port": 19999, "pid": 9999999,
+                "binary": "ghost.exe", "backend": "gui",
+            }), encoding="utf-8")
+
+            with mock.patch.object(ida_helper, "_pid_alive", side_effect=lambda p: int(p) == os.getpid()):
+                found = ida_helper.discover_instances(d, check_pid=True, probe=True)
+
+            self.assertEqual(2, len(found))
+            self.assertEqual({"127.0.0.1"}, {inst["host"] for inst in found})
+            with self.assertRaises(ida_helper.IDAError) as amb:
+                ida_helper.select_instance(found)
+            self.assertEqual("IDA_AMBIGUOUS_INSTANCE", amb.exception.code)
+
+            chosen = ida_helper.select_instance(found, md5="22" * 16)
+            self.assertEqual(srv2.port, chosen["port"])
+
+            with self.assertRaises(ida_helper.IDAError) as mismatch:
+                ida_helper.select_instance(found, md5="ff" * 16)
+            self.assertEqual("IDA_NOT_SAME_BINARY", mismatch.exception.code)
+
+    def test_correlate_target_and_address_translation(self):
+        ghidra = {
+            "name": "sample.exe",
+            "executablePath": "/work/sample.exe",
+            "executableMD5": "aa" * 16,
+            "imageBase": "0x10000000",
+        }
+        ida_meta = {
+            "module": "sample.exe",
+            "path": r"C:\bins\sample.exe",
+            "md5": "AA" * 16,
+            "base": "0x140000000",
+        }
+        corr = ida_helper.correlate_target(ghidra, ida_meta)
+        self.assertEqual("md5", corr["matched_by"])
+        self.assertEqual("0x10001234", ida_helper.ida_to_ghidra_address("0x140001234", corr["ida_image_base"], corr["ghidra_image_base"]))
+        self.assertEqual("0x140001234", ida_helper.ghidra_to_ida_address("0x10001234", corr["ghidra_image_base"], corr["ida_image_base"]))
+
+        bad_meta = dict(ida_meta, md5="cc" * 16)
+        with self.assertRaises(ida_helper.IDAError) as ctx:
+            ida_helper.correlate_target(ghidra, bad_meta)
+        self.assertEqual("IDA_NOT_SAME_BINARY", ctx.exception.code)
+
+
+class WireProtocolAndRetryTests(unittest.TestCase):
+    def test_three_channel_errors_truncation_and_retry_safety(self):
+        state = _FakeIDAState()
+        with _ServerFixture(state) as srv:
+            client = ida_helper.Client(port=srv.port)
+            tools = client.list_tools()
+            self.assertTrue(any(t["name"] == "echo_typed" for t in tools))
+
+            # Schema-guided type restoration from tools/list
+            typed = client.call_tool("echo_typed", {"count": "5", "flag": "true"})
+            self.assertEqual(5, typed["data"]["echo"]["count"])
+            self.assertIs(True, typed["data"]["echo"]["flag"])
+
+            # Busy status on health(require_idle=True) vs non-blocking health()
+            state.busy = True
+            self.assertEqual("busy", client.health(require_idle=False)["status"])
+            with self.assertRaises(ida_helper.IDAError) as busy_ctx:
+                client.health(require_idle=True)
+            self.assertEqual("IDA_BUSY", busy_ctx.exception.code)
+            state.busy = False
+
+            # Error channel 1 (JSON-RPC error)
+            with self.assertRaises(ida_helper.IDAError) as c1:
+                client.call_tool("rpc_error_locked")
+            self.assertEqual("IDA_IDB_LOCKED", c1.exception.code)
+
+            # Error channel 2 (isError: True)
+            with self.assertRaises(ida_helper.IDAError) as c2:
+                client.call_tool("mcp_error_flag")
+            self.assertEqual("IDA_NOT_FOUND", c2.exception.code)
+
+            # Error channel 3 (structuredContent business error with isError=False)
+            state.hexrays_ready = False
+            with self.assertRaises(ida_helper.IDAError) as c3:
+                client.decompile("0x140001000")
+            self.assertEqual("IDA_NO_HEXRAYS", c3.exception.code)
+            state.hexrays_ready = True
+
+            # Output truncation metadata & GET /output/<uuid>.json follow-up
+            trunc = client.call_tool("truncated_demo", fetch_full=False)
+            self.assertTrue(trunc["truncated"])
+            self.assertEqual("/output/full-123.json", trunc["download_url"])
+            full = client.call_tool("truncated_demo", fetch_full=True)
+            self.assertFalse(full["truncated"])
+            self.assertEqual(state.overflow_payload, full["data"])
+
+            # Retry safety: read-only decompile retries reset and succeeds; mutating rename raises IDA_UNCERTAIN without repeating.
+            state.calls.clear()
+            state.drop_first_for.add("decompile")
+            dec = client.decompile("0x140001000")
+            self.assertIn("main", dec["data"]["code"])
+            self.assertEqual(2, sum(1 for c in state.calls if c["tool"] == "decompile"))
+
+            state.calls.clear()
+            state.drop_first_for.add("rename_funcs")
+            with self.assertRaises(ida_helper.IDAError) as unc:
+                client.call_tool("rename_funcs", {"addr": "0x140001000", "name": "new_name"})
+            self.assertEqual("IDA_UNCERTAIN", unc.exception.code)
+            self.assertEqual(1, sum(1 for c in state.calls if c["tool"] == "rename_funcs"))
+
+
+class CLIFlowAndDoctorTests(unittest.TestCase):
+    def test_cli_commands_and_doctor(self):
+        state = _FakeIDAState()
+        runner = CliRunner()
+        with _ServerFixture(state) as srv:
+            env = {"GHYDRA_IDA": "1"}
+            base_args = ["--json", "ida", "status", "--ida-port", str(srv.port)]
+            res = runner.invoke(cli, base_args, env=env)
+            self.assertEqual(0, res.exit_code, res.output)
+            self.assertEqual("sample.exe", json.loads(res.output)["data"]["metadata"]["module"])
+
+            for sub_args in (
+                ["ida", "survey", "--ida-port", str(srv.port)],
+                ["ida", "functions", "--ida-port", str(srv.port)],
+                ["ida", "decompile", "main", "--ida-port", str(srv.port)],
+                ["ida", "disasm", "main", "--ida-port", str(srv.port)],
+                ["ida", "xrefs", "main", "--ida-port", str(srv.port)],
+                ["ida", "strings", "--pattern", "hello", "--ida-port", str(srv.port)],
+                ["--dry-run", "ida", "call", "rename_funcs", "--arg", "name=foo"],
+            ):
+                r = runner.invoke(cli, sub_args, env=env)
+                self.assertEqual(0, r.exit_code, f"{sub_args}: {r.output}")
+
+            # Disabled integration fails cleanly with IDA_DISABLED
+            r_off = runner.invoke(cli, ["ida", "status", "--ida-port", str(srv.port)], env={"GHYDRA_IDA": "0"})
+            self.assertEqual(1, r_off.exit_code)
+            self.assertIn("IDA_DISABLED", r_off.output)
+
+            # Doctor checks disabled, live port, and unreachable port
+            chk_off = doctor.check_ida(GhidraConfig(ida_enabled=False))
+            self.assertEqual(doctor.STATUS_WARN, chk_off.status)
+            self.assertTrue(chk_off.hint)
+
+            chk_ok = doctor.check_ida(GhidraConfig(ida_enabled=True, ida_port=srv.port))
+            self.assertEqual(doctor.STATUS_OK, chk_ok.status)
+            self.assertIn("sample.exe", chk_ok.detail)
+
+            chk_fail = doctor.check_ida(GhidraConfig(ida_enabled=True, ida_port=19998))
+            self.assertEqual(doctor.STATUS_FAIL, chk_fail.status)
+            self.assertTrue(chk_fail.hint)
+
+
+class Phase2SyncReportAndBridgeTests(unittest.TestCase):
+    def test_pure_ida_sync_planner(self):
+        ghidra_fns = [
+            {"address": "0x10001000", "name": "decrypt_payload", "comment": "RC4 decrypt"},
+            {"address": "0x10001100", "name": "ghidra_named_fn", "comment": ""},
+        ]
+        ida_fns = [
+            {"addr": "0x140001000", "name": "sub_140001000", "comment": ""},
+            {"addr": "0x140001100", "name": "ida_custom_fn", "comment": ""},
+        ]
+        plan = ida_sync_core.plan_sync(
+            "ghidra-to-ida", ghidra_fns, ida_fns, "0x10000000", "0x140000000"
+        )
+        self.assertEqual(2, plan["matched_functions"])
+        self.assertEqual(1, len(plan["renames"]))
+        self.assertEqual("0x140001000", plan["renames"][0]["target_addr"])
+        self.assertEqual("decrypt_payload", plan["renames"][0]["new_name"])
+        self.assertEqual(1, len(plan["comments"]))
+        self.assertEqual("RC4 decrypt", plan["comments"][0]["comment"])
+        self.assertEqual(1, len(plan["conflicts"]))
+
+        overwrite_plan = ida_sync_core.plan_sync(
+            "ghidra-to-ida", ghidra_fns, ida_fns, "0x10000000", "0x140000000",
+            overwrite_named=True,
+        )
+        self.assertEqual(2, len(overwrite_plan["renames"]))
+        self.assertEqual(0, len(overwrite_plan["conflicts"]))
+
+    def test_ida_sync_annotations_and_cli_dry_run_vs_apply(self):
+        state = _FakeIDAState()
+
+        class _FakeGhidraClient:
+            def __init__(self):
+                self.patched = []
+
+            def get(self, endpoint, params=None):
+                if endpoint == "program":
+                    return {"success": True, "result": {
+                        "name": "sample.exe", "executablePath": "/bins/sample.exe",
+                        "executableMD5": state.md5, "imageBase": "0x10000000",
+                    }}
+                if endpoint == "functions":
+                    return {"success": True, "result": [
+                        {"address": "0x10001000", "name": "decrypt_payload", "comment": "RC4 decrypt"},
+                        {"address": "0x10001100", "name": "FUN_10001100", "comment": ""},
+                    ]}
+                return {"success": False, "error": f"unexpected GET {endpoint}"}
+
+            def patch(self, endpoint, data):
+                self.patched.append((endpoint, dict(data)))
+                return {"success": True}
+
+        with _ServerFixture(state) as srv:
+            g_client = _FakeGhidraClient()
+            i_client = ida_helper.Client(port=srv.port)
+
+            preview = ida_helper.sync_annotations(g_client, i_client, direction="ghidra-to-ida", apply=False)
+            self.assertTrue(preview["dry_run"])
+            self.assertFalse(preview["applied"])
+            self.assertEqual([], state.renames_applied)
+            self.assertEqual([], state.comments_applied)
+
+            applied = ida_helper.sync_annotations(g_client, i_client, direction="ghidra-to-ida", apply=True)
+            self.assertTrue(applied["applied"])
+            self.assertEqual(1, applied["results"]["applied_renames"])
+            self.assertEqual(1, applied["results"]["applied_comments"])
+            self.assertEqual("decrypt_payload", state.renames_applied[0]["name"])
+            self.assertEqual("RC4 decrypt", state.comments_applied[0]["comment"])
+
+            rev = ida_helper.sync_annotations(g_client, i_client, direction="ida-to-ghidra", apply=True)
+            self.assertTrue(rev["applied"])
+            self.assertEqual(1, rev["results"]["applied_renames"])
+            self.assertEqual(("functions/0x10001100", {"name": "ida_custom_fn"}), g_client.patched[0])
+
+            # CLI `ghydra ida sync` dry-run then apply
+            runner = CliRunner()
+            state.renames_applied.clear()
+            with mock.patch("ghydra.cli.main.GhidraHTTPClient", return_value=g_client):
+                res_dry = runner.invoke(
+                    cli, ["--json", "ida", "sync", "--ida-port", str(srv.port)],
+                    env={"GHYDRA_IDA": "1"},
+                )
+                self.assertEqual(0, res_dry.exit_code, res_dry.output)
+                self.assertFalse(json.loads(res_dry.output)["data"]["applied"])
+                self.assertEqual([], state.renames_applied)
+
+                res_apply = runner.invoke(
+                    cli, ["--json", "ida", "sync", "--apply", "--ida-port", str(srv.port)],
+                    env={"GHYDRA_IDA": "1"},
+                )
+                self.assertEqual(0, res_apply.exit_code, res_apply.output)
+                self.assertTrue(json.loads(res_apply.output)["data"]["applied"])
+                self.assertEqual(1, len(state.renames_applied))
+
+    def test_report_with_ida_markdown_and_json(self):
+        state = _FakeIDAState()
+        with _ServerFixture(state) as srv, tempfile.TemporaryDirectory() as tmp:
+            bin_path = os.path.join(tmp, "sample.exe")
+            with open(bin_path, "wb") as handle:
+                handle.write(b"MZ" + b"\x00" * 64)
+
+            class _FakeReportGhidraClient:
+                def __init__(self, *args, **kwargs):
+                    self.host = "127.0.0.1"
+                    self.port = 8192
+
+                def get(self, endpoint, params=None):
+                    if endpoint in ("program", "/program"):
+                        return {"success": True, "result": {
+                            "name": "sample.exe", "path": bin_path, "executablePath": bin_path,
+                            "executableMD5": state.md5, "imageBase": "0x10000000",
+                            "statistics": {"functionCount": 2},
+                        }}
+                    if endpoint == "functions":
+                        return {
+                            "success": True,
+                            "result": [
+                                {"address": "0x10001000", "name": "decrypt_payload"},
+                                {"address": "0x10001200", "name": "ghidra_only_fn"},
+                            ],
+                            "meta": {"total": 2},
+                        }
+                    if endpoint.startswith("functions/0x") and endpoint.endswith("/decompile"):
+                        return {"success": True, "result": {"functionName": "decrypt_payload", "decompilation": "void decrypt_payload(void) {}"}}
+                    return {"success": True, "result": [], "meta": {"total": 0}}
+
+            req = report_module.ReportRequest(
+                binary=bin_path, with_kuna=False, with_headless=False,
+                with_ida=True, ida_port=srv.port,
+                ida_config={"enabled": True, "port": srv.port},
+            )
+            with mock.patch.object(report_module, "api_answers", return_value=True), \
+                    mock.patch.object(report_module, "GhidraHTTPClient", _FakeReportGhidraClient):
+                rep = report_module.build_report(req)
+
+            self.assertTrue(rep["ida"]["enabled"])
+            self.assertEqual(2, rep["ida"]["function_total"])
+            self.assertEqual(1, rep["ida_comparison"]["both_count"])
+            self.assertEqual(1, rep["ida_comparison"]["only_ghidra_count"])
+            self.assertEqual(1, rep["ida_comparison"]["only_ida_count"])
+            self.assertTrue(rep["ida_code"])
+            md = report_module.render_markdown(rep)
+            self.assertIn("## What IDA Pro found", md)
+            self.assertIn("## Ghidra vs IDA Pro", md)
+            self.assertIn("## What Hex-Rays recovered", md)
+
+    def test_bridge_ida_tool_group_and_mcp_calls(self):
+        expected_tools = {
+            "ida_status", "ida_survey", "ida_functions", "ida_decompile",
+            "ida_disasm", "ida_xrefs", "ida_sync", "ida_call",
+        }
+        registered = set(bridge.mcp._tool_manager._tools)
+        self.assertTrue(expected_tools.issubset(registered))
+        for name in expected_tools:
+            self.assertIn(name, bridge.FORMATTERS)
+            self.assertEqual("ida", bridge._tool_group(name))
+
+        original_tools = dict(bridge.mcp._tool_manager._tools)
+        original_groups = set(bridge._loaded_groups)
+        bridge._tool_stash.clear()
+        try:
+            bridge.apply_tool_groups("core")
+            for name in expected_tools:
+                self.assertNotIn(name, bridge.mcp._tool_manager._tools)
+            bridge.tools_load_group.__wrapped__(group="ida")
+            for name in expected_tools:
+                self.assertIn(name, bridge.mcp._tool_manager._tools)
+
+            state = _FakeIDAState()
+            with _ServerFixture(state) as srv, mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False):
+                status_env = bridge.ida_status.__wrapped__(ida_port=srv.port)
+                self.assertTrue(status_env["success"])
+                self.assertEqual("sample.exe", status_env["result"]["metadata"]["module"])
+
+                dec_env = bridge.ida_decompile.__wrapped__(target="main", ida_port=srv.port)
+                self.assertTrue(dec_env["success"])
+                self.assertIn("return 0", dec_env["result"]["code"])
+
+                call_env = bridge.ida_call.__wrapped__(
+                    tool="echo_typed", tool_arguments='{"count": 7}', ida_port=srv.port
+                )
+                self.assertTrue(call_env["success"])
+                self.assertEqual(7, call_env["result"]["data"]["echo"]["count"])
+
+                unsafe_env = bridge.ida_call.__wrapped__(
+                    tool="py_eval", tool_arguments='{"code": "1"}', ida_port=srv.port
+                )
+                self.assertFalse(unsafe_env["success"])
+                self.assertEqual("IDA_UNSAFE_REFUSED", unsafe_env["error"]["code"])
+        finally:
+            bridge.mcp._tool_manager._tools.clear()
+            bridge.mcp._tool_manager._tools.update(original_tools)
+            bridge._tool_stash.clear()
+            bridge._loaded_groups = original_groups
+
+
+if __name__ == "__main__":
+    unittest.main()

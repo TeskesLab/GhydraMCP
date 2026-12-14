@@ -1,0 +1,1328 @@
+"""Opt-in local client for Hex-Rays IDA Pro via external ``ida-pro-mcp``.
+
+GhydraMCP does not embed an IDA plugin or reimplement Ghidra REST API 3000 inside
+IDA. Instead, this module discovers running ``mrexodia/ida-pro-mcp`` HTTP JSON-RPC
+servers (both the IDA GUI plugin and ``idalib-mcp`` headless workers), talks to
+their stateless ``POST /mcp`` endpoint, normalizes three-channel tool errors and
+50k output truncation metadata, and correlates static addresses against Ghidra via
+MD5/path identity and imagebase deltas.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+
+import requests
+
+from .core import ida_sync as core_ida_sync
+from .target import normalize_path
+from .utils.validators import truthy
+from .x64dbg import _never_sent, restore_types
+
+DEFAULT_HOST = "127.0.0.1"
+DEFAULT_PORT = 13337
+PORT_STEP = 100
+MAX_SCAN_PORTS = 10
+PROBE_TIMEOUT = 1.5
+READ_TIMEOUT = 30.0
+DOWNLOAD_TIMEOUT = 30.0
+CONNECT_ATTEMPTS = 2
+DELIVERED_ATTEMPTS = 2
+
+CONFIG_SECTION = "ida"
+
+ENV_ENABLED = "GHYDRA_IDA"
+ENV_HOST = "GHYDRA_IDA_HOST"
+ENV_PORT = "GHYDRA_IDA_PORT"
+ENV_URL = "GHYDRA_IDA_URL"
+ENV_ALLOW_REMOTE = "GHYDRA_IDA_ALLOW_REMOTE"
+ENV_ALLOW_UNSAFE = "GHYDRA_IDA_ALLOW_UNSAFE"
+ENV_INSTANCES_DIR = "GHYDRA_IDA_INSTANCES_DIR"
+
+ERROR_IDA_ERROR = "IDA_ERROR"
+ERROR_IDA_DISABLED = "IDA_DISABLED"
+ERROR_IDA_MISSING = "IDA_MISSING"
+ERROR_IDA_BUSY = "IDA_BUSY"
+ERROR_IDA_NO_HEXRAYS = "IDA_NO_HEXRAYS"
+ERROR_IDA_IDB_LOCKED = "IDA_IDB_LOCKED"
+ERROR_IDA_NOT_SAME_BINARY = "IDA_NOT_SAME_BINARY"
+ERROR_IDA_NOT_FOUND = "IDA_NOT_FOUND"
+ERROR_IDA_AMBIGUOUS_INSTANCE = "IDA_AMBIGUOUS_INSTANCE"
+ERROR_IDA_TRUNCATED = "IDA_TRUNCATED"
+ERROR_IDA_UNSAFE_REFUSED = "IDA_UNSAFE_REFUSED"
+ERROR_IDA_REMOTE_REFUSED = "IDA_REMOTE_REFUSED"
+ERROR_IDA_TIMEOUT = "IDA_TIMEOUT"
+ERROR_IDA_UNCERTAIN = "IDA_UNCERTAIN"
+
+ERROR_CODES = (
+    ERROR_IDA_ERROR,
+    ERROR_IDA_DISABLED,
+    ERROR_IDA_MISSING,
+    ERROR_IDA_BUSY,
+    ERROR_IDA_NO_HEXRAYS,
+    ERROR_IDA_IDB_LOCKED,
+    ERROR_IDA_NOT_SAME_BINARY,
+    ERROR_IDA_NOT_FOUND,
+    ERROR_IDA_AMBIGUOUS_INSTANCE,
+    ERROR_IDA_TRUNCATED,
+    ERROR_IDA_UNSAFE_REFUSED,
+    ERROR_IDA_REMOTE_REFUSED,
+    ERROR_IDA_TIMEOUT,
+    ERROR_IDA_UNCERTAIN,
+)
+
+# Read-only ida-pro-mcp tools that may be retried safely on transport reset.
+READ_ONLY_TOOLS = frozenset({
+    "server_health",
+    "survey_binary",
+    "lookup_funcs",
+    "func_query",
+    "list_funcs",
+    "list_globals",
+    "entity_query",
+    "imports",
+    "imports_query",
+    "find_regex",
+    "search_text",
+    "decompile",
+    "disasm",
+    "xrefs_to",
+    "xref_query",
+    "callees",
+    "callers",
+    "read_bytes",
+    "read_int",
+    "read_string",
+    "analyze_funcs",
+    "basic_blocks",
+    "stack_frame",
+    "int_convert",
+})
+
+# Tools gated behind ida-pro-mcp's ?ext=unsafe query extension.
+UNSAFE_TOOLS = frozenset({
+    "py_eval",
+    "py_exec_file",
+    "diff_before_after",
+    "dbg_regs",
+    "dbg_callstack",
+    "dbg_list_bps",
+    "dbg_start",
+    "dbg_exit",
+    "dbg_continue",
+    "dbg_step_into",
+    "dbg_step_over",
+    "dbg_run_to",
+    "dbg_add_bp",
+    "dbg_delete_bp",
+    "dbg_enable_bp",
+    "dbg_read",
+    "dbg_write",
+})
+
+
+class IDAError(Exception):
+    """A failure from the IDA integration, carrying a typed contract code."""
+
+    def __init__(self, message: str, code: str = "IDA_ERROR", details: Optional[dict] = None) -> None:
+        super().__init__(message)
+        self.code = code
+        self.details = dict(details or {})
+
+
+def connectable_host(host: Optional[str]) -> str:
+    """Normalize wildcard bind addresses to their local loopback targets."""
+    cleaned = str(host or "").strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    if not cleaned or cleaned == "0.0.0.0":
+        return "127.0.0.1"
+    if cleaned in ("::", "::0"):
+        return "::1"
+    return cleaned
+
+
+def is_loopback_host(host: Optional[str]) -> bool:
+    """Return True if *host* resolves syntactically to local loopback."""
+    candidate = connectable_host(host).lower()
+    if candidate in ("localhost", "127.0.0.1", "::1"):
+        return True
+    try:
+        return ipaddress.ip_address(candidate).is_loopback
+    except ValueError:
+        return False
+
+
+def validate_endpoint_url(url: str, *, allow_remote: bool = False, allow_unsafe: bool = False) -> str:
+    """Validate an IDA MCP URL against loopback and ``?ext=unsafe`` guardrails.
+
+    Returns the canonical ``/mcp`` URL string with ``ext=unsafe`` stripped unless
+    explicitly enabled.
+    """
+    raw = str(url or "").strip()
+    if not raw:
+        raise IDAError("Empty IDA MCP URL.", code="IDA_MISSING")
+    if "://" not in raw:
+        raw = f"http://{raw}"
+
+    parsed = urlparse(raw)
+    if parsed.scheme not in ("http", "https"):
+        raise IDAError(
+            f"Unsupported URL scheme {parsed.scheme!r}; expected http or https.",
+            code="IDA_ERROR",
+        )
+    hostname = parsed.hostname or ""
+    if not hostname:
+        raise IDAError(f"IDA URL {url!r} has no hostname.", code="IDA_ERROR")
+    if not allow_remote and not is_loopback_host(hostname):
+        raise IDAError(
+            f"Refusing non-loopback IDA host {hostname!r} (enable allow_remote only on trusted links).",
+            code="IDA_REMOTE_REFUSED",
+        )
+
+    query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
+    ext_values = [val for key, val in query_pairs if key == "ext"]
+    has_unsafe_ext = any("unsafe" in val.split(",") for val in ext_values)
+    if has_unsafe_ext and not allow_unsafe:
+        raise IDAError(
+            "Refusing ?ext=unsafe on IDA MCP URL because allow_unsafe is disabled.",
+            code="IDA_UNSAFE_REFUSED",
+        )
+
+    path = parsed.path or "/mcp"
+    if path == "/":
+        path = "/mcp"
+    elif not path.endswith("/mcp"):
+        path = path.rstrip("/") + "/mcp"
+
+    if allow_unsafe and not has_unsafe_ext:
+        filtered = [(k, v) for k, v in query_pairs if k != "ext"]
+        filtered.append(("ext", "unsafe"))
+        query = urlencode(filtered)
+    else:
+        query = parsed.query
+
+    return urlunparse((parsed.scheme, parsed.netloc, path, "", query, ""))
+
+
+def resolve_config(section: Optional[dict] = None) -> Dict[str, Any]:
+    """Resolve IDA Pro integration settings (config file wins over environment)."""
+    settings = dict(section or {})
+
+    if "enabled" in settings and settings["enabled"] is not None:
+        enabled = truthy(settings["enabled"])
+        source = "config"
+    elif os.environ.get(ENV_ENABLED) is not None:
+        enabled = truthy(os.environ.get(ENV_ENABLED))
+        source = "env"
+    else:
+        enabled = False
+        source = "default"
+
+    host = str(settings.get("host") or os.environ.get(ENV_HOST) or DEFAULT_HOST)
+    raw_port = settings.get("port") or os.environ.get(ENV_PORT) or 0
+    try:
+        port = int(raw_port)
+    except (TypeError, ValueError):
+        port = 0
+
+    url = str(settings.get("url") or os.environ.get(ENV_URL) or "").strip()
+
+    if "allow_remote" in settings and settings["allow_remote"] is not None:
+        allow_remote = truthy(settings["allow_remote"])
+    elif os.environ.get(ENV_ALLOW_REMOTE) is not None:
+        allow_remote = truthy(os.environ.get(ENV_ALLOW_REMOTE))
+    else:
+        allow_remote = False
+
+    if "allow_unsafe" in settings and settings["allow_unsafe"] is not None:
+        allow_unsafe = truthy(settings["allow_unsafe"])
+    elif os.environ.get(ENV_ALLOW_UNSAFE) is not None:
+        allow_unsafe = truthy(os.environ.get(ENV_ALLOW_UNSAFE))
+    else:
+        allow_unsafe = False
+
+    return {
+        "enabled": enabled,
+        "source": source,
+        "host": host,
+        "port": port,
+        "url": url,
+        "allow_remote": allow_remote,
+        "allow_unsafe": allow_unsafe,
+    }
+
+
+def require_enabled(settings: Dict[str, Any]) -> None:
+    """Raise ``IDA_DISABLED`` if the IDA integration has not been opted into."""
+    if not settings.get("enabled"):
+        raise IDAError(
+            "IDA integration is disabled. Set GHYDRA_IDA=1 or "
+            '{"ida": {"enabled": true}} in ~/.ghydra/config.json to opt in.',
+            code="IDA_DISABLED",
+        )
+
+
+def default_instances_dir() -> Path:
+    """Return the platform directory where ``ida-pro-mcp`` writes instance files."""
+    override = os.environ.get(ENV_INSTANCES_DIR, "").strip()
+    if override:
+        return Path(os.path.expanduser(override))
+    if os.name == "nt":
+        appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
+        return Path(appdata) / "Hex-Rays" / "IDA Pro" / "mcp" / "instances"
+    return Path.home() / ".idapro" / "mcp" / "instances"
+
+
+def _pid_alive(pid: Any) -> bool:
+    """Return True if *pid* is currently alive on this OS."""
+    try:
+        pid_int = int(pid)
+    except (TypeError, ValueError):
+        return False
+    if pid_int <= 0:
+        return False
+
+    if os.name == "nt":
+        try:
+            proc = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid_int}", "/NH"],
+                capture_output=True,
+                text=True,
+                timeout=2,
+                check=False,
+            )
+            return str(pid_int) in (proc.stdout or "")
+        except OSError:
+            return False
+
+    try:
+        os.kill(pid_int, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _classify_error_message(message: str) -> str:
+    """Map an IDA JSON-RPC or structured error string to a typed ``IDA_*`` code."""
+    text = str(message or "").lower()
+    if "busy" in text and ("tool" in text or "main" in text or "pump" in text):
+        return "IDA_BUSY"
+    if "hex-rays" in text or "hexrays" in text or "decompiler is not available" in text or "init_hexrays" in text:
+        return "IDA_NO_HEXRAYS"
+    if "locked" in text and ("idb" in text or "i64" in text or "database" in text or "lock" in text):
+        return "IDA_IDB_LOCKED"
+    if "?ext=unsafe" in text or "unsafe extension" in text or "not allowed" in text and "unsafe" in text:
+        return "IDA_UNSAFE_REFUSED"
+    if (
+        "not found" in text
+        or "not mapped" in text
+        or "not a function" in text
+        or "failed to resolve" in text
+        or "no function" in text
+    ):
+        return "IDA_NOT_FOUND"
+    return "IDA_ERROR"
+
+
+def parse_address_int(value: Any) -> int:
+    """Parse a hex/decimal string or integer into an address int."""
+    if isinstance(value, bool):
+        raise IDAError(f"Invalid address: {value!r}", code="IDA_ERROR")
+    if isinstance(value, int):
+        return value
+    text = str(value or "").strip()
+    if not text:
+        raise IDAError("Address must not be empty.", code="IDA_ERROR")
+    try:
+        return int(text, 16) if text.lower().startswith("0x") else int(text, 0)
+    except ValueError:
+        try:
+            return int(text, 16)
+        except ValueError as exc:
+            raise IDAError(f"Invalid address: {value!r}", code="IDA_ERROR") from exc
+
+
+def format_address_hex(address: int) -> str:
+    """Format an integer address as lowercase ``0x...``."""
+    return hex(int(address))
+
+
+def ida_to_ghidra_address(ida_addr: Any, ida_base: Any, ghidra_base: Any) -> str:
+    """Translate an IDA static address to the corresponding Ghidra address."""
+    ea = parse_address_int(ida_addr)
+    i_base = parse_address_int(ida_base)
+    g_base = parse_address_int(ghidra_base)
+    return hex(g_base + (ea - i_base))
+
+
+def ghidra_to_ida_address(ghidra_addr: Any, ghidra_base: Any, ida_base: Any) -> str:
+    """Translate a Ghidra static address to the corresponding IDA address."""
+    ga = parse_address_int(ghidra_addr)
+    g_base = parse_address_int(ghidra_base)
+    i_base = parse_address_int(ida_base)
+    return hex(i_base + (ga - g_base))
+
+
+def _first_present(mapping: Dict[str, Any], *keys: str) -> Any:
+    for key in keys:
+        value = mapping.get(key)
+        if value not in (None, ""):
+            return value
+    return None
+
+
+def _hash_matches(ghidra_hash: Any, ida_hash: Any) -> Optional[bool]:
+    g = str(ghidra_hash or "").strip().lower()
+    i = str(ida_hash or "").strip().lower()
+    if g and i:
+        return g == i
+    return None
+
+
+def correlate_target(
+    ghidra_info: Dict[str, Any],
+    ida_metadata: Dict[str, Any],
+    ida_health: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Verify binary identity between Ghidra and IDA and compute the RVA delta.
+
+    Comparison priority:
+    1. MD5 or SHA-256 hash when present on both sides (mismatch refuses with
+       ``IDA_NOT_SAME_BINARY`` immediately).
+    2. Normalized executable paths via ``ghydra.target.normalize_path`` when
+       hashes are missing on either side.
+    """
+    health = dict(ida_health or {})
+    meta = dict(ida_metadata or {})
+    ghidra = dict(ghidra_info or {})
+
+    md5_check = _hash_matches(
+        _first_present(ghidra, "md5", "executableMD5", "executableMd5"),
+        _first_present(meta, "md5"),
+    )
+    sha256_check = _hash_matches(
+        _first_present(ghidra, "sha256", "executableSHA256", "executableSha256"),
+        _first_present(meta, "sha256"),
+    )
+
+    if md5_check is False or sha256_check is False:
+        raise IDAError(
+            "IDA binary hash does not match the active Ghidra program.",
+            code="IDA_NOT_SAME_BINARY",
+        )
+
+    matched_by = ""
+    if md5_check is True:
+        matched_by = "md5"
+    elif sha256_check is True:
+        matched_by = "sha256"
+    else:
+        g_path = _first_present(ghidra, "executablePath", "executable_path", "location", "path", "name", "programName")
+        i_path = _first_present(meta, "path") or _first_present(health, "input_path", "module", "idb_path")
+        g_norm = normalize_path(str(g_path)) if g_path else ""
+        i_norm = normalize_path(str(i_path)) if i_path else ""
+        if not g_norm or not i_norm or g_norm != i_norm:
+            raise IDAError(
+                f"IDA binary ({i_path or 'unknown'}) does not match active Ghidra program ({g_path or 'unknown'}).",
+                code="IDA_NOT_SAME_BINARY",
+            )
+        matched_by = "path"
+
+    g_base_raw = _first_present(ghidra, "imageBase", "image_base")
+    i_base_raw = _first_present(meta, "base") or _first_present(health, "imagebase")
+    if g_base_raw is None or i_base_raw is None:
+        raise IDAError(
+            "Missing image base on Ghidra or IDA metadata; cannot correlate addresses.",
+            code="IDA_ERROR",
+        )
+
+    ghidra_base = parse_address_int(g_base_raw)
+    ida_base = parse_address_int(i_base_raw)
+    return {
+        "matched": True,
+        "matched_by": matched_by,
+        "ghidra_program": _first_present(ghidra, "name", "programName", "executablePath") or "",
+        "ida_module": _first_present(meta, "module") or _first_present(health, "module") or "",
+        "ida_idb_path": _first_present(health, "idb_path") or "",
+        "md5": _first_present(meta, "md5") or "",
+        "sha256": _first_present(meta, "sha256") or "",
+        "ghidra_image_base": hex(ghidra_base),
+        "ida_image_base": hex(ida_base),
+        "delta": hex(ghidra_base - ida_base),
+        "delta_int": ghidra_base - ida_base,
+    }
+
+
+def _extract_structured_error(payload: Any) -> Optional[str]:
+    """Inspect ``structuredContent`` for channel-3 business errors."""
+    if isinstance(payload, dict):
+        err = payload.get("error")
+        if err:
+            return str(err)
+        return None
+    if isinstance(payload, list) and payload:
+        errors = []
+        has_success = False
+        for item in payload:
+            if isinstance(item, dict):
+                if item.get("error"):
+                    errors.append(str(item["error"]))
+                else:
+                    has_success = True
+            else:
+                has_success = True
+        if errors and not has_success:
+            return "; ".join(errors)
+    return None
+
+
+def _extract_text_blocks(content: Any) -> str:
+    """Join text blocks from MCP ``result.content``."""
+    if not isinstance(content, list):
+        return ""
+    parts = []
+    for item in content:
+        if isinstance(item, dict):
+            text = item.get("text")
+            if text:
+                parts.append(str(text))
+    return "\n".join(parts)
+
+
+class Client:
+    """Stateless JSON-RPC 2.0 client for an ``ida-pro-mcp`` HTTP server."""
+
+    def __init__(
+        self,
+        host: str = DEFAULT_HOST,
+        port: int = DEFAULT_PORT,
+        *,
+        url: str = "",
+        timeout: float = READ_TIMEOUT,
+        allow_remote: bool = False,
+        allow_unsafe: bool = False,
+    ) -> None:
+        self.timeout = float(timeout)
+        self.allow_remote = bool(allow_remote)
+        self.allow_unsafe = bool(allow_unsafe)
+
+        if url:
+            self.endpoint = validate_endpoint_url(
+                url,
+                allow_remote=self.allow_remote,
+                allow_unsafe=self.allow_unsafe,
+            )
+            parsed = urlparse(self.endpoint)
+            self.host = connectable_host(parsed.hostname)
+            self.port = parsed.port or (443 if parsed.scheme == "https" else 80)
+        else:
+            self.host = connectable_host(host)
+            self.port = int(port or DEFAULT_PORT)
+            raw = f"http://{self.host}:{self.port}/mcp"
+            self.endpoint = validate_endpoint_url(
+                raw,
+                allow_remote=self.allow_remote,
+                allow_unsafe=self.allow_unsafe,
+            )
+
+        self._request_id = 0
+        self._read_only: Dict[str, bool] = {}
+        self._schemas: Dict[str, dict] = {}
+
+    def _is_read_only(self, tool_name: str) -> bool:
+        if tool_name in READ_ONLY_TOOLS:
+            return True
+        return bool(self._read_only.get(tool_name, False))
+
+    def _post(
+        self,
+        method: str,
+        params: Optional[dict] = None,
+        *,
+        timeout: Optional[float] = None,
+        read_only: bool = True,
+    ) -> Any:
+        self._request_id += 1
+        body: Dict[str, Any] = {
+            "jsonrpc": "2.0",
+            "id": self._request_id,
+            "method": method,
+        }
+        if params is not None:
+            body["params"] = params
+
+        read_t = float(self.timeout if timeout is None else timeout)
+        max_attempts = DELIVERED_ATTEMPTS if read_only else CONNECT_ATTEMPTS
+
+        for attempt in range(max_attempts):
+            try:
+                response = requests.post(
+                    self.endpoint,
+                    json=body,
+                    headers={"Content-Type": "application/json", "Accept": "application/json"},
+                    timeout=(min(5.0, read_t), read_t),
+                )
+            except requests.exceptions.Timeout as exc:
+                if attempt + 1 < max_attempts and read_only:
+                    continue
+                raise IDAError(
+                    f"IDA MCP request {method!r} timed out after {read_t:.1f}s ({exc}).",
+                    code="IDA_TIMEOUT",
+                ) from exc
+            except requests.exceptions.RequestException as exc:
+                if _never_sent(exc):
+                    if attempt + 1 < CONNECT_ATTEMPTS:
+                        continue
+                    raise IDAError(
+                        f"No ida-pro-mcp server answered at {self.endpoint} ({exc}).",
+                        code="IDA_MISSING",
+                    ) from exc
+                if read_only and attempt + 1 < max_attempts:
+                    continue
+                if not read_only:
+                    raise IDAError(
+                        f"IDA MCP took {method!r} but the connection broke before a reply arrived ({exc}).",
+                        code="IDA_UNCERTAIN",
+                    ) from exc
+                raise IDAError(
+                    f"Transport error talking to IDA MCP at {self.endpoint}: {exc}",
+                    code="IDA_MISSING",
+                ) from exc
+
+            if response.status_code >= 500:
+                raise IDAError(
+                    f"IDA MCP HTTP {response.status_code}: {response.text[:240]}",
+                    code="IDA_ERROR",
+                )
+            if response.status_code >= 400:
+                code = _classify_error_message(response.text)
+                raise IDAError(
+                    f"IDA MCP HTTP {response.status_code}: {response.text[:240]}",
+                    code=code,
+                )
+
+            try:
+                payload = response.json()
+            except ValueError as exc:
+                raise IDAError(
+                    f"Invalid JSON from IDA MCP server: {exc}",
+                    code="IDA_ERROR",
+                ) from exc
+
+            if not isinstance(payload, dict):
+                raise IDAError("Unexpected non-object JSON-RPC response from IDA MCP.", code="IDA_ERROR")
+
+            rpc_error = payload.get("error")
+            if isinstance(rpc_error, dict):
+                msg = str(rpc_error.get("message") or "IDA MCP JSON-RPC error")
+                raise IDAError(msg, code=_classify_error_message(msg))
+
+            return payload.get("result")
+
+        raise IDAError(f"IDA MCP request {method!r} failed.", code="IDA_ERROR")
+
+    def download_output(self, download_url: str) -> Any:
+        """Fetch an overflow output blob from ``GET /output/<uuid>.json``."""
+        parsed = urlparse(str(download_url or ""))
+        if not parsed.scheme or not parsed.netloc:
+            base = urlparse(self.endpoint)
+            path = str(download_url or "")
+            if not path.startswith("/"):
+                path = "/" + path
+            target = urlunparse((base.scheme, base.netloc, path, "", "", ""))
+        else:
+            target = str(download_url)
+
+        parsed_target = urlparse(target)
+        host = parsed_target.hostname or ""
+        if not self.allow_remote and not is_loopback_host(host):
+            raise IDAError(
+                f"Refusing overflow download from non-loopback host {host!r}.",
+                code="IDA_REMOTE_REFUSED",
+            )
+        if not parsed_target.path.startswith("/output/"):
+            raise IDAError(
+                f"Unexpected IDA overflow download path: {parsed_target.path!r}.",
+                code="IDA_TRUNCATED",
+            )
+
+        try:
+            response = requests.get(target, timeout=DOWNLOAD_TIMEOUT)
+            response.raise_for_status()
+            return response.json()
+        except (requests.exceptions.RequestException, ValueError) as exc:
+            raise IDAError(
+                f"Failed to fetch truncated IDA output from {target}: {exc}",
+                code="IDA_TRUNCATED",
+            ) from exc
+
+    def list_tools(self) -> List[Dict[str, Any]]:
+        """Call ``tools/list`` and cache tool schemas and ``readOnlyHint`` metadata."""
+        result = self._post("tools/list", {}, read_only=True)
+        tools = result.get("tools", []) if isinstance(result, dict) else []
+        if not isinstance(tools, list):
+            return []
+        for tool in tools:
+            if not isinstance(tool, dict):
+                continue
+            name = tool.get("name")
+            if not name:
+                continue
+            annotations = tool.get("annotations") or {}
+            if isinstance(annotations, dict) and "readOnlyHint" in annotations:
+                self._read_only[name] = bool(annotations["readOnlyHint"])
+            schema = tool.get("inputSchema")
+            if isinstance(schema, dict):
+                self._schemas[name] = schema
+        return tools
+
+    def call_tool(
+        self,
+        tool_name: str,
+        arguments: Optional[Dict[str, Any]] = None,
+        *,
+        fetch_full: bool = False,
+        timeout: Optional[float] = None,
+    ) -> Dict[str, Any]:
+        """Call an ``ida-pro-mcp`` tool and normalize 3-channel errors + truncation."""
+        name = str(tool_name or "").strip()
+        if not name:
+            raise IDAError("Tool name must not be empty.", code="IDA_ERROR")
+        if name in UNSAFE_TOOLS and not self.allow_unsafe:
+            raise IDAError(
+                f"Refusing unsafe IDA tool {name!r}; set allow_unsafe=true (?ext=unsafe) to opt in.",
+                code="IDA_UNSAFE_REFUSED",
+            )
+
+        schema = self._schemas.get(name)
+        coerced_args = restore_types(schema, dict(arguments or {})) if schema else dict(arguments or {})
+        read_only = self._is_read_only(name)
+
+        result = self._post(
+            "tools/call",
+            {"name": name, "arguments": coerced_args},
+            timeout=timeout,
+            read_only=read_only,
+        )
+        if not isinstance(result, dict):
+            return {"tool": name, "data": result, "text": str(result), "truncated": False}
+
+        text_body = _extract_text_blocks(result.get("content"))
+        structured = result.get("structuredContent")
+
+        # Channel 2: MCP isError flag.
+        if result.get("isError"):
+            message = text_body or str(structured or f"IDA tool {name!r} reported an error.")
+            raise IDAError(message, code=_classify_error_message(message))
+
+        # Normalize wrapped {"result": ...} from some FastMCP tools vs direct payloads.
+        payload: Any = structured
+        if payload is None and text_body:
+            try:
+                payload = json.loads(text_body)
+            except ValueError:
+                payload = text_body
+
+        # Channel 3: business error inside structured content with isError=False.
+        structured_err = _extract_structured_error(payload)
+        if structured_err:
+            raise IDAError(structured_err, code=_classify_error_message(structured_err))
+
+        meta = result.get("_meta") or {}
+        ida_meta = meta.get("ida_mcp") if isinstance(meta, dict) else {}
+        if not isinstance(ida_meta, dict):
+            ida_meta = {}
+        truncated = bool(ida_meta.get("output_truncated"))
+        download_url = str(ida_meta.get("download_url") or "")
+
+        if truncated and fetch_full and download_url:
+            payload = self.download_output(download_url)
+            truncated = False
+
+        return {
+            "tool": name,
+            "data": payload,
+            "text": text_body,
+            "truncated": truncated,
+            "total_chars": ida_meta.get("total_chars"),
+            "download_url": download_url or None,
+        }
+
+    def read_resource(self, uri: str) -> Any:
+        """Read an ``ida://...`` resource via ``resources/read``."""
+        result = self._post("resources/read", {"uri": str(uri)}, read_only=True)
+        if not isinstance(result, dict):
+            return result
+        contents = result.get("contents") or []
+        if isinstance(contents, list) and contents:
+            first = contents[0]
+            if isinstance(first, dict) and first.get("text") is not None:
+                text = str(first["text"])
+                try:
+                    return json.loads(text)
+                except ValueError:
+                    return text
+        return result
+
+    def health(self, *, require_idle: bool = False) -> Dict[str, Any]:
+        """Call ``server_health`` (non-blocking even while IDA main thread is busy)."""
+        envelope = self.call_tool("server_health", {})
+        data = envelope.get("data")
+        if not isinstance(data, dict):
+            raise IDAError("Unexpected server_health payload from IDA MCP.", code="IDA_ERROR")
+        if require_idle and data.get("status") == "busy":
+            busy_tool = data.get("busy_tool") or "unknown"
+            busy_sec = data.get("busy_sec")
+            detail = f" ({busy_sec}s)" if busy_sec is not None else ""
+            raise IDAError(
+                f"IDA main thread is busy running {busy_tool}{detail}.",
+                code="IDA_BUSY",
+                details=data,
+            )
+        return data
+
+    def metadata(self) -> Dict[str, Any]:
+        """Read ``ida://idb/metadata``."""
+        data = self.read_resource("ida://idb/metadata")
+        if not isinstance(data, dict):
+            raise IDAError("Unexpected metadata payload from ida://idb/metadata.", code="IDA_ERROR")
+        if data.get("error"):
+            raise IDAError(str(data["error"]), code=_classify_error_message(str(data["error"])))
+        return data
+
+    def survey(self, *, detail_level: str = "standard", fetch_full: bool = False) -> Dict[str, Any]:
+        """Run ``survey_binary`` for compact initial binary triage."""
+        return self.call_tool(
+            "survey_binary",
+            {"detail_level": detail_level},
+            fetch_full=fetch_full,
+        )
+
+    def functions(
+        self,
+        *,
+        offset: int = 0,
+        count: int = 100,
+        filter_pattern: str = "",
+        fetch_full: bool = False,
+    ) -> Dict[str, Any]:
+        """List functions via ``list_funcs`` using ``offset`` / ``count`` / ``filter``."""
+        res = self.call_tool(
+            "list_funcs",
+            {"queries": {"offset": int(offset), "count": int(count), "filter": str(filter_pattern or "")}},
+            fetch_full=fetch_full,
+        )
+        data = res.get("data")
+        if isinstance(data, list) and data and isinstance(data[0], dict):
+            res["data"] = data[0]
+        elif isinstance(data, dict) and isinstance(data.get("result"), list) and data["result"]:
+            res["data"] = data["result"][0]
+        return res
+
+    def decompile(
+        self,
+        target: str,
+        *,
+        include_addresses: bool = True,
+        max_lines: int = 500,
+        offset: int = 0,
+        fetch_full: bool = False,
+    ) -> Dict[str, Any]:
+        """Decompile *target* (address or function name) with Hex-Rays."""
+        resolved = self._resolve_target_address(target)
+        res = self.call_tool(
+            "decompile",
+            {
+                "addr": resolved,
+                "include_addresses": bool(include_addresses),
+                "max_lines": int(max_lines),
+                "offset": int(offset),
+            },
+            fetch_full=fetch_full,
+        )
+        data = res.get("data")
+        if isinstance(data, dict) and data.get("code") is None and data.get("error"):
+            err = str(data["error"])
+            raise IDAError(err, code=_classify_error_message(err))
+        return res
+
+    def disasm(
+        self,
+        target: str,
+        *,
+        max_instructions: int = 200,
+        offset: int = 0,
+        fetch_full: bool = False,
+    ) -> Dict[str, Any]:
+        """Disassemble *target* (address or function name)."""
+        resolved = self._resolve_target_address(target)
+        return self.call_tool(
+            "disasm",
+            {
+                "addr": resolved,
+                "max_instructions": int(max_instructions),
+                "offset": int(offset),
+            },
+            fetch_full=fetch_full,
+        )
+
+    def xrefs(
+        self,
+        target: str,
+        *,
+        direction: str = "both",
+        xref_type: str = "any",
+        limit: int = 100,
+        offset: int = 0,
+        fetch_full: bool = False,
+    ) -> Dict[str, Any]:
+        """Query cross-references to/from *target* (address or name)."""
+        res = self.call_tool(
+            "xref_query",
+            {
+                "queries": {
+                    "addr": str(target),
+                    "direction": str(direction or "both"),
+                    "xref_type": str(xref_type or "any"),
+                    "count": int(limit),
+                    "offset": int(offset),
+                }
+            },
+            fetch_full=fetch_full,
+        )
+        data = res.get("data")
+        if isinstance(data, list) and data and isinstance(data[0], dict):
+            res["data"] = data[0]
+        elif isinstance(data, dict) and isinstance(data.get("result"), list) and data["result"]:
+            res["data"] = data["result"][0]
+        return res
+
+    def strings(
+        self,
+        *,
+        pattern: str = ".*",
+        limit: int = 100,
+        offset: int = 0,
+        fetch_full: bool = False,
+    ) -> Dict[str, Any]:
+        """Search IDB strings by case-insensitive regex via ``find_regex``."""
+        return self.call_tool(
+            "find_regex",
+            {
+                "pattern": str(pattern or ".*"),
+                "limit": int(limit),
+                "offset": int(offset),
+            },
+            fetch_full=fetch_full,
+        )
+
+    def rename_functions(
+        self,
+        items: List[Dict[str, Any]],
+        *,
+        dry_run: bool = False,
+        allow_overwrite: bool = False,
+    ) -> Dict[str, Any]:
+        """Batch-rename functions in IDA via ``rename({"batch": {"func": ...}})``."""
+        return self.call_tool(
+            "rename",
+            {
+                "batch": {
+                    "func": list(items),
+                    "dry_run": bool(dry_run),
+                    "allow_overwrite": bool(allow_overwrite),
+                }
+            },
+        )
+
+    def set_comments(self, items: List[Dict[str, str]]) -> Dict[str, Any]:
+        """Set disassembly and decompiler comments via ``set_comments``."""
+        return self.call_tool("set_comments", {"items": list(items)})
+
+    def _resolve_target_address(self, target: str) -> str:
+        """Resolve a symbol name to its IDA address when needed."""
+        text = str(target or "").strip()
+        if not text:
+            raise IDAError("Target function or address is required.", code="IDA_ERROR")
+        try:
+            parse_address_int(text)
+            return text
+        except IDAError:
+            res = self.call_tool("lookup_funcs", {"queries": text})
+            data = res.get("data")
+            items = data.get("result") if isinstance(data, dict) and isinstance(data.get("result"), list) else data
+            if isinstance(items, list) and items and isinstance(items[0], dict):
+                entry = items[0]
+                if entry.get("error"):
+                    raise IDAError(str(entry["error"]), code=_classify_error_message(str(entry["error"])))
+                fn = entry.get("fn")
+                if isinstance(fn, dict) and fn.get("addr"):
+                    return str(fn["addr"])
+            raise IDAError(f"Function or address {target!r} not found in IDA.", code="IDA_NOT_FOUND")
+
+
+def _unwrap_list_result(envelope: Any) -> List[Dict[str, Any]]:
+    """Extract list payloads from Ghidra REST or FastMCP ``result`` wrappers."""
+    if isinstance(envelope, list):
+        return [item for item in envelope if isinstance(item, dict)]
+    if isinstance(envelope, dict):
+        result = envelope.get("result")
+        if isinstance(result, list):
+            return [item for item in result if isinstance(item, dict)]
+        data = envelope.get("data")
+        if isinstance(data, list):
+            return [item for item in data if isinstance(item, dict)]
+    return []
+
+
+def sync_annotations(
+    ghidra_client: Any,
+    ida_client: Client,
+    *,
+    direction: str = "ghidra-to-ida",
+    apply: bool = False,
+    include_comments: bool = True,
+    overwrite_named: bool = False,
+    max_functions: int = 1000,
+) -> Dict[str, Any]:
+    """Compute and optionally apply RVA-aligned function names and comments."""
+    if direction not in core_ida_sync.SYNC_DIRECTIONS:
+        raise IDAError(
+            f"Unsupported sync direction {direction!r}; expected one of {core_ida_sync.SYNC_DIRECTIONS}.",
+            code="IDA_ERROR",
+        )
+
+    program_resp = ghidra_client.get("program", params={})
+    if isinstance(program_resp, dict) and not program_resp.get("success", True) and program_resp.get("error"):
+        raise IDAError(f"Ghidra /program failed: {program_resp['error']}", code="IDA_ERROR")
+    ghidra_info = program_resp.get("result") if isinstance(program_resp, dict) and isinstance(program_resp.get("result"), dict) else (program_resp or {})
+
+    health = ida_client.health(require_idle=False)
+    metadata = ida_client.metadata()
+    corr = correlate_target(ghidra_info, metadata, health)
+
+    ghidra_funcs_resp = ghidra_client.get("functions", params={"limit": int(max_functions)})
+    ghidra_funcs = _unwrap_list_result(ghidra_funcs_resp)
+    ida_funcs_resp = ida_client.functions(offset=0, count=int(max_functions))
+    ida_funcs = _unwrap_list_result(ida_funcs_resp.get("data"))
+
+    plan = core_ida_sync.plan_sync(
+        direction,
+        ghidra_funcs,
+        ida_funcs,
+        corr["ghidra_image_base"],
+        corr["ida_image_base"],
+        include_comments=include_comments,
+        overwrite_named=overwrite_named,
+    )
+
+    out: Dict[str, Any] = dict(plan)
+    out["correlation"] = corr
+    if not apply:
+        out["applied"] = False
+        out["dry_run"] = True
+        out["results"] = {
+            "renames": [],
+            "comments": [],
+            "applied_renames": 0,
+            "applied_comments": 0,
+            "failed": 0,
+        }
+        return out
+
+    rename_outcomes: List[Dict[str, Any]] = []
+    comment_outcomes: List[Dict[str, Any]] = []
+    applied_renames = 0
+    applied_comments = 0
+    failed = 0
+
+    if direction == "ghidra-to-ida":
+        if plan["renames"]:
+            batch = [
+                {"addr": op["target_addr"], "name": op["new_name"]}
+                for op in plan["renames"]
+            ]
+            res = ida_client.rename_functions(
+                batch,
+                dry_run=False,
+                allow_overwrite=overwrite_named,
+            )
+            data = res.get("data") if isinstance(res.get("data"), dict) else {}
+            entries = data.get("func") if isinstance(data.get("func"), list) else []
+            if entries:
+                for entry in entries:
+                    if isinstance(entry, dict):
+                        rename_outcomes.append(entry)
+                        if entry.get("error"):
+                            failed += 1
+                        else:
+                            applied_renames += 1
+            else:
+                summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
+                applied_renames += int(summary.get("ok") or len(batch))
+                failed += int(summary.get("failed") or 0)
+        if plan["comments"]:
+            batch = [
+                {"addr": op["target_addr"], "comment": op["comment"]}
+                for op in plan["comments"]
+            ]
+            res = ida_client.set_comments(batch)
+            entries = _unwrap_list_result(res.get("data"))
+            if entries:
+                for entry in entries:
+                    comment_outcomes.append(entry)
+                    if entry.get("error"):
+                        failed += 1
+                    else:
+                        applied_comments += 1
+            else:
+                applied_comments += len(batch)
+    else:
+        from .client.exceptions import GhidraError
+
+        for op in plan["renames"]:
+            try:
+                resp = ghidra_client.patch(f"functions/{op['target_addr']}", {"name": op["new_name"]})
+                ok = bool(resp.get("success", True)) if isinstance(resp, dict) else True
+                rename_outcomes.append({"addr": op["target_addr"], "name": op["new_name"], "ok": ok})
+                if ok:
+                    applied_renames += 1
+                else:
+                    failed += 1
+            except GhidraError as exc:
+                rename_outcomes.append({"addr": op["target_addr"], "name": op["new_name"], "ok": False, "error": str(exc)})
+                failed += 1
+        for op in plan["comments"]:
+            try:
+                resp = ghidra_client.patch(f"functions/{op['target_addr']}", {"comment": op["comment"]})
+                ok = bool(resp.get("success", True)) if isinstance(resp, dict) else True
+                comment_outcomes.append({"addr": op["target_addr"], "ok": ok})
+                if ok:
+                    applied_comments += 1
+                else:
+                    failed += 1
+            except GhidraError as exc:
+                comment_outcomes.append({"addr": op["target_addr"], "ok": False, "error": str(exc)})
+                failed += 1
+
+    out["applied"] = True
+    out["dry_run"] = False
+    out["results"] = {
+        "renames": rename_outcomes,
+        "comments": comment_outcomes,
+        "applied_renames": applied_renames,
+        "applied_comments": applied_comments,
+        "failed": failed,
+    }
+    return out
+
+
+def discover_instances(
+    instances_dir: Optional[Path] = None,
+    *,
+    check_pid: bool = True,
+    probe: bool = True,
+    allow_remote: bool = False,
+    timeout: float = PROBE_TIMEOUT,
+) -> List[Dict[str, Any]]:
+    """Discover registered ``ida-pro-mcp`` GUI and ``idalib`` worker instances."""
+    root = Path(instances_dir) if instances_dir is not None else default_instances_dir()
+    if not root.is_dir():
+        return []
+
+    found: List[Dict[str, Any]] = []
+    for path in sorted(root.glob("instance_*.json")):
+        try:
+            with open(path, "r", encoding="utf-8") as handle:
+                raw = json.load(handle)
+        except (OSError, ValueError):
+            continue
+        if not isinstance(raw, dict):
+            continue
+
+        pid = raw.get("pid")
+        if check_pid and pid is not None and not _pid_alive(pid):
+            continue
+
+        host = connectable_host(raw.get("host"))
+        try:
+            port = int(raw.get("port") or 0)
+        except (TypeError, ValueError):
+            continue
+        if port <= 0:
+            continue
+        if not allow_remote and not is_loopback_host(host):
+            continue
+
+        record: Dict[str, Any] = {
+            "host": host,
+            "port": port,
+            "pid": pid,
+            "binary": raw.get("binary") or "",
+            "idb_path": raw.get("idb_path") or "",
+            "started_at": raw.get("started_at"),
+            "backend": raw.get("backend") or "gui",
+            "instance_file": str(path),
+            "reachable": False,
+            "health": None,
+            "metadata": None,
+        }
+
+        if probe:
+            try:
+                client = Client(host=host, port=port, timeout=timeout, allow_remote=allow_remote)
+                health = client.health(require_idle=False)
+                record["reachable"] = True
+                record["health"] = health
+                if health.get("status") != "busy":
+                    try:
+                        record["metadata"] = client.metadata()
+                    except IDAError:
+                        record["metadata"] = None
+            except IDAError:
+                record["reachable"] = False
+
+        found.append(record)
+
+    return found
+
+
+def select_instance(
+    instances: List[Dict[str, Any]],
+    *,
+    md5: str = "",
+    binary_path: str = "",
+) -> Dict[str, Any]:
+    """Select an unambiguous IDA instance, or raise ``IDA_AMBIGUOUS_INSTANCE``."""
+    live = [inst for inst in instances if inst.get("reachable", True)]
+    if not live:
+        raise IDAError(
+            "No running ida-pro-mcp instances found. Start IDA with ida-pro-mcp or pass --ida-port / --ida-url.",
+            code="IDA_MISSING",
+        )
+
+    want_md5 = str(md5 or "").strip().lower()
+    want_path = normalize_path(binary_path) if binary_path else ""
+
+    if want_md5:
+        md5_matches = [
+            inst for inst in live
+            if str((inst.get("metadata") or {}).get("md5") or "").strip().lower() == want_md5
+        ]
+        if len(md5_matches) == 1:
+            return md5_matches[0]
+        if len(md5_matches) > 1:
+            ports = ", ".join(str(inst.get("port")) for inst in md5_matches)
+            raise IDAError(
+                f"Multiple IDA instances match MD5 {want_md5} (ports: {ports}); pass --ida-port.",
+                code="IDA_AMBIGUOUS_INSTANCE",
+            )
+        # Only fall through to path when instances lacked MD5 metadata.
+        any_md5 = any((inst.get("metadata") or {}).get("md5") for inst in live)
+        if any_md5:
+            raise IDAError(
+                f"No open IDA instance matches MD5 {want_md5}.",
+                code="IDA_NOT_SAME_BINARY",
+            )
+
+    if want_path:
+        path_matches = []
+        for inst in live:
+            cand = (
+                (inst.get("metadata") or {}).get("path")
+                or (inst.get("health") or {}).get("input_path")
+                or inst.get("binary")
+                or ""
+            )
+            if cand and normalize_path(str(cand)) == want_path:
+                path_matches.append(inst)
+        if len(path_matches) == 1:
+            return path_matches[0]
+        if len(path_matches) > 1:
+            ports = ", ".join(str(inst.get("port")) for inst in path_matches)
+            raise IDAError(
+                f"Multiple IDA instances match {binary_path!r} (ports: {ports}); pass --ida-port.",
+                code="IDA_AMBIGUOUS_INSTANCE",
+            )
+        raise IDAError(
+            f"No open IDA instance matches binary {binary_path!r}.",
+            code="IDA_NOT_SAME_BINARY",
+        )
+
+    if len(live) == 1:
+        return live[0]
+
+    ports = ", ".join(f"{inst.get('port')} ({inst.get('binary') or 'unknown'})" for inst in live)
+    raise IDAError(
+        f"Multiple IDA instances are running ({ports}); pass --ida-port or --ida-url.",
+        code="IDA_AMBIGUOUS_INSTANCE",
+    )
+
+
+def resolve_client(
+    section: Optional[dict] = None,
+    *,
+    host: Optional[str] = None,
+    port: Optional[int] = None,
+    url: Optional[str] = None,
+    timeout: float = READ_TIMEOUT,
+    md5: str = "",
+    binary_path: str = "",
+) -> Tuple[Client, Dict[str, Any]]:
+    """Resolve config, check opt-in, select instance, and return ``(Client, settings)``."""
+    settings = resolve_config(section)
+    require_enabled(settings)
+
+    eff_url = (url or settings.get("url") or "").strip()
+    eff_port = int(port if port else (settings.get("port") or 0))
+    eff_host = str(host or settings.get("host") or DEFAULT_HOST)
+    allow_remote = bool(settings.get("allow_remote"))
+    allow_unsafe = bool(settings.get("allow_unsafe"))
+
+    if eff_url:
+        return (
+            Client(
+                url=eff_url,
+                timeout=timeout,
+                allow_remote=allow_remote,
+                allow_unsafe=allow_unsafe,
+            ),
+            settings,
+        )
+
+    if eff_port:
+        return (
+            Client(
+                host=eff_host,
+                port=eff_port,
+                timeout=timeout,
+                allow_remote=allow_remote,
+                allow_unsafe=allow_unsafe,
+            ),
+            settings,
+        )
+
+    instances = discover_instances(allow_remote=allow_remote)
+    selected = select_instance(instances, md5=md5, binary_path=binary_path)
+    return (
+        Client(
+            host=selected["host"],
+            port=selected["port"],
+            timeout=timeout,
+            allow_remote=allow_remote,
+            allow_unsafe=allow_unsafe,
+        ),
+        settings,
+    )

@@ -34,6 +34,10 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/fleet.py:merge_answers] merge_answers(seen: List[Dict[str, Any]], kind: str, target: Optional[str], unreachable: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]
 - [ghydra/core/hints.py:HINT_PATTERNS] Dict mapping 'source', 'sink', 'address', 'function' to regex patterns
 - [ghydra/core/hints.py:parse_goal] parse_goal(goal: Any) -> Dict[str, str]
+- [ghydra/core/ida_sync.py:SYNC_DIRECTIONS] Tuple of supported bidirectional IDA/Ghidra sync directions ('ghidra-to-ida', 'ida-to-ghidra')
+- [ghydra/core/ida_sync.py:is_generic_name] is_generic_name(name: Any) -> bool detecting placeholder FUN_/sub_/LAB_/loc_/j_sub_/nullsub_ symbols
+- [ghydra/core/ida_sync.py:parse_ea] parse_ea(value: Any) -> Optional[int]
+- [ghydra/core/ida_sync.py:plan_sync] plan_sync(direction, ghidra_functions, ida_functions, ghidra_base, ida_base, *, include_comments=True, overwrite_named=False) -> Dict[str, Any]
 - [ghydra/core/mission.py:MISSION_VERSION] Version integer constant (1) and defaults DEFAULT_CALLS (60), DEFAULT_TOKENS (200_000), DEFAULT_SECONDS (900)
 - [ghydra/core/mission.py:ERROR_NO_PROGRAM] Error code constants ERROR_NO_PROGRAM, ERROR_BUDGET, ERROR_BAD_FILE and status constants STATUS_OPEN, STATUS_VERIFIED, STATUS_UNVERIFIED, STATUS_UNKNOWN
 - [ghydra/core/mission.py:tokens_of] tokens_of(payload: Any) -> int
@@ -73,6 +77,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/fleet.py:program_identity_of] Returns the first non-blank stripped string among IDENTITY_FIELDS in a dict, or '' if non-dict or none found
 - [ghydra/core/fleet.py:merge_answers] Skips entries without truthy identity; groups by identity preserving first-seen order; records disagreements when subsequent ports for the same identity differ on answer.get('present'); result['ok'] is True only when both partial and unreachable are empty
 - [ghydra/core/hints.py:parse_goal] Performs case-insensitive first-match regex extraction per key in HINT_PATTERNS without raising on None/non-string inputs
+- [ghydra/core/ida_sync.py:plan_sync] Aligns Ghidra and IDA functions by RVA (address - base), validates direction in SYNC_DIRECTIONS and numeric base addresses, skips generic source placeholders, records non-generic destination mismatches as conflicts unless overwrite_named=True, and never performs I/O
 - [ghydra/core/mission.py:tokens_of] Estimates tokens as max(1, len(text) // 4) so non-None/empty payloads never count as 0 tokens
 - [ghydra/core/mission.py:budget_exhausted] Checks limits strictly in order: calls >= max_calls, tokens >= max_tokens, then elapsed >= max_seconds (when max_seconds is not None)
 - [ghydra/core/mission.py:budget_row] Includes 'max_seconds' in the returned dict only when max_seconds is not None; rounds 'seconds' to 1 decimal place

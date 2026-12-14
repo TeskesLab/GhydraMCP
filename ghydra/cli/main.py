@@ -148,6 +148,7 @@ from . import (
     raw_image,
     kuna,
     x64dbg,
+    ida,
     headless,
     report,
     doctor,
@@ -195,6 +196,7 @@ cli.add_command(datatypes.datatypes)
 cli.add_command(raw_image.raw_image)
 cli.add_command(kuna.kuna)
 cli.add_command(x64dbg.x64dbg)
+cli.add_command(ida.ida)
 cli.add_command(headless.headless)
 cli.add_command(report.report)
 cli.add_command(doctor.doctor)

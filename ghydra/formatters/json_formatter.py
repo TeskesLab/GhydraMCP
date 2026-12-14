@@ -253,3 +253,7 @@ class JSONFormatter(BaseFormatter):
     def format_undo_result(self, data: Dict[str, Any]) -> str:
         """Return the outcome of an undo or a redo as JSON."""
         return self._format_json(data)
+
+    def format_ida(self, data: Dict[str, Any]) -> str:
+        """Return the IDA Pro MCP payload as JSON."""
+        return self._format_json(data)

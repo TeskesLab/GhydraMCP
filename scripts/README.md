@@ -21,7 +21,7 @@ Build, version-consistency, doc/contract codegen, drift guards, benchmarking, an
 - [scripts/gen_cheatsheet.py:MOST_USED,PREAMBLE,DOCUMENT,render] Cheat sheet Markdown renderer and pinned high-frequency command list
 - [scripts/gen_contract.py:CONTRACT_VERSION,NAME_PATTERN,RESERVED_PARAMETERS,TOOLS_DOCUMENT,ERRORS_DOCUMENT] Constants defining contract schema v1, snake_case tool naming regex, reserved MCP parameter ('arguments',), and output paths contract/tools.json and contract/error-codes.json
 - [scripts/gen_contract.py:collect_tools,collect_errors,render_tools,render_errors,main] Public functions and CLI (--check) generating/verifying contract/tools.json from bridge_mcp_hydra.py and contract/error-codes.json from Java/Python sources
-- [scripts/gen_core.py:CORE_MODULES,CORE_RENAMES,BEGIN,END] Ordered tuple of 13 ghydra/core/*.py modules, per-module public-to-private bridge rename map, and marker templates for bridge_mcp_hydra.py
+- [scripts/gen_core.py:CORE_MODULES,CORE_RENAMES,BEGIN,END] Ordered tuple of 14 ghydra/core/*.py modules, per-module public-to-private bridge rename map, and marker templates for bridge_mcp_hydra.py
 - [scripts/gen_core.py:main] CLI entry point (--check) regenerating or verifying spliced core module regions inside bridge_mcp_hydra.py
 - [scripts/gen_errors_doc.py:DOMAIN_PREFIXES,NOT_CODES,DOCUMENT,collect_java,collect_python,render,main] Public constants, Java/Python error extractors, Markdown renderer, and CLI (--check) targeting docs/GHYDRA_ERRORS.md
 - [scripts/gen_toc.py:INDEXED,BEGIN,END,build_toc,apply,main] Indexed docs mapping (10 docs/*.md files with depths 2 or 3), <!-- toc -->/<!-- /toc --> markers, TOC builder/applicator, and CLI (--check)

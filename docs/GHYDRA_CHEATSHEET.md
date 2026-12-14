@@ -36,7 +36,7 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 
 ## Every command
 
-`184` commands in `45` groups.
+`195` commands in `46` groups.
 
 | Command | What it does |
 | --- | --- |
@@ -128,6 +128,17 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 | `ghydra headless start` | Analyse BINARY and serve the API from it. |
 | `ghydra headless status` | What is running on the port. |
 | `ghydra headless stop` | Stop the headless run on the port. |
+| `ghydra ida call` | Call an ida-pro-mcp tool by name. |
+| `ghydra ida correlate` | Verify binary identity against Ghidra and compute RVA/imagebase delta. |
+| `ghydra ida decompile` | Decompile TARGET (address or function name) using Hex-Rays. |
+| `ghydra ida disasm` | Disassemble TARGET (address or function name) in IDA. |
+| `ghydra ida functions` | List functions from IDA via list_funcs. |
+| `ghydra ida instances` | List discovered ida-pro-mcp GUI and idalib worker instances. |
+| `ghydra ida status` | Show IDA Pro MCP server health and active IDB metadata. |
+| `ghydra ida strings` | Search strings cached in the open IDA database. |
+| `ghydra ida survey` | Run IDA's single-call binary triage (survey_binary). |
+| `ghydra ida sync` | Diff or sync function names and comments between Ghidra and IDA Pro. |
+| `ghydra ida xrefs` | Query IDA cross-references for TARGET (address or symbol name). |
 | `ghydra inspect` | Say what TARGET is, and what it needs. |
 | `ghydra inspect-address` | Say what is at ADDRESS, in one call. |
 | `ghydra instances capabilities` | Describe what this instance can do (capability negotiation). |

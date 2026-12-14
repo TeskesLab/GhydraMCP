@@ -21,9 +21,10 @@ edit analysis. Multiple CodeBrowser instances can serve different binaries;
 headless runs expose the same API without a window.
 
 Optional local integrations connect the
-[x64dbg MCP server](https://github.com/duty1g/x64dbg-mcp-server) and
+[x64dbg MCP server](https://github.com/duty1g/x64dbg-mcp-server),
+[ida-pro-mcp](https://github.com/mrexodia/ida-pro-mcp), and
 [Kuna](https://github.com/Noelo-Lab/kuna). The bridge exposes
-**157 tools in 41 namespaces**, grouped into workflow profiles; see the
+**165 tools in 42 namespaces**, grouped into workflow profiles; see the
 [generated catalogue](docs/GHYDRA_TOOLS.md), not a second list here.
 
 **Prefer the CLI** for terminal, scripting, and shell-capable assistants. The
