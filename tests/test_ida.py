@@ -2418,6 +2418,164 @@ class CodexReviewRegressionTests(unittest.TestCase):
                 self.assertTrue((Path(b_w) / rec["file_asm"]).is_file())
             self.assertIn("return 0", bridge.ida_export_read.__wrapped__(b_w, "COM1", artifact="c")["result"]["text"])
 
+    def test_round7_truncated_prototypes_full_pagination_and_symbol_before_hex(self):
+        # 1. Truncated prototype preview is rejected rather than emitting set_type writes with overwrite_named=False.
+        state = _FakeIDAState(module="proto_trunc.exe", md5="aa" * 16)
+
+        class _SigGhidraClient:
+            def get(self, endpoint, params=None):
+                if endpoint in ("program", "/program"):
+                    return {"success": True, "result": {
+                        "name": "proto_trunc.exe", "executablePath": state.input_path,
+                        "executableMD5": state.md5, "imageBase": "0x10000000",
+                    }}
+                if endpoint == "functions":
+                    return {"success": True, "result": [
+                        {"address": "0x10001000", "name": "fn_a", "signature": "int fn_a(int x)"},
+                        {"address": "0x10001100", "name": "fn_b", "signature": "void fn_b(void)"},
+                    ]}
+                return {"success": True, "result": {}}
+
+            def patch(self, endpoint, data):
+                return {"success": True}
+
+        with _ServerFixture(state) as srv:
+            g_client = _SigGhidraClient()
+            i_client = ida_helper.Client(port=srv.port)
+            # IDA already has a prototype for fn_b on disk, omitted from truncated preview!
+            with mock.patch.object(
+                i_client, "export_funcs",
+                return_value={
+                    "data": {"functions": [{"addr": "0x140001000", "name": "sub_140001000", "prototype": "int sub_140001000(int)"}]},
+                    "truncated": True,
+                },
+            ):
+                cli_res = ida_helper.sync_annotations(
+                    g_client, i_client, direction="ghidra-to-ida",
+                    include_comments=False, include_signatures=True,
+                    overwrite_named=False, apply=True,
+                )
+            self.assertEqual([], cli_res["signatures"])
+            self.assertEqual(0, cli_res["results"]["applied_signatures"])
+            self.assertEqual([], state.types_applied)
+            unhyd_sigs = [
+                c for c in cli_res["conflicts"]
+                if c.get("kind") == "signature" and c.get("reason") == "destination_unhydrated"
+            ]
+            self.assertEqual(2, len(unhyd_sigs))
+
+            b_orig = bridge._ida_call_tool
+
+            def _b_trunc_proto(ep, tool, args=None, **kwargs):
+                if tool == "export_funcs" and (args or {}).get("format") == "prototypes":
+                    return {
+                        "data": {"functions": [{"addr": "0x140001000", "name": "sub_140001000", "prototype": "int sub_140001000(int)"}]},
+                        "truncated": True,
+                    }
+                if tool == "set_type":
+                    raise AssertionError(f"unexpected set_type on truncated preview: {args}")
+                return b_orig(ep, tool, args, **kwargs)
+
+            with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False), \
+                    mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                    mock.patch.object(bridge, "safe_get", side_effect=lambda p, ep, params=None: g_client.get(ep, params)), \
+                    mock.patch.object(bridge, "_ida_call_tool", side_effect=_b_trunc_proto), \
+                    mock.patch.object(bridge, "_ida_read_resource", return_value={"md5": state.md5, "base": state.imagebase}):
+                b_res = bridge.ida_sync.__wrapped__(
+                    direction="ghidra-to-ida", include_comments=False, include_signatures=True,
+                    overwrite_named=False, apply=True, ida_port=srv.port,
+                )
+            self.assertTrue(b_res["success"], b_res)
+            self.assertEqual([], b_res["result"]["signatures"])
+            self.assertEqual(0, b_res["result"]["results"]["applied_signatures"])
+            self.assertEqual(
+                2,
+                len([c for c in b_res["result"]["conflicts"] if c.get("kind") == "signature" and c.get("reason") == "destination_unhydrated"]),
+            )
+
+        # 2. Pagination completes past 20 pages and fails explicitly on page-cap exhaustion.
+        client_p = ida_helper.Client(port=13337)
+        many_funcs = [{"addr": hex(0x140000000 + i * 16), "name": f"fn_{i}"} for i in range(25)]
+
+        def _many_cli(*, offset=0, count=100, filter_pattern="", fetch_full=False):
+            nxt = offset + 1 if offset + 1 < 25 else None
+            return {"data": {"data": [many_funcs[offset]], "next_offset": nxt, "total": 25}}
+
+        with mock.patch.object(client_p, "functions", side_effect=_many_cli):
+            selected_cli, total_cli, comp_cli = ida_helper._collect_mcp_export_functions(client_p, [], 25)
+        self.assertEqual(25, len(selected_cli))
+        self.assertEqual(25, total_cli)
+        self.assertTrue(comp_cli)
+
+        with mock.patch.object(client_p, "functions", side_effect=_many_cli):
+            with self.assertRaises(ida_helper.IDAError) as cap_cli:
+                ida_helper._collect_mcp_export_functions(client_p, [], 25, max_pages=5)
+        self.assertEqual("IDA_ERROR", cap_cli.exception.code)
+
+        def _many_bridge(ep, tool, args=None, **kwargs):
+            off = (args or {}).get("queries", {}).get("offset", 0)
+            nxt = off + 1 if off + 1 < 25 else None
+            return {"data": {"data": [many_funcs[off]], "next_offset": nxt, "total": 25}}
+
+        with mock.patch.object(bridge, "_ida_call_tool", side_effect=_many_bridge):
+            selected_b, total_b, comp_b = bridge._ida_collect_mcp_export_functions(
+                "http://127.0.0.1:13337/mcp", {"allow_remote": False, "allow_unsafe": False}, [], 25,
+            )
+        self.assertEqual(25, len(selected_b))
+        self.assertEqual(25, total_b)
+        self.assertTrue(comp_b)
+
+        with mock.patch.object(bridge, "_ida_call_tool", side_effect=_many_bridge):
+            with self.assertRaises(bridge._IdaFailure) as cap_b:
+                bridge._ida_collect_mcp_export_functions(
+                    "http://127.0.0.1:13337/mcp", {"allow_remote": False, "allow_unsafe": False}, [], 25, max_pages=5,
+                )
+        self.assertEqual("IDA_ERROR", cap_b.exception.code)
+
+        # 3. Bare hex targets try exact symbol lookup before falling back to hex address coercion.
+        with _ServerFixture(state) as srv:
+            client_t = ida_helper.Client(port=srv.port)
+            sym_map = {"a1": "0x140002200", "f1": "0x140003300"}
+            orig_call = client_t.call_tool
+
+            def _cli_lookup(tool, arguments=None, **kwargs):
+                if tool == "lookup_funcs":
+                    q = (arguments or {}).get("queries")
+                    if q in sym_map:
+                        return {"data": {"result": [{"query": q, "fn": {"addr": sym_map[q], "name": q}, "error": None}]}}
+                    return {"data": {"result": [{"query": q, "fn": None, "error": "Not found"}]}}
+                return orig_call(tool, arguments, **kwargs)
+
+            with mock.patch.object(client_t, "call_tool", side_effect=_cli_lookup):
+                self.assertEqual("0x140002200", client_t._resolve_target_address("a1"))
+                self.assertEqual("0x140003300", client_t._resolve_target_address("f1"))
+                self.assertEqual("0x140009999", client_t._resolve_target_address("140009999"))
+                self.assertEqual("0x140001000", client_t._resolve_target_address("0x140001000"))
+                with self.assertRaises(ida_helper.IDAError) as not_found_cli:
+                    client_t._resolve_target_address("cafe")
+                self.assertEqual("IDA_NOT_FOUND", not_found_cli.exception.code)
+
+            b_orig_call = bridge._ida_call_tool
+
+            def _b_lookup(ep, tool, args=None, **kwargs):
+                if tool == "lookup_funcs":
+                    q = (args or {}).get("queries")
+                    if q in sym_map:
+                        return {"data": {"result": [{"query": q, "fn": {"addr": sym_map[q], "name": q}, "error": None}]}}
+                    return {"data": {"result": [{"query": q, "fn": None, "error": "Not found"}]}}
+                return b_orig_call(ep, tool, args, **kwargs)
+
+            ep = f"http://127.0.0.1:{srv.port}/mcp"
+            settings_t = {"allow_remote": False, "allow_unsafe": False}
+            with mock.patch.object(bridge, "_ida_call_tool", side_effect=_b_lookup):
+                self.assertEqual("0x140002200", bridge._ida_resolve_target(ep, "a1", settings_t))
+                self.assertEqual("0x140003300", bridge._ida_resolve_target(ep, "f1", settings_t))
+                self.assertEqual("0x140009999", bridge._ida_resolve_target(ep, "140009999", settings_t))
+                self.assertEqual("0x140001000", bridge._ida_resolve_target(ep, "0x140001000", settings_t))
+                with self.assertRaises(bridge._IdaFailure) as not_found_b:
+                    bridge._ida_resolve_target(ep, "cafe", settings_t)
+                self.assertEqual("IDA_NOT_FOUND", not_found_b.exception.code)
+
 
 if __name__ == "__main__":
     unittest.main()

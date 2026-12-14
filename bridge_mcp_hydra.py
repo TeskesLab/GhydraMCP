@@ -11858,27 +11858,47 @@ def _ida_resolve_target(endpoint: str, target: str, settings: dict) -> str:
     if not text:
         raise _IdaFailure("Target function or address is required.", "IDA_ERROR")
     lowered = text.lower()
-    looks_like_addr = (
-        lowered.startswith("0x")
-        or ":" in text
-        or (any(c.isdigit() for c in text) and bool(re.fullmatch(r"[0-9a-fA-F]+", text)))
-    )
-    if looks_like_addr:
+    explicit_addr = lowered.startswith("0x") or (":" in text and "::" not in text)
+    if explicit_addr:
         parsed_ea = _core_ida_parse_ea(text)
         if parsed_ea is not None:
             return hex(parsed_ea)
-    res = _ida_call_tool(
-        endpoint, "lookup_funcs", {"queries": text},
-        allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
-    )
+    bare_hex = any(c.isdigit() for c in text) and bool(re.fullmatch(r"[0-9a-fA-F]+", text))
+
+    def _fallback_bare_hex() -> Optional[str]:
+        if not bare_hex:
+            return None
+        parsed_ea = _core_ida_parse_ea(text)
+        return hex(parsed_ea) if parsed_ea is not None else None
+
+    try:
+        res = _ida_call_tool(
+            endpoint, "lookup_funcs", {"queries": text},
+            allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+        )
+    except _IdaFailure as exc:
+        if exc.code == "IDA_NOT_FOUND":
+            fb = _fallback_bare_hex()
+            if fb is not None:
+                return fb
+        raise
     data = res.get("data")
     items = data.get("result") if isinstance(data, dict) and isinstance(data.get("result"), list) else data
     if isinstance(items, list) and items and isinstance(items[0], dict):
         if items[0].get("error"):
-            raise _IdaFailure(str(items[0]["error"]), _ida_classify(str(items[0]["error"])))
+            err_msg = str(items[0]["error"])
+            err_code = _ida_classify(err_msg)
+            if err_code == "IDA_NOT_FOUND":
+                fb = _fallback_bare_hex()
+                if fb is not None:
+                    return fb
+            raise _IdaFailure(err_msg, err_code)
         fn = items[0].get("fn")
         if isinstance(fn, dict) and fn.get("addr"):
             return str(fn["addr"])
+    fb = _fallback_bare_hex()
+    if fb is not None:
+        return fb
     raise _IdaFailure(f"Function or address {target!r} not found in IDA.", "IDA_NOT_FOUND")
 
 
@@ -12309,7 +12329,7 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                             failed_addrs.add(hex(ea))
                     break
                 p_data = p_res.get("data") if isinstance(p_res, dict) and isinstance(p_res.get("data"), dict) else None
-                if p_data is None:
+                if p_data is None or p_res.get("truncated") or p_data.get("truncated"):
                     for a in chunk:
                         failed_addrs.add(str(a).lower())
                         ea = _core_ida_parse_ea(a)
@@ -12319,7 +12339,7 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                 for entry in (p_data.get("functions") or []):
                     if not isinstance(entry, dict):
                         continue
-                    if entry.get("error"):
+                    if entry.get("error") or entry.get("truncated"):
                         e_addr = str(entry.get("addr") or "").strip()
                         if e_addr:
                             failed_addrs.add(e_addr.lower())
@@ -12366,7 +12386,7 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                 except (_IdaFailure, OSError):
                     i_fn["_comment_unknown"] = True
                     continue
-                if not isinstance(d_res, dict) or d_res.get("data") is None:
+                if not isinstance(d_res, dict) or d_res.get("data") is None or d_res.get("truncated") or (isinstance(d_res.get("data"), dict) and d_res["data"].get("truncated")):
                     i_fn["_comment_unknown"] = True
                     continue
                 cmt = _core_ida_extract_disasm_entry_comment(d_res.get("data"))
@@ -12720,7 +12740,7 @@ def _ida_safe_export_read(directory: str, filename: str, max_bytes: int = 0) -> 
     return chunk.decode("utf-8", errors="replace"), truncated
 
 
-def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: list, max_functions: int) -> tuple[list, Optional[int], bool]:
+def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: list, max_functions: int, *, max_pages: Optional[int] = None) -> tuple[list, Optional[int], bool]:
     limit = max(0, int(max_functions))
     wanted_set = set(wanted)
     wanted_lower = {w.lower() for w in wanted}
@@ -12738,6 +12758,7 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
     total_functions = None
     offset = 0
     has_more = False
+    page_cap = max(1, int(max_pages)) if max_pages is not None else max(1000, limit + 100)
 
     def _fn_key(fn: dict) -> str:
         addr = str(fn.get("addr") or fn.get("address") or "").strip().lower()
@@ -12755,7 +12776,7 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
             or addr.lower() in wanted_lower
         )
 
-    for _page in range(20):
+    for _page in range(page_cap):
         if limit == 0:
             break
         page_count = max(limit, 500) if wanted_set else min(max(limit - len(selected), 1), 1000)
@@ -12835,6 +12856,11 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
             break
         offset = nxt_int
     else:
+        if not wanted_set:
+            raise _IdaFailure(
+                f"IDA list_funcs exceeded {page_cap} pages before reaching requested max_functions={limit}.",
+                "IDA_ERROR",
+            )
         has_more = True
 
     if wanted_set and not wanted_set.issubset(exact_matched_targets):

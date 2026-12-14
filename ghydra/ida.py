@@ -995,26 +995,45 @@ class Client:
         if not text:
             raise IDAError("Target function or address is required.", code="IDA_ERROR")
         lowered = text.lower()
-        looks_like_addr = (
-            lowered.startswith("0x")
-            or ":" in text
-            or (any(c.isdigit() for c in text) and bool(re.fullmatch(r"[0-9a-fA-F]+", text)))
-        )
-        if looks_like_addr:
+        explicit_addr = lowered.startswith("0x") or (":" in text and "::" not in text)
+        if explicit_addr:
+            return hex(parse_address_int(text))
+        bare_hex = any(c.isdigit() for c in text) and bool(re.fullmatch(r"[0-9a-fA-F]+", text))
+
+        def _fallback_bare_hex() -> Optional[str]:
+            if not bare_hex:
+                return None
             try:
                 return hex(parse_address_int(text))
             except IDAError:
-                pass
-        res = self.call_tool("lookup_funcs", {"queries": text})
+                return None
+
+        try:
+            res = self.call_tool("lookup_funcs", {"queries": text})
+        except IDAError as exc:
+            if exc.code == "IDA_NOT_FOUND":
+                fb = _fallback_bare_hex()
+                if fb is not None:
+                    return fb
+            raise
         data = res.get("data")
         items = data.get("result") if isinstance(data, dict) and isinstance(data.get("result"), list) else data
         if isinstance(items, list) and items and isinstance(items[0], dict):
             entry = items[0]
             if entry.get("error"):
-                raise IDAError(str(entry["error"]), code=_classify_error_message(str(entry["error"])))
+                err_msg = str(entry["error"])
+                err_code = _classify_error_message(err_msg)
+                if err_code == "IDA_NOT_FOUND":
+                    fb = _fallback_bare_hex()
+                    if fb is not None:
+                        return fb
+                raise IDAError(err_msg, code=err_code)
             fn = entry.get("fn")
             if isinstance(fn, dict) and fn.get("addr"):
                 return str(fn["addr"])
+        fb = _fallback_bare_hex()
+        if fb is not None:
+            return fb
         raise IDAError(f"Function or address {target!r} not found in IDA.", code="IDA_NOT_FOUND")
 
 
@@ -1058,7 +1077,7 @@ def _hydrate_ida_signatures(ida_client: Client, ida_funcs: List[Dict[str, Any]])
                 if ea is not None:
                     failed_addrs.add(hex(ea))
             break
-        if not isinstance(res, dict) or not isinstance(res.get("data"), dict):
+        if not isinstance(res, dict) or not isinstance(res.get("data"), dict) or res.get("truncated") or res["data"].get("truncated"):
             failed_addrs.update(str(a).lower() for a in chunk)
             for a in chunk:
                 ea = core_ida_sync.parse_ea(a)
@@ -1069,7 +1088,7 @@ def _hydrate_ida_signatures(ida_client: Client, ida_funcs: List[Dict[str, Any]])
         for entry in (data.get("functions") or []):
             if not isinstance(entry, dict):
                 continue
-            if entry.get("error"):
+            if entry.get("error") or entry.get("truncated"):
                 e_addr = str(entry.get("addr") or "").strip()
                 if e_addr:
                     failed_addrs.add(e_addr.lower())
@@ -1165,7 +1184,7 @@ def _hydrate_ida_comments(ida_client: Client, pairs: List[Dict[str, Any]]) -> No
         except (IDAError, OSError):
             i_fn["_comment_unknown"] = True
             continue
-        if not isinstance(res, dict) or res.get("data") is None:
+        if not isinstance(res, dict) or res.get("data") is None or res.get("truncated") or (isinstance(res.get("data"), dict) and res["data"].get("truncated")):
             i_fn["_comment_unknown"] = True
             continue
         cmt = core_ida_sync.extract_disasm_entry_comment(res.get("data"))
@@ -2023,6 +2042,8 @@ def _collect_mcp_export_functions(
     client: Client,
     wanted: List[str],
     max_functions: int,
+    *,
+    max_pages: Optional[int] = None,
 ) -> Tuple[List[Dict[str, Any]], Optional[int], bool]:
     """Page/resolve functions from *client*, applying *wanted* filters before *max_functions*."""
     limit = max(0, int(max_functions))
@@ -2033,7 +2054,7 @@ def _collect_mcp_export_functions(
     total_functions: Optional[int] = None
     offset = 0
     has_more = False
-    max_pages = 20
+    page_cap = max(1, int(max_pages)) if max_pages is not None else max(1000, limit + 100)
 
     def _fn_key(fn: Dict[str, Any]) -> str:
         addr = str(fn.get("addr") or fn.get("address") or "").strip().lower()
@@ -2060,7 +2081,7 @@ def _collect_mcp_export_functions(
 
     matched_targets: set[str] = set()
     exact_matched_targets: set[str] = set()
-    for _page in range(max_pages):
+    for _page in range(page_cap):
         if limit == 0:
             break
         page_count = max(limit, 500) if wanted_set else min(max(limit - len(selected), 1), 1000)
@@ -2126,6 +2147,11 @@ def _collect_mcp_export_functions(
             break
         offset = nxt_int
     else:
+        if not wanted_set:
+            raise IDAError(
+                f"IDA list_funcs exceeded {page_cap} pages before reaching requested max_functions={limit}.",
+                code="IDA_ERROR",
+            )
         has_more = True
 
     if wanted_set and not wanted_set.issubset(exact_matched_targets):
