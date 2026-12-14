@@ -953,6 +953,7 @@ class Client:
         *,
         dry_run: bool = False,
         allow_overwrite: bool = False,
+        fetch_full: bool = True,
     ) -> Dict[str, Any]:
         """Batch-rename functions in IDA via ``rename({"batch": {"func": ...}})``."""
         return self.call_tool(
@@ -964,15 +965,16 @@ class Client:
                     "allow_overwrite": bool(allow_overwrite),
                 }
             },
+            fetch_full=fetch_full,
         )
 
-    def set_comments(self, items: List[Dict[str, str]]) -> Dict[str, Any]:
+    def set_comments(self, items: List[Dict[str, str]], *, fetch_full: bool = True) -> Dict[str, Any]:
         """Set disassembly and decompiler comments via ``set_comments``."""
-        return self.call_tool("set_comments", {"items": list(items)})
+        return self.call_tool("set_comments", {"items": list(items)}, fetch_full=fetch_full)
 
-    def set_types(self, edits: List[Dict[str, Any]]) -> Dict[str, Any]:
+    def set_types(self, edits: List[Dict[str, Any]], *, fetch_full: bool = True) -> Dict[str, Any]:
         """Apply function/global/local C type prototypes via ``set_type``."""
-        return self.call_tool("set_type", {"edits": list(edits)})
+        return self.call_tool("set_type", {"edits": list(edits)}, fetch_full=fetch_full)
 
     def export_funcs(
         self,
@@ -1274,6 +1276,7 @@ def sync_annotations(
     applied_comments = 0
     applied_signatures = 0
     failed = 0
+    mutation_truncated = False
 
     if direction == "ghidra-to-ida":
         if plan["renames"]:
@@ -1285,8 +1288,11 @@ def sync_annotations(
                 batch,
                 dry_run=False,
                 allow_overwrite=overwrite_named,
+                fetch_full=True,
             )
-            r_out, r_ok, r_fail = core_ida_sync.tally_ida_mutations("rename", res.get("data"), len(batch))
+            trunc = bool(res.get("truncated"))
+            mutation_truncated = mutation_truncated or trunc
+            r_out, r_ok, r_fail = core_ida_sync.tally_ida_mutations("rename", res.get("data"), len(batch), truncated=trunc)
             rename_outcomes.extend(r_out)
             applied_renames += r_ok
             failed += r_fail
@@ -1295,8 +1301,10 @@ def sync_annotations(
                 {"addr": op["target_addr"], "comment": op["comment"]}
                 for op in plan["comments"]
             ]
-            res = ida_client.set_comments(batch)
-            c_out, c_ok, c_fail = core_ida_sync.tally_ida_mutations("comment", res.get("data"), len(batch))
+            res = ida_client.set_comments(batch, fetch_full=True)
+            trunc = bool(res.get("truncated"))
+            mutation_truncated = mutation_truncated or trunc
+            c_out, c_ok, c_fail = core_ida_sync.tally_ida_mutations("comment", res.get("data"), len(batch), truncated=trunc)
             comment_outcomes.extend(c_out)
             applied_comments += c_ok
             failed += c_fail
@@ -1305,8 +1313,10 @@ def sync_annotations(
                 {"kind": "function", "addr": op["target_addr"], "signature": op["signature"]}
                 for op in plan["signatures"]
             ]
-            res = ida_client.set_types(edits)
-            s_out, s_ok, s_fail = core_ida_sync.tally_ida_mutations("signature", res.get("data"), len(edits))
+            res = ida_client.set_types(edits, fetch_full=True)
+            trunc = bool(res.get("truncated"))
+            mutation_truncated = mutation_truncated or trunc
+            s_out, s_ok, s_fail = core_ida_sync.tally_ida_mutations("signature", res.get("data"), len(edits), truncated=trunc)
             signature_outcomes.extend(s_out)
             applied_signatures += s_ok
             failed += s_fail
@@ -1361,6 +1371,8 @@ def sync_annotations(
         "applied_signatures": applied_signatures,
         "failed": failed,
     }
+    if mutation_truncated:
+        out["results"]["truncated"] = True
     return out
 
 

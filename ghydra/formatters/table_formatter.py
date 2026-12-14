@@ -2170,21 +2170,22 @@ class TableFormatter(BaseFormatter):
                     f"{results.get('applied_signatures', 0)} signature(s), "
                     f"{results.get('failed', 0)} failed"
                 )
-                if results.get("failed"):
-                    shown_fails = 0
-                    for m_kind in ("renames", "comments", "signatures"):
-                        for item in (results.get(m_kind) or []):
-                            if isinstance(item, dict) and item.get("ok") is False:
-                                lines.append(
-                                    f"  [red]Failed {m_kind[:-1]}[/red] "
-                                    f"{escape(str(item.get('addr', '?')))}: "
-                                    f"{escape(str(item.get('error', 'rejected')))}"
-                                )
-                                shown_fails += 1
-                                if shown_fails >= 20:
-                                    break
-                        if shown_fails >= 20:
-                            break
+                shown_fails = 0
+                for m_kind in ("renames", "comments", "signatures"):
+                    for item in (results.get(m_kind) or []):
+                        if isinstance(item, dict) and (
+                            item.get("ok") is False or bool(str(item.get("error") or "").strip())
+                        ):
+                            lines.append(
+                                f"  [red]Failed {m_kind[:-1]}[/red] "
+                                f"{escape(str(item.get('addr', '?')))}: "
+                                f"{escape(str(item.get('error') or 'rejected'))}"
+                            )
+                            shown_fails += 1
+                            if shown_fails >= 20:
+                                break
+                    if shown_fails >= 20:
+                        break
             renames = payload.get("renames") or []
             if not renames:
                 return self._capture("\n".join(lines))

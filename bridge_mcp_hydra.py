@@ -2440,7 +2440,7 @@ def _core_raw_import_arguments(options):
 # <<< end generated from ghydra/core/raw_import.py
 
 
-# >>> generated from ghydra/core/ida_sync.py (756837859b6f3be1) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/ida_sync.py (2bdaf47db44ba760) — edit the core, then run scripts/gen_core.py
 _CORE_IDA_SYNC_DIRECTIONS = ('ghidra-to-ida', 'ida-to-ghidra')
 
 _CORE_IDA_MAX_EXPORT_STEM_LEN = 120
@@ -2597,11 +2597,19 @@ def _core_ida_render_export_readme(source_binary, md5, backend, records, failed)
         lines.append(f"| `{rec.get('addr')}` | `{rec.get('name')}` | `{rec.get('file_c') or '-'}` | `{rec.get('file_asm') or '-'}` |")
     return '\n'.join(lines) + '\n'
 
-def _core_ida_tally_ida_mutations(kind, payload, expected):
-    """Count per-item applied and failed IDA mutation results from an MCP response payload."""
+def _core_ida_tally_ida_mutations(kind, payload, expected, *, truncated=False):
+    """Count per-item applied and failed IDA mutation results from an MCP response payload.
+
+    When ``truncated`` is True (or ``payload.get("truncated")`` is truthy), missing preview items
+    are never assumed to have succeeded: ``rename`` reconciles ``func`` previews against
+    ``summary`` and marks unaccounted items as failed, while list payloads treat missing items as
+    failed.
+    """
     outcomes: List[Dict[str, Any]] = []
     applied = 0
     failed = 0
+    exp = max(0, int(expected))
+    is_truncated = bool(truncated) or (isinstance(payload, dict) and bool(payload.get('truncated')))
 
     def _unwrap(data):
         if isinstance(data, list):
@@ -2616,25 +2624,50 @@ def _core_ida_tally_ida_mutations(kind, payload, expected):
         data = payload if isinstance(payload, dict) else {}
         entries = data.get('func') if isinstance(data.get('func'), list) else []
         dict_entries = [e for e in entries if isinstance(e, dict)]
-        if dict_entries:
-            for entry in dict_entries:
-                outcomes.append(entry)
-                if entry.get('error') or entry.get('ok') is False:
-                    failed += 1
-                else:
-                    applied += 1
-            return (outcomes, applied, failed)
         summary = data.get('summary') if isinstance(data.get('summary'), dict) else {}
         failed_raw = summary.get('failed')
-        failed = int(failed_raw) if failed_raw is not None and (not isinstance(failed_raw, bool)) else 0
+        summary_failed = int(failed_raw) if failed_raw is not None and (not isinstance(failed_raw, bool)) else None
         ok_raw = summary.get('ok')
-        if ok_raw is not None and (not isinstance(ok_raw, bool)):
-            applied = int(ok_raw)
-        elif failed_raw is not None:
-            applied = max(0, int(expected) - failed)
-        else:
-            applied = int(expected)
-        return (outcomes, applied, failed)
+        summary_ok = int(ok_raw) if ok_raw is not None and (not isinstance(ok_raw, bool)) else None
+        item_ok = 0
+        item_fail = 0
+        for entry in dict_entries:
+            outcomes.append(entry)
+            if entry.get('error') or entry.get('ok') is False:
+                item_fail += 1
+            else:
+                item_ok += 1
+        if dict_entries:
+            failed = max(item_fail, summary_failed or 0)
+            if summary_ok is not None:
+                applied = summary_ok if is_truncated else max(item_ok, summary_ok)
+            elif is_truncated:
+                applied = item_ok
+                if summary_failed is None:
+                    failed = max(item_fail, exp - item_ok)
+            else:
+                applied = item_ok
+            if is_truncated and applied + failed < exp:
+                failed += exp - (applied + failed)
+            if is_truncated and failed > item_fail:
+                outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {failed - item_fail} rename failure(s) or unverified item(s) omitted from preview'})
+            return (outcomes, applied, failed)
+        if summary_ok is not None or summary_failed is not None:
+            failed = summary_failed or 0
+            if summary_ok is not None:
+                applied = summary_ok
+            else:
+                applied = 0 if is_truncated else max(0, exp - failed)
+            if is_truncated and applied + failed < exp:
+                failed += exp - (applied + failed)
+            if is_truncated and failed > 0:
+                outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {failed} rename failure(s) or unverified item(s) omitted from preview'})
+            return (outcomes, applied, failed)
+        if is_truncated:
+            if exp > 0:
+                outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {exp} rename outcome(s) unverified'})
+            return (outcomes, 0, exp)
+        return (outcomes, exp, 0)
     entries = _unwrap(payload)
     if entries:
         for entry in entries:
@@ -2643,8 +2676,16 @@ def _core_ida_tally_ida_mutations(kind, payload, expected):
                 failed += 1
             else:
                 applied += 1
+        if is_truncated and applied + failed < exp:
+            unresolved = exp - (applied + failed)
+            failed += unresolved
+            outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {unresolved} {kind} outcome(s) unverified'})
         return (outcomes, applied, failed)
-    return (outcomes, int(expected), 0)
+    if is_truncated:
+        if exp > 0:
+            outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {exp} {kind} outcome(s) unverified'})
+        return (outcomes, 0, exp)
+    return (outcomes, exp, 0)
 
 def _core_ida_matched_pairs(ghidra_functions, ida_functions, ghidra_base, ida_base):
     """Pair Ghidra and IDA function records aligned by identical RVA."""
@@ -4724,20 +4765,23 @@ def format_ida_result(response: dict, **kwargs) -> str:
                 f"{results.get('applied_signatures', 0)} signature(s), "
                 f"{failed_count} failed"
             )
-            if failed_count:
-                shown_fails = 0
-                for m_kind, m_key in (("rename", "renames"), ("comment", "comments"), ("signature", "signatures")):
-                    for item in (results.get(m_key) or []):
-                        if isinstance(item, dict) and item.get("ok") is False:
-                            lines.append(
-                                f"  failed {m_kind} {item.get('addr') or '?'}: "
-                                f"{item.get('error') or 'rejected'}"
-                            )
-                            shown_fails += 1
-                            if shown_fails >= 20:
-                                break
-                    if shown_fails >= 20:
-                        break
+            shown_fails = 0
+            for m_kind, m_key in (("rename", "renames"), ("comment", "comments"), ("signature", "signatures")):
+                for item in (results.get(m_key) or []):
+                    if isinstance(item, dict) and (
+                        item.get("ok") is False or bool(str(item.get("error") or "").strip())
+                    ):
+                        lines.append(
+                            f"  failed {m_kind} {item.get('addr') or '?'}: "
+                            f"{item.get('error') or 'rejected'}"
+                        )
+                        shown_fails += 1
+                        if shown_fails >= 20:
+                            break
+                if shown_fails >= 20:
+                    break
+            if results.get("truncated"):
+                lines.append("  [truncated; mutation output limit reached]")
         for op in (result.get("renames") or [])[:20]:
             lines.append(
                 f"  {op.get('rva')} -> {op.get('target_addr')}: "
@@ -4781,6 +4825,12 @@ def format_ida_result(response: dict, **kwargs) -> str:
             )
         return "\n".join(lines)
 
+    def _overflow_line() -> Optional[str]:
+        if result.get("truncated"):
+            dl = f" ({result.get('download_url')})" if result.get("download_url") else ""
+            return f"  [truncated{dl}; re-run with fetch_full=True]"
+        return None
+
     if "metadata" in result and "statistics" in result:
         meta = result.get("metadata") or {}
         stats = result.get("statistics") or {}
@@ -4795,9 +4845,8 @@ def format_ida_result(response: dict, **kwargs) -> str:
         if entries:
             ep_names = [str(e.get("name") or e.get("addr")) for e in entries[:10] if isinstance(e, dict)]
             lines.append("  Entrypoints: " + ", ".join(ep_names))
-        if result.get("truncated"):
-            dl = f" ({result.get('download_url')})" if result.get("download_url") else ""
-            lines.append(f"  [truncated{dl}; re-run with fetch_full=True]")
+        if (note := _overflow_line()):
+            lines.append(note)
         return "\n".join(lines)
 
     if "ghidra_image_base" in result and "ida_image_base" in result:
@@ -4814,26 +4863,33 @@ def format_ida_result(response: dict, **kwargs) -> str:
     if "matches" in result and isinstance(result.get("matches"), list):
         matches = result.get("matches") or []
         if not matches:
-            return "No matching IDA strings."
+            note = _overflow_line()
+            return f"No matching IDA strings.\n{note}" if note else "No matching IDA strings."
         lines = [f"IDA strings ({len(matches)}):"]
-        for m in matches[:100]:
+        for m in matches:
             if isinstance(m, dict):
                 lines.append(f"  {m.get('addr', '?')}: {m.get('string', '')}")
+        if (note := _overflow_line()):
+            lines.append(note)
         return "\n".join(lines)
 
     if ("xrefs" in result or "data" in result) and ("resolved_addr" in result or "target" in result):
         items = result.get("xrefs") or result.get("data") or []
         target = result.get("addr") or result.get("resolved_addr") or result.get("target") or "?"
         if not items:
-            return f"No IDA cross-references for {target}."
+            note = _overflow_line()
+            base = f"No IDA cross-references for {target}."
+            return f"{base}\n{note}" if note else base
         lines = [f"IDA cross-references for {target} ({len(items)}):"]
-        for xr in items[:100]:
+        for xr in items:
             if isinstance(xr, dict):
                 fn = xr.get("fn") or {}
                 fn_name = fn.get("name") if isinstance(fn, dict) else ""
                 addr = xr.get("addr") or xr.get("from") or "?"
                 extra = f" in {fn_name}" if fn_name else ""
                 lines.append(f"  [{xr.get('direction', 'to')}/{xr.get('type', '?')}] {addr}{extra}")
+        if (note := _overflow_line()):
+            lines.append(note)
         return "\n".join(lines)
 
     if "data" in result and isinstance(result.get("data"), list) and (
@@ -4841,13 +4897,16 @@ def format_ida_result(response: dict, **kwargs) -> str:
     ):
         items = result.get("data") or []
         if not items:
-            return "No IDA functions matched."
+            note = _overflow_line()
+            return f"No IDA functions matched.\n{note}" if note else "No IDA functions matched."
         lines = [f"IDA functions ({len(items)}):"]
-        for fn in items[:100]:
+        for fn in items:
             if isinstance(fn, dict):
                 lines.append(f"  {fn.get('addr', '?')}  {fn.get('name', '?')}  ({fn.get('size', '')})")
         if result.get("next_offset") is not None:
             lines.append(f"Next offset: {result['next_offset']}")
+        if (note := _overflow_line()):
+            lines.append(note)
         return "\n".join(lines)
 
     return json.dumps(result, indent=2, default=str)
@@ -12486,14 +12545,18 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
         applied_comments = 0
         applied_signatures = 0
         failed = 0
+        mutation_truncated = False
         if direction == "ghidra-to-ida":
             if plan["renames"]:
                 r_res = _ida_call_tool(
                     endpoint, "rename",
                     {"batch": {"func": [{"addr": op["target_addr"], "name": op["new_name"]} for op in plan["renames"]], "dry_run": False, "allow_overwrite": bool(overwrite_named)}},
                     allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+                    fetch_full=True,
                 )
-                r_out, r_ok, r_fail = _core_ida_tally_ida_mutations("rename", r_res.get("data"), len(plan["renames"]))
+                r_trunc = bool(r_res.get("truncated"))
+                mutation_truncated = mutation_truncated or r_trunc
+                r_out, r_ok, r_fail = _core_ida_tally_ida_mutations("rename", r_res.get("data"), len(plan["renames"]), truncated=r_trunc)
                 rename_outcomes.extend(r_out)
                 applied_renames += r_ok
                 failed += r_fail
@@ -12502,8 +12565,11 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                     endpoint, "set_comments",
                     {"items": [{"addr": op["target_addr"], "comment": op["comment"]} for op in plan["comments"]]},
                     allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+                    fetch_full=True,
                 )
-                c_out, c_ok, c_fail = _core_ida_tally_ida_mutations("comment", c_res.get("data"), len(plan["comments"]))
+                c_trunc = bool(c_res.get("truncated"))
+                mutation_truncated = mutation_truncated or c_trunc
+                c_out, c_ok, c_fail = _core_ida_tally_ida_mutations("comment", c_res.get("data"), len(plan["comments"]), truncated=c_trunc)
                 comment_outcomes.extend(c_out)
                 applied_comments += c_ok
                 failed += c_fail
@@ -12512,8 +12578,11 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                     endpoint, "set_type",
                     {"edits": [{"kind": "function", "addr": op["target_addr"], "signature": op["signature"]} for op in plan["signatures"]]},
                     allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+                    fetch_full=True,
                 )
-                s_out, s_ok, s_fail = _core_ida_tally_ida_mutations("signature", s_res.get("data"), len(plan["signatures"]))
+                s_trunc = bool(s_res.get("truncated"))
+                mutation_truncated = mutation_truncated or s_trunc
+                s_out, s_ok, s_fail = _core_ida_tally_ida_mutations("signature", s_res.get("data"), len(plan["signatures"]), truncated=s_trunc)
                 signature_outcomes.extend(s_out)
                 applied_signatures += s_ok
                 failed += s_fail
@@ -12553,6 +12622,8 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
             "applied_signatures": applied_signatures,
             "failed": failed,
         }
+        if mutation_truncated:
+            result["results"]["truncated"] = True
         return {"success": True, "result": result}
     except _IdaFailure as exc:
         return _ida_error(str(exc), code=exc.code)

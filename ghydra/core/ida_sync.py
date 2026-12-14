@@ -455,11 +455,21 @@ def tally_ida_mutations(
     kind: str,
     payload: Any,
     expected: int,
+    *,
+    truncated: bool = False,
 ) -> Tuple[List[Dict[str, Any]], int, int]:
-    """Count per-item applied and failed IDA mutation results from an MCP response payload."""
+    """Count per-item applied and failed IDA mutation results from an MCP response payload.
+
+    When ``truncated`` is True (or ``payload.get("truncated")`` is truthy), missing preview items
+    are never assumed to have succeeded: ``rename`` reconciles ``func`` previews against
+    ``summary`` and marks unaccounted items as failed, while list payloads treat missing items as
+    failed.
+    """
     outcomes: List[Dict[str, Any]] = []
     applied = 0
     failed = 0
+    exp = max(0, int(expected))
+    is_truncated = bool(truncated) or (isinstance(payload, dict) and bool(payload.get("truncated")))
 
     def _unwrap(data: Any) -> List[Dict[str, Any]]:
         if isinstance(data, list):
@@ -475,25 +485,66 @@ def tally_ida_mutations(
         data = payload if isinstance(payload, dict) else {}
         entries = data.get("func") if isinstance(data.get("func"), list) else []
         dict_entries = [e for e in entries if isinstance(e, dict)]
-        if dict_entries:
-            for entry in dict_entries:
-                outcomes.append(entry)
-                if entry.get("error") or entry.get("ok") is False:
-                    failed += 1
-                else:
-                    applied += 1
-            return outcomes, applied, failed
         summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
         failed_raw = summary.get("failed")
-        failed = int(failed_raw) if failed_raw is not None and not isinstance(failed_raw, bool) else 0
+        summary_failed = int(failed_raw) if failed_raw is not None and not isinstance(failed_raw, bool) else None
         ok_raw = summary.get("ok")
-        if ok_raw is not None and not isinstance(ok_raw, bool):
-            applied = int(ok_raw)
-        elif failed_raw is not None:
-            applied = max(0, int(expected) - failed)
-        else:
-            applied = int(expected)
-        return outcomes, applied, failed
+        summary_ok = int(ok_raw) if ok_raw is not None and not isinstance(ok_raw, bool) else None
+
+        item_ok = 0
+        item_fail = 0
+        for entry in dict_entries:
+            outcomes.append(entry)
+            if entry.get("error") or entry.get("ok") is False:
+                item_fail += 1
+            else:
+                item_ok += 1
+
+        if dict_entries:
+            failed = max(item_fail, summary_failed or 0)
+            if summary_ok is not None:
+                applied = summary_ok if is_truncated else max(item_ok, summary_ok)
+            elif is_truncated:
+                applied = item_ok
+                if summary_failed is None:
+                    failed = max(item_fail, exp - item_ok)
+            else:
+                applied = item_ok
+            if is_truncated and (applied + failed) < exp:
+                failed += exp - (applied + failed)
+            if is_truncated and failed > item_fail:
+                outcomes.append({
+                    "addr": "?",
+                    "ok": False,
+                    "error": f"Mutation response truncated; {failed - item_fail} rename failure(s) or unverified item(s) omitted from preview",
+                })
+            return outcomes, applied, failed
+
+        if summary_ok is not None or summary_failed is not None:
+            failed = summary_failed or 0
+            if summary_ok is not None:
+                applied = summary_ok
+            else:
+                applied = 0 if is_truncated else max(0, exp - failed)
+            if is_truncated and (applied + failed) < exp:
+                failed += exp - (applied + failed)
+            if is_truncated and failed > 0:
+                outcomes.append({
+                    "addr": "?",
+                    "ok": False,
+                    "error": f"Mutation response truncated; {failed} rename failure(s) or unverified item(s) omitted from preview",
+                })
+            return outcomes, applied, failed
+
+        if is_truncated:
+            if exp > 0:
+                outcomes.append({
+                    "addr": "?",
+                    "ok": False,
+                    "error": f"Mutation response truncated; {exp} rename outcome(s) unverified",
+                })
+            return outcomes, 0, exp
+        return outcomes, exp, 0
 
     entries = _unwrap(payload)
     if entries:
@@ -503,9 +554,26 @@ def tally_ida_mutations(
                 failed += 1
             else:
                 applied += 1
+        if is_truncated and (applied + failed) < exp:
+            unresolved = exp - (applied + failed)
+            failed += unresolved
+            outcomes.append({
+                "addr": "?",
+                "ok": False,
+                "error": f"Mutation response truncated; {unresolved} {kind} outcome(s) unverified",
+            })
         return outcomes, applied, failed
 
-    return outcomes, int(expected), 0
+    if is_truncated:
+        if exp > 0:
+            outcomes.append({
+                "addr": "?",
+                "ok": False,
+                "error": f"Mutation response truncated; {exp} {kind} outcome(s) unverified",
+            })
+        return outcomes, 0, exp
+
+    return outcomes, exp, 0
 
 
 def matched_pairs(

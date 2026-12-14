@@ -49,7 +49,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/ida_sync.py:format_endpoint_url] format_endpoint_url(host: str, port: int, *, scheme: str = "http", path: str = "/mcp") -> str building URLs with bracketed IPv6 literals
 - [ghydra/core/ida_sync.py:verify_binary_identity] verify_binary_identity(ghidra_info, ida_metadata, ida_health=None) -> Dict[str, Any] validates MD5/SHA-256 or full normalized paths
 - [ghydra/core/ida_sync.py:render_export_readme] render_export_readme(source_binary, md5, backend, records, failed) -> str formats export README markdown
-- [ghydra/core/ida_sync.py:tally_ida_mutations] tally_ida_mutations(kind, payload, expected) -> Tuple[List[Dict[str, Any]], int, int] counts per-item applied/failed IDA edits
+- [ghydra/core/ida_sync.py:tally_ida_mutations] tally_ida_mutations(kind, payload, expected, *, truncated=False) -> Tuple[List[Dict[str, Any]], int, int] counts per-item applied/failed IDA edits
 - [ghydra/core/ida_sync.py:matched_pairs] matched_pairs(ghidra_functions, ida_functions, ghidra_base, ida_base) -> List[Dict[str, Any]] RVA-aligned function pairs
 - [ghydra/core/ida_sync.py:extract_disasm_entry_comment] extract_disasm_entry_comment(payload) -> str extracts entry comments from disasm responses
 - [ghydra/core/ida_sync.py:next_disasm_offset] next_disasm_offset(payload, current_offset) -> Optional[int] follows disasm cursor pagination
@@ -104,7 +104,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/ida_sync.py:plan_sync] Aligns Ghidra and IDA functions by RVA (address - base), validates direction in SYNC_DIRECTIONS and numeric base addresses, skips generic source placeholders, optionally syncs C signatures when include_signatures=True, records non-generic destination mismatches and unhydrated destination annotations (when overwrite_named=False) as conflicts without planning writes, and never performs I/O
 - [ghydra/core/ida_sync.py:export_covers] Requires include_disasm coverage when requested, checks exact case-sensitive name or address subset inclusion when filtered, and checks complete flag or max_functions >= requested limit when unfiltered
 - [ghydra/core/ida_sync.py:verify_binary_identity] Compares MD5/SHA-256 first and otherwise compares full normalized paths (including Ghidra's path field) via normalize_binary_path(), rejecting mismatches with IDA_NOT_SAME_BINARY
-- [ghydra/core/ida_sync.py:tally_ida_mutations] Counts actual per-item error/ok entries and summary.ok/summary.failed (preserving ok=0) rather than assuming full-batch success on RPC 200
+- [ghydra/core/ida_sync.py:tally_ida_mutations] Counts actual per-item error/ok entries and reconciles summary.ok/summary.failed (preserving ok=0); when truncated=True, unverified outcomes are treated as failed rather than assuming full-batch success on RPC 200
 - [ghydra/core/mission.py:tokens_of] Estimates tokens as max(1, len(text) // 4) so non-None/empty payloads never count as 0 tokens
 - [ghydra/core/mission.py:budget_exhausted] Checks limits strictly in order: calls >= max_calls, tokens >= max_tokens, then elapsed >= max_seconds (when max_seconds is not None)
 - [ghydra/core/mission.py:budget_row] Includes 'max_seconds' in the returned dict only when max_seconds is not None; rounds 'seconds' to 1 decimal place

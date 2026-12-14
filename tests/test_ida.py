@@ -2727,6 +2727,219 @@ class CodexReviewRegressionTests(unittest.TestCase):
         self.assertIn("2 failed", sync_failed_text)
         self.assertIn("name exists", sync_failed_text)
 
+    def test_round9_sync_mutation_overflow_listing_overflow_full_pages_and_error_only_failures(self):
+        from ghydra.formatters.table_formatter import TableFormatter
+
+        # 1. tally_ida_mutations reconciles truncated previews against summary & expected counts.
+        r_out, r_ok, r_fail = ida_sync_core.tally_ida_mutations(
+            "rename",
+            {"func": [{"addr": "0x140001000", "ok": True}], "summary": {"ok": 1, "failed": 1}},
+            2,
+            truncated=True,
+        )
+        self.assertEqual((1, 1), (r_ok, r_fail))
+        self.assertEqual(2, len(r_out))
+        self.assertIn("truncated", r_out[-1]["error"].lower())
+
+        r_empty_out, r_empty_ok, r_empty_fail = ida_sync_core.tally_ida_mutations(
+            "rename", {}, 3, truncated=True
+        )
+        self.assertEqual((0, 3), (r_empty_ok, r_empty_fail))
+        self.assertEqual(1, len(r_empty_out))
+        self.assertIs(r_empty_out[0]["ok"], False)
+
+        c_out, c_ok, c_fail = ida_sync_core.tally_ida_mutations(
+            "comment", [{"addr": "0x140001000", "ok": True}], 3, truncated=True
+        )
+        self.assertEqual((1, 2), (c_ok, c_fail))
+        self.assertTrue(any(item.get("ok") is False for item in c_out))
+
+        s_out, s_ok, s_fail = ida_sync_core.tally_ida_mutations(
+            "signature", None, 2, truncated=True
+        )
+        self.assertEqual((0, 2), (s_ok, s_fail))
+        self.assertTrue(any(item.get("ok") is False for item in s_out))
+
+        # 2. Both CLI sync_annotations and bridge.ida_sync request fetch_full=True on mutation RPCs
+        #    and treat truncated sync responses conservatively.
+        state = _FakeIDAState()
+
+        class _SyncGhidra:
+            def get(self, endpoint, params=None):
+                if endpoint in ("program", "/program"):
+                    return {"success": True, "result": {
+                        "name": "sample.exe", "executablePath": state.input_path,
+                        "executableMD5": state.md5, "imageBase": "10000000",
+                    }}
+                if endpoint == "functions":
+                    return {"success": True, "result": [
+                        {"address": "10001000", "name": "renamed_ok", "comment": "c1", "signature": "void renamed_ok(void)"},
+                        {"address": "10001100", "name": "dup_collision", "comment": "", "signature": ""},
+                    ]}
+                return {"success": True, "result": {}}
+
+        seen_cli_fetch = []
+        seen_bridge_fetch = []
+
+        def _fake_rpc_reply(tool_name, args, fetch_full, record):
+            record.append((tool_name, bool(fetch_full), args))
+            if tool_name == "server_health":
+                return {"data": {"status": "ok", "input_path": state.input_path, "imagebase": state.imagebase}}
+            if tool_name == "list_funcs":
+                return {"data": [{"data": [
+                    {"addr": "0x140001000", "name": "sub_140001000"},
+                    {"addr": "0x140001100", "name": "sub_140001100"},
+                ], "next_offset": None, "total": 2}]}
+            if tool_name == "disasm":
+                return {"data": {"asm": {"lines": [{"addr": (args or {}).get("addr", ""), "instruction": "nop"}]}}}
+            if tool_name == "export_funcs":
+                return {"data": {"format": "prototypes", "functions": []}}
+            if tool_name == "rename":
+                return {
+                    "data": {"func": [{"addr": "0x140001000", "ok": True}], "summary": {"ok": 1, "failed": 1}},
+                    "truncated": True,
+                    "download_url": "/output/rename-trunc.json",
+                }
+            if tool_name == "set_comments":
+                return {"data": [{"addr": "0x140001000", "ok": True}], "truncated": False}
+            if tool_name == "set_type":
+                return {"data": [{"addr": "0x140001000", "ok": True}], "truncated": False}
+            return {"data": {}}
+
+        with _ServerFixture(state) as srv:
+            i_client = ida_helper.Client(port=srv.port)
+            with mock.patch.object(
+                i_client,
+                "call_tool",
+                side_effect=lambda name, arguments=None, *, fetch_full=False, **kw: _fake_rpc_reply(
+                    name, arguments, fetch_full, seen_cli_fetch
+                ),
+            ):
+                cli_res = ida_helper.sync_annotations(
+                    _SyncGhidra(), i_client,
+                    direction="ghidra-to-ida",
+                    include_comments=True,
+                    include_signatures=True,
+                    apply=True,
+                )
+            for mut_tool in ("rename", "set_comments", "set_type"):
+                self.assertIn(mut_tool, [t for t, ff, _ in seen_cli_fetch if ff])
+            self.assertEqual(1, cli_res["results"]["applied_renames"])
+            self.assertEqual(1, cli_res["results"]["failed"])
+            self.assertTrue(cli_res["results"].get("truncated"))
+
+            with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False), \
+                    mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                    mock.patch.object(bridge, "safe_get", side_effect=lambda p, ep, params=None: _SyncGhidra().get(ep, params)), \
+                    mock.patch.object(
+                        bridge,
+                        "_ida_call_tool",
+                        side_effect=lambda ep, name, args=None, fetch_full=False, **kw: _fake_rpc_reply(
+                            name, args, fetch_full, seen_bridge_fetch
+                        ),
+                    ):
+                b_res = bridge.ida_sync.__wrapped__(
+                    direction="ghidra-to-ida",
+                    include_comments=True,
+                    include_signatures=True,
+                    apply=True,
+                    ida_port=srv.port,
+                )
+            for mut_tool in ("rename", "set_comments", "set_type"):
+                self.assertIn(mut_tool, [t for t, ff, _ in seen_bridge_fetch if ff])
+            self.assertEqual(1, b_res["result"]["results"]["applied_renames"])
+            self.assertEqual(1, b_res["result"]["results"]["failed"])
+            self.assertTrue(b_res["result"]["results"].get("truncated"))
+
+        # 3. Text output via _render_tool_output renders truncation metadata on populated and empty
+        #    ida_functions, ida_xrefs, and ida_strings responses.
+        populated_cases = [
+            ("ida_functions", {"success": True, "result": {
+                "data": [{"addr": "0x1", "name": "f0", "size": "0x10"}],
+                "next_offset": 1,
+                "truncated": True,
+                "download_url": "/output/full-fns.json",
+            }}, "/output/full-fns.json"),
+            ("ida_xrefs", {"success": True, "result": {
+                "target": "0x140001000",
+                "xrefs": [{"direction": "to", "type": "code", "addr": "0x2"}],
+                "truncated": True,
+                "download_url": "/output/full-xrefs.json",
+            }}, "/output/full-xrefs.json"),
+            ("ida_strings", {"success": True, "result": {
+                "n": 1,
+                "matches": [{"addr": "0x3", "string": "hello"}],
+                "truncated": True,
+                "download_url": "/output/full-strs.json",
+            }}, "/output/full-strs.json"),
+        ]
+        empty_cases = [
+            ("ida_functions", {"success": True, "result": {
+                "data": [], "truncated": True, "download_url": "/output/empty-fns.json",
+            }}, "No IDA functions matched.", "/output/empty-fns.json"),
+            ("ida_xrefs", {"success": True, "result": {
+                "target": "0x140001000", "xrefs": [], "truncated": True, "download_url": "/output/empty-xrefs.json",
+            }}, "No IDA cross-references for 0x140001000.", "/output/empty-xrefs.json"),
+            ("ida_strings", {"success": True, "result": {
+                "n": 0, "matches": [], "truncated": True, "download_url": "/output/empty-strs.json",
+            }}, "No matching IDA strings.", "/output/empty-strs.json"),
+        ]
+        for tool_name, env, dl_url in populated_cases:
+            rendered = bridge._render_tool_output(env, tool_name, {})
+            self.assertIn("truncated", rendered)
+            self.assertIn(dl_url, rendered)
+            self.assertIn("fetch_full=True", rendered)
+        for tool_name, env, prefix, dl_url in empty_cases:
+            rendered = bridge._render_tool_output(env, tool_name, {})
+            self.assertIn(prefix, rendered)
+            self.assertIn(dl_url, rendered)
+            self.assertIn("fetch_full=True", rendered)
+
+        # 4. Full requested pages render past row 100 across functions (200), strings (150), and xrefs (150).
+        fn_page = [{"addr": f"0x{0x1000 + i:x}", "name": f"fn_{i}", "size": "0x10"} for i in range(200)]
+        fn_text = bridge.format_ida_result({"success": True, "result": {"data": fn_page, "next_offset": 200}})
+        self.assertIn("fn_0", fn_text)
+        self.assertIn("fn_199", fn_text)
+        self.assertIn("Next offset: 200", fn_text)
+
+        str_page = [{"addr": f"0x{0x2000 + i:x}", "string": f"str_{i}"} for i in range(150)]
+        str_text = bridge.format_ida_result({"success": True, "result": {"matches": str_page}})
+        self.assertIn("str_0", str_text)
+        self.assertIn("str_149", str_text)
+
+        xr_page = [{"direction": "to", "type": "code", "addr": f"0x{0x3000 + i:x}"} for i in range(150)]
+        xr_text = bridge.format_ida_result({"success": True, "result": {"target": "0x140001000", "xrefs": xr_page}})
+        self.assertIn("0x3000", xr_text)
+        self.assertIn("0x3095", xr_text)
+
+        # 5. Error-only failure entries (no `ok` key) render in both bridge and CLI table formatters.
+        err_only_payload = {
+            "direction": "ghidra-to-ida",
+            "applied": True,
+            "matched_functions": 2,
+            "renames": [],
+            "comments": [],
+            "signatures": [],
+            "conflicts": [],
+            "summary": {"matched_functions": 2, "renames": 1, "comments": 0, "signatures": 1, "conflicts": 0},
+            "results": {
+                "renames": [{"addr": "0x140001000", "error": "name exists"}],
+                "comments": [],
+                "signatures": [{"addr": "0x140001100", "error": "bad sig"}],
+                "applied_renames": 0,
+                "applied_comments": 0,
+                "applied_signatures": 0,
+                "failed": 2,
+            },
+        }
+        bridge_err_text = bridge.format_ida_result({"success": True, "result": err_only_payload})
+        self.assertIn("failed rename 0x140001000: name exists", bridge_err_text)
+        self.assertIn("failed signature 0x140001100: bad sig", bridge_err_text)
+
+        cli_err_text = TableFormatter(use_colors=False).format_ida({"kind": "sync", "data": err_only_payload})
+        self.assertIn("0x140001000: name exists", cli_err_text)
+        self.assertIn("0x140001100: bad sig", cli_err_text)
+
 
 if __name__ == "__main__":
     unittest.main()
