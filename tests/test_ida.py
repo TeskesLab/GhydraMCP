@@ -1029,6 +1029,71 @@ class Phase3DiskExportTests(unittest.TestCase):
         self.assertIn("0x140001330", idx_out)
         self.assertIn("CxxUnhandledExce", idx_out)
 
+    def test_sync_prototype_hydration_and_xrefs_header(self):
+        from ghydra.formatters.table_formatter import TableFormatter
+
+        state = _FakeIDAState()
+
+        class _SyncGhidraClient:
+            def __init__(self):
+                self.patched = []
+
+            def get(self, endpoint, params=None):
+                if endpoint in ("program", "/program"):
+                    return {"success": True, "result": {
+                        "name": "sample.exe", "executablePath": state.input_path,
+                        "executableMD5": state.md5, "imageBase": "0x10000000",
+                    }}
+                if endpoint == "functions":
+                    return {"success": True, "result": [
+                        {"address": "0x10001100", "name": "ida_custom_fn", "signature": ""},
+                    ]}
+                return {"success": True, "result": {}}
+
+            def patch(self, endpoint, data):
+                self.patched.append((endpoint, dict(data)))
+                return {"success": True}
+
+        with _ServerFixture(state) as srv:
+            g_client = _SyncGhidraClient()
+            i_client = ida_helper.Client(port=srv.port)
+            # 1. Hydrates prototype via Client.export_funcs when list_funcs has no signature/prototype field.
+            with mock.patch.object(
+                i_client,
+                "export_funcs",
+                return_value={"data": {"format": "prototypes", "functions": [
+                    {"name": "ida_custom_fn", "prototype": "int __fastcall ida_custom_fn(int a1)"},
+                ]}},
+            ):
+                plan = ida_helper.sync_annotations(
+                    g_client, i_client, direction="ida-to-ghidra", include_signatures=True, apply=False
+                )
+            self.assertEqual(1, len(plan["signatures"]))
+            self.assertEqual("int __fastcall ida_custom_fn(int a1)", plan["signatures"][0]["signature"])
+
+            # 2. Gracefully continues when export_funcs fails.
+            with mock.patch.object(
+                i_client,
+                "export_funcs",
+                side_effect=ida_helper.IDAError("export_funcs unavailable", code="IDA_ERROR"),
+            ):
+                plan_fallback = ida_helper.sync_annotations(
+                    g_client, i_client, direction="ida-to-ghidra", include_signatures=True, apply=False
+                )
+            self.assertEqual([], plan_fallback["signatures"])
+
+        # 3. `xrefs` formatter falls back to `resolved_addr` / `target` when `addr` is omitted.
+        fmt = TableFormatter(use_colors=False)
+        xrefs_out = fmt.format_ida({
+            "kind": "xrefs",
+            "data": {
+                "resolved_addr": "0x140001010",
+                "target": "pre_c_init",
+                "data": [{"direction": "from", "type": "code", "addr": "0x140001014", "fn": {"name": "pre_c_init"}}],
+            },
+        })
+        self.assertIn("IDA Cross-References (0x140001010)", xrefs_out)
+
 
 if __name__ == "__main__":
     unittest.main()

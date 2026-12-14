@@ -2437,7 +2437,7 @@ def _core_raw_import_arguments(options):
 # <<< end generated from ghydra/core/raw_import.py
 
 
-# >>> generated from ghydra/core/ida_sync.py (381cd7746ccf4b63) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/ida_sync.py (8dbb302c8ae6b8ed) — edit the core, then run scripts/gen_core.py
 _CORE_IDA_SYNC_DIRECTIONS = ('ghidra-to-ida', 'ida-to-ghidra')
 
 _CORE_IDA_GENERIC_NAME_RE = re.compile('^(?:FUN_|sub_|LAB_|loc_|j_sub_|nullsub_)[0-9a-fA-F]+$', re.IGNORECASE)
@@ -2511,7 +2511,7 @@ def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base,
         g_cmt = str(g_fn.get('comment') or g_fn.get('plateComment') or '').strip()
         i_cmt = str(i_fn.get('comment') or '').strip()
         g_sig = str(g_fn.get('signature') or '').strip()
-        i_sig = str(i_fn.get('signature') or i_fn.get('type') or '').strip()
+        i_sig = str(i_fn.get('signature') or i_fn.get('prototype') or i_fn.get('type') or '').strip()
         if direction == 'ghidra-to-ida':
             src_name, dst_name = (g_name, i_name)
             src_cmt, dst_cmt = (g_cmt, i_cmt)
@@ -11643,6 +11643,45 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
         )
         ida_pages = _ida_unwrap_list(ida_res.get("data"))
         ida_funcs = _ida_unwrap_list(ida_pages[0] if ida_pages else ida_res.get("data"))
+        if include_signatures:
+            need_addrs = [
+                str(fn.get("addr") or fn.get("address") or "")
+                for fn in ida_funcs
+                if isinstance(fn, dict)
+                and not (fn.get("signature") or fn.get("prototype") or fn.get("type"))
+                and (fn.get("addr") or fn.get("address"))
+            ]
+            by_name = {}
+            by_addr = {}
+            for i in range(0, len(need_addrs), 100):
+                chunk = need_addrs[i:i + 100]
+                try:
+                    p_res = _ida_call_tool(
+                        endpoint, "export_funcs", {"addrs": chunk, "format": "prototypes"},
+                        allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+                        fetch_full=True, timeout=120.0,
+                    )
+                except _IdaFailure:
+                    break
+                p_data = p_res.get("data") if isinstance(p_res.get("data"), dict) else {}
+                for entry in (p_data.get("functions") or []):
+                    if not isinstance(entry, dict):
+                        continue
+                    proto = str(entry.get("prototype") or "").strip()
+                    if not proto:
+                        continue
+                    if entry.get("name"):
+                        by_name[str(entry["name"])] = proto
+                    if entry.get("addr"):
+                        by_addr[str(entry["addr"]).lower()] = proto
+            for fn in ida_funcs:
+                if not isinstance(fn, dict) or (fn.get("signature") or fn.get("prototype") or fn.get("type")):
+                    continue
+                addr_key = str(fn.get("addr") or fn.get("address") or "").lower()
+                name_key = str(fn.get("name") or "")
+                proto = by_addr.get(addr_key) or by_name.get(name_key)
+                if proto:
+                    fn["prototype"] = proto
         plan = _core_ida_plan_sync(
             direction, ghidra_funcs, ida_funcs, g_base, i_base,
             include_comments=bool(include_comments),

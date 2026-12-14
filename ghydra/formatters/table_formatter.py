@@ -2093,7 +2093,7 @@ class TableFormatter(BaseFormatter):
 
         if kind == "xrefs":
             items = payload.get("xrefs") or payload.get("data") or []
-            target = payload.get("addr") or "?"
+            target = payload.get("addr") or payload.get("resolved_addr") or payload.get("target") or "?"
             if not items:
                 return self._capture(f"[yellow]No xrefs for {escape(str(target))}[/yellow]")
             table = Table(title=f"IDA Cross-References ({escape(str(target))})", show_lines=False)

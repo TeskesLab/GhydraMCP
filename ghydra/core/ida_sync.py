@@ -105,7 +105,7 @@ def plan_sync(
         g_cmt = str(g_fn.get("comment") or g_fn.get("plateComment") or "").strip()
         i_cmt = str(i_fn.get("comment") or "").strip()
         g_sig = str(g_fn.get("signature") or "").strip()
-        i_sig = str(i_fn.get("signature") or i_fn.get("type") or "").strip()
+        i_sig = str(i_fn.get("signature") or i_fn.get("prototype") or i_fn.get("type") or "").strip()
 
         if direction == "ghidra-to-ida":
             src_name, dst_name = g_name, i_name

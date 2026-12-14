@@ -19,7 +19,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 
 import requests
@@ -970,6 +970,21 @@ class Client:
         """Apply function/global/local C type prototypes via ``set_type``."""
         return self.call_tool("set_type", {"edits": list(edits)})
 
+    def export_funcs(
+        self,
+        addrs: Sequence[str],
+        *,
+        fmt: str = "json",
+        fetch_full: bool = True,
+    ) -> Dict[str, Any]:
+        """Export function prototypes, headers, or full bundles via ``export_funcs``."""
+        return self.call_tool(
+            "export_funcs",
+            {"addrs": [str(a) for a in addrs], "format": str(fmt)},
+            fetch_full=fetch_full,
+            timeout=max(self.timeout, 120.0),
+        )
+
     def _resolve_target_address(self, target: str) -> str:
         """Resolve a symbol name to its IDA address when needed."""
         text = str(target or "").strip()
@@ -1006,6 +1021,46 @@ def _unwrap_list_result(envelope: Any) -> List[Dict[str, Any]]:
     return []
 
 
+def _hydrate_ida_signatures(ida_client: Client, ida_funcs: List[Dict[str, Any]]) -> None:
+    """Populate missing ``prototype`` fields in *ida_funcs* via ``export_funcs``."""
+    need_addrs = [
+        str(fn.get("addr") or fn.get("address") or "")
+        for fn in ida_funcs
+        if isinstance(fn, dict)
+        and not (fn.get("signature") or fn.get("prototype") or fn.get("type"))
+        and (fn.get("addr") or fn.get("address"))
+    ]
+    if not need_addrs:
+        return
+    by_name: Dict[str, str] = {}
+    by_addr: Dict[str, str] = {}
+    for idx in range(0, len(need_addrs), 100):
+        chunk = need_addrs[idx:idx + 100]
+        try:
+            res = ida_client.export_funcs(chunk, fmt="prototypes", fetch_full=True)
+        except IDAError:
+            break
+        data = res.get("data") if isinstance(res.get("data"), dict) else {}
+        for entry in (data.get("functions") or []):
+            if not isinstance(entry, dict):
+                continue
+            proto = str(entry.get("prototype") or "").strip()
+            if not proto:
+                continue
+            if entry.get("name"):
+                by_name[str(entry["name"])] = proto
+            if entry.get("addr"):
+                by_addr[str(entry["addr"]).lower()] = proto
+    for fn in ida_funcs:
+        if not isinstance(fn, dict) or (fn.get("signature") or fn.get("prototype") or fn.get("type")):
+            continue
+        addr_key = str(fn.get("addr") or fn.get("address") or "").lower()
+        name_key = str(fn.get("name") or "")
+        proto = by_addr.get(addr_key) or by_name.get(name_key)
+        if proto:
+            fn["prototype"] = proto
+
+
 def sync_annotations(
     ghidra_client: Any,
     ida_client: Client,
@@ -1037,6 +1092,8 @@ def sync_annotations(
     ghidra_funcs = _unwrap_list_result(ghidra_funcs_resp)
     ida_funcs_resp = ida_client.functions(offset=0, count=int(max_functions))
     ida_funcs = _unwrap_list_result(ida_funcs_resp.get("data"))
+    if include_signatures and ida_funcs:
+        _hydrate_ida_signatures(ida_client, ida_funcs)
 
     plan = core_ida_sync.plan_sync(
         direction,
