@@ -716,6 +716,11 @@ class Client:
                 code="IDA_UNSAFE_REFUSED",
             )
 
+        if arguments and name not in self._schemas and any(isinstance(v, str) for v in arguments.values()):
+            try:
+                self.list_tools()
+            except IDAError:
+                pass
         schema = self._schemas.get(name)
         coerced_args = restore_types(schema, dict(arguments or {})) if schema else dict(arguments or {})
         read_only = self._is_read_only(name)
@@ -1399,16 +1404,31 @@ if rc:
     sys.exit(13)
 
 try:
-    import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines
+    import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt
     idaapi.auto_wait()
     has_hexrays = bool(ida_hexrays.init_hexrays_plugin())
+    try:
+        raw_md5 = ida_nalt.retrieve_input_file_md5()
+        if isinstance(raw_md5, (bytes, bytearray)):
+            md5_hex = raw_md5.hex().lower()
+        else:
+            md5_hex = str(raw_md5 or "").strip().lower()
+        if md5_hex:
+            with open(os.path.join(out_dir, ".idalib_md5"), "w", encoding="utf-8") as mf:
+                mf.write(md5_hex)
+    except Exception:
+        pass
     records = []
     failed = 0
+    seen_slugs = set()
     for ea in list(idautils.Functions())[:max_count]:
         name = ida_funcs.get_func_name(ea) or hex(ea)
         if wanted and name not in wanted and hex(ea) not in wanted:
             continue
         slug = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-") or f"fn_{ea:x}"
+        if slug in seen_slugs:
+            slug = f"{slug}_{ea:x}"
+        seen_slugs.add(slug)
         c_file = f"{slug}.c"
         asm_file = f"{slug}.asm"
         c_ok = False
@@ -1477,6 +1497,41 @@ def safe_function_slug(name: str, addr: str = "") -> str:
         addr_clean = re.sub(r"[^A-Za-z0-9_]+", "_", str(addr or "0").strip()) or "0"
         return f"fn_{addr_clean}"
     return cleaned
+
+
+def format_disasm_lines(payload: Any) -> List[str]:
+    """Normalize flat or nested ``ida-pro-mcp`` disassembly payloads to display lines."""
+    if not isinstance(payload, dict):
+        return []
+    asm_obj = payload.get("asm")
+    if isinstance(asm_obj, dict) and asm_obj.get("lines") is not None:
+        raw_lines = asm_obj.get("lines")
+    else:
+        raw_lines = payload.get("lines")
+    if not isinstance(raw_lines, list):
+        return []
+
+    formatted: List[str] = []
+    for entry in raw_lines:
+        if isinstance(entry, str):
+            formatted.append(entry)
+            continue
+        if not isinstance(entry, dict):
+            continue
+        label = str(entry.get("label") or "").strip()
+        if label:
+            formatted.append(f"{label}:")
+        ea = str(entry.get("addr") or "").strip()
+        if ea and not ea.lower().startswith("0x") and all(c in "0123456789abcdefABCDEF" for c in ea):
+            ea = "0x" + ea
+        insn = str(entry.get("instruction") or entry.get("text") or "").strip()
+        comment = str(entry.get("comment") or "").strip()
+        line = f"{ea}: {insn}" if (ea and insn) else (insn or ea)
+        if comment:
+            line = f"{line}  ; {comment}" if line else f"; {comment}"
+        if line:
+            formatted.append(line)
+    return formatted
 
 
 def export_meta_path(directory: Path | str) -> Path:
@@ -1784,8 +1839,16 @@ def export_database(
                 raise IDAError(f"idalib export failed (exit {proc.returncode}): {stderr or proc.stdout}", code="IDA_ERROR")
             records = index_records(dest)
             failed = sum(1 for r in records if not r.get("file_c"))
-            _write_export_readme(dest, target, "", "idalib", records, failed)
-            write_export_meta(dest, target, backend="idalib", failed=failed, filtered=bool(wanted))
+            md5_file = dest / ".idalib_md5"
+            md5 = ""
+            try:
+                if md5_file.is_file():
+                    md5 = md5_file.read_text(encoding="utf-8").strip().lower()
+                    md5_file.unlink()
+            except OSError:
+                pass
+            _write_export_readme(dest, target, md5, "idalib", records, failed)
+            write_export_meta(dest, target, md5=md5, backend="idalib", failed=failed, filtered=bool(wanted))
         finally:
             try:
                 marker.unlink()
@@ -1852,10 +1915,10 @@ def export_database(
                 try:
                     dis = client.disasm(addr, fetch_full=True)
                     dis_data = dis.get("data") if isinstance(dis.get("data"), dict) else {}
-                    lines = dis_data.get("lines") or []
+                    lines = format_disasm_lines(dis_data)
                     if lines:
                         file_asm = f"{slug}.asm"
-                        (dest / file_asm).write_text("\n".join(str(line) for line in lines) + "\n", encoding="utf-8")
+                        (dest / file_asm).write_text("\n".join(lines) + "\n", encoding="utf-8")
                 except IDAError:
                     file_asm = None
 

@@ -2021,12 +2021,15 @@ class TableFormatter(BaseFormatter):
         if kind == "survey":
             meta = payload.get("metadata") or {}
             stats = payload.get("statistics") or {}
+            fn_count = stats.get("total_functions", stats.get("function_count", "?"))
+            str_count = stats.get("total_strings", stats.get("string_count", "?"))
+            seg_count = stats.get("total_segments", stats.get("segment_count", "?"))
             lines = [
                 f"[cyan]Survey:[/cyan] {escape(str(meta.get('module') or meta.get('path') or '?'))}",
                 f"[cyan]MD5:[/cyan] {escape(str(meta.get('md5') or '?'))}",
-                f"[cyan]Functions:[/cyan] {stats.get('function_count', '?')}  "
-                f"[cyan]Strings:[/cyan] {stats.get('string_count', '?')}  "
-                f"[cyan]Segments:[/cyan] {stats.get('segment_count', '?')}",
+                f"[cyan]Functions:[/cyan] {fn_count}  "
+                f"[cyan]Strings:[/cyan] {str_count}  "
+                f"[cyan]Segments:[/cyan] {seg_count}",
             ]
             entries = payload.get("entrypoints") or []
             if entries:
@@ -2077,13 +2080,15 @@ class TableFormatter(BaseFormatter):
             return out
 
         if kind == "disasm":
+            from .. import ida as ida_helper
             addr = payload.get("addr", "?")
-            name = payload.get("name") or ""
+            asm_obj = payload.get("asm") if isinstance(payload.get("asm"), dict) else {}
+            name = payload.get("name") or asm_obj.get("name") or ""
             header = f"[cyan]IDA disassembly:[/cyan] {escape(str(addr))}"
             if name:
                 header += f" ({escape(str(name))})"
-            lines = payload.get("lines") or []
-            body = "\n".join(escape(str(line)) for line in lines) if lines else escape(json.dumps(payload, indent=2))
+            lines = ida_helper.format_disasm_lines(payload)
+            body = "\n".join(escape(line) for line in lines) if lines else escape(json.dumps(payload, indent=2))
             return self._capture(header) + "\n" + self._capture(body)
 
         if kind == "xrefs":
@@ -2218,8 +2223,8 @@ class TableFormatter(BaseFormatter):
                 table = Table(title=f"IDA Export Index ({len(records)})", show_lines=False)
                 table.add_column("Address", style="cyan", no_wrap=True)
                 table.add_column("Name", style="green", overflow="fold")
-                table.add_column("C", style="dim", no_wrap=True)
-                table.add_column("ASM", style="dim", no_wrap=True)
+                table.add_column("C", style="dim", overflow="fold")
+                table.add_column("ASM", style="dim", overflow="fold")
                 for rec in records[:100]:
                     table.add_row(
                         escape(str(rec.get("addr", "?"))),

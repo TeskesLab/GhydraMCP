@@ -4307,9 +4307,13 @@ def format_ida_result(response: dict, **kwargs) -> str:
             header += " (truncated)"
         return f"{header}\n\n{result.get('code') or ''}"
 
-    if "lines" in result and "addr" in result:
-        header = f"IDA disassembly: {result.get('addr')} ({result.get('name') or ''})"
-        return header + "\n\n" + "\n".join(str(line) for line in (result.get("lines") or []))
+    if ("lines" in result or "asm" in result) and "addr" in result:
+        asm_obj = result.get("asm") if isinstance(result.get("asm"), dict) else {}
+        fn_name = result.get("name") or asm_obj.get("name") or ""
+        lines = _ida_format_disasm_lines(result)
+        if lines:
+            header = f"IDA disassembly: {result.get('addr')} ({fn_name})"
+            return header + "\n\n" + "\n".join(lines)
 
     if "renames" in result and "matched_functions" in result:
         summary = result.get("summary") or {}
@@ -11884,6 +11888,40 @@ def _ida_export_dir_for(directory_or_digest: str) -> str:
     raise _IdaFailure(f"IDA export {raw!r} does not exist.", "IDA_NOT_FOUND")
 
 
+def _ida_format_disasm_lines(payload: Any) -> list:
+    if not isinstance(payload, dict):
+        return []
+    asm_obj = payload.get("asm")
+    raw_lines = (
+        asm_obj.get("lines")
+        if isinstance(asm_obj, dict) and asm_obj.get("lines") is not None
+        else payload.get("lines")
+    )
+    if not isinstance(raw_lines, list):
+        return []
+    out = []
+    for entry in raw_lines:
+        if isinstance(entry, str):
+            out.append(entry)
+            continue
+        if not isinstance(entry, dict):
+            continue
+        label = str(entry.get("label") or "").strip()
+        if label:
+            out.append(f"{label}:")
+        ea = str(entry.get("addr") or "").strip()
+        if ea and not ea.lower().startswith("0x") and all(c in "0123456789abcdefABCDEF" for c in ea):
+            ea = "0x" + ea
+        insn = str(entry.get("instruction") or entry.get("text") or "").strip()
+        comment = str(entry.get("comment") or "").strip()
+        line = f"{ea}: {insn}" if (ea and insn) else (insn or ea)
+        if comment:
+            line = f"{line}  ; {comment}" if line else f"; {comment}"
+        if line:
+            out.append(line)
+    return out
+
+
 def _ida_safe_export_read(directory: str, filename: str, max_bytes: int = 0) -> tuple[str, bool]:
     root_real = os.path.realpath(directory)
     target_real = os.path.realpath(os.path.join(root_real, filename))
@@ -11953,11 +11991,11 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                         allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
                         fetch_full=True,
                     )
-                    lines = (dis.get("data") or {}).get("lines") if isinstance(dis.get("data"), dict) else []
+                    lines = _ida_format_disasm_lines(dis.get("data") if isinstance(dis.get("data"), dict) else {})
                     if lines:
                         file_asm = f"{slug}.asm"
                         with open(os.path.join(dest, file_asm), "w", encoding="utf-8") as ah:
-                            ah.write("\n".join(str(line) for line in lines) + "\n")
+                            ah.write("\n".join(lines) + "\n")
                 except _IdaFailure:
                     file_asm = None
             records.append({

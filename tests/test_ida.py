@@ -941,6 +941,94 @@ class Phase3DiskExportTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     bridge.ida_export_index_resource("../bad")
 
+    def test_live_v2_disasm_survey_call_coercion_and_index_rendering(self):
+        from ghydra.formatters.table_formatter import TableFormatter
+        from ghydra.x64dbg import restore_types
+
+        # 1. Nested ida-pro-mcp v2 disasm payload (`asm.lines` list of dicts).
+        nested_disasm = {
+            "addr": "0x140001010",
+            "asm": {
+                "name": "pre_c_init",
+                "start_ea": "0x140001010",
+                "lines": [
+                    {"addr": "140001010", "instruction": "sub rsp, 28h", "label": "pre_c_init"},
+                    {"addr": "140001014", "instruction": "mov eax, 5A4Dh", "comment": "MZ"},
+                ],
+            },
+        }
+        lines = ida_helper.format_disasm_lines(nested_disasm)
+        self.assertEqual(
+            ["pre_c_init:", "0x140001010: sub rsp, 28h", "0x140001014: mov eax, 5A4Dh  ; MZ"],
+            lines,
+        )
+        fmt = TableFormatter(use_colors=False)
+        cli_dis = fmt.format_ida({"kind": "disasm", "data": nested_disasm})
+        self.assertIn("IDA disassembly: 0x140001010 (pre_c_init)", cli_dis)
+        self.assertIn("0x140001010: sub rsp, 28h", cli_dis)
+        mcp_dis = bridge.format_ida_result({"success": True, "result": nested_disasm})
+        self.assertIn("IDA disassembly: 0x140001010 (pre_c_init)", mcp_dis)
+        self.assertIn("0x140001014: mov eax, 5A4Dh  ; MZ", mcp_dis)
+
+        # 2. Survey statistics keys (`total_functions`, `total_strings`, `total_segments`).
+        survey_out = fmt.format_ida({
+            "kind": "survey",
+            "data": {
+                "metadata": {"module": "hostname.exe", "md5": "c288a50f2544a8436fdf330eba54141c"},
+                "statistics": {"total_functions": 37, "total_strings": 100, "total_segments": 7},
+                "entrypoints": [],
+            },
+        })
+        self.assertIn("Functions: 37  Strings: 100  Segments: 7", survey_out)
+
+        # 3. Schema-driven lazy coercion for `imports` with union/anyOf + int fields.
+        anyof_schema = {
+            "properties": {
+                "offset": {"type": "integer"},
+                "count": {"anyOf": [{"type": "integer"}, {"type": "null"}]},
+            }
+        }
+        self.assertEqual(
+            {"offset": 0, "count": 10},
+            restore_types(anyof_schema, {"offset": "0", "count": "10"}),
+        )
+
+        # 4. Lazy Client.call_tool schema fetch coerces `--arg` strings without prior list_tools(),
+        #    and MCP export writes `.asm` files for nested `asm.lines` responses.
+        state = _FakeIDAState()
+        with _ServerFixture(state) as srv, tempfile.TemporaryDirectory() as tmp:
+            c = ida_helper.Client(port=srv.port)
+            self.assertEqual({}, c._schemas)
+            typed = c.call_tool("echo_typed", {"count": "5", "flag": "true"})
+            self.assertEqual(5, typed["data"]["echo"]["count"])
+            self.assertIs(True, typed["data"]["echo"]["flag"])
+
+            with mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": tmp}, clear=False), \
+                    mock.patch.object(c, "disasm", return_value={"data": nested_disasm}):
+                exp = ida_helper.export_database(c, backend="mcp", max_functions=1, include_disasm=True)
+                idx = ida_helper.read_export(exp["dir"], artifact="index")
+                self.assertTrue(idx["records"][0]["file_asm"])
+
+        # 5. `_IDALIB_EXPORT_SCRIPT` deduplicates colliding slugs and index table keeps columns readable.
+        self.assertIn("seen_slugs", ida_helper._IDALIB_EXPORT_SCRIPT)
+        self.assertIn("retrieve_input_file_md5", ida_helper._IDALIB_EXPORT_SCRIPT)
+        idx_out = fmt.format_ida({
+            "kind": "export_read",
+            "data": {
+                "artifact": "index",
+                "records": [{
+                    "addr": "0x140001330",
+                    "name": "?__CxxUnhandledExceptionFilter@@YAJPEAU_EXCEPTION_POINTERS@@@Z",
+                    "file_c": "CxxUnhandledExceptionFilter__YAJPEAU_EXCEPTION_POINTERS___Z.c",
+                    "file_asm": "CxxUnhandledExceptionFilter__YAJPEAU_EXCEPTION_POINTERS___Z.asm",
+                }],
+            },
+        })
+        self.assertIn("Address", idx_out)
+        self.assertIn("Name", idx_out)
+        self.assertIn("0x140001330", idx_out)
+        self.assertIn("CxxUnhandledExce", idx_out)
+
 
 if __name__ == "__main__":
     unittest.main()
