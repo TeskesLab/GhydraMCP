@@ -25,6 +25,7 @@ A command-line interface for GhydraMCP that provides access to Ghidra's reverse 
   - [Program Undo Commands](#program-undo-commands)
   - [Raw Image Commands](#raw-image-commands)
   - [Kuna Commands](#kuna-commands)
+  - [IDA Pro Commands](#ida-pro-commands)
 - [x64dbg Commands](#x64dbg-commands)
   - [Doctor, Inspect, Evidence and Session Commands](#doctor-inspect-evidence-and-session-commands)
 - [The other command groups](#the-other-command-groups)
@@ -671,6 +672,37 @@ the export:
 ```bash
 ghydra kuna status                    # lists the exports on this machine with their digests
 ghydra kuna export-read 9f2c1a4b7e03 main
+```
+
+### IDA Pro Commands
+
+Drive an external [ida-pro-mcp](https://github.com/mrexodia/ida-pro-mcp) HTTP JSON-RPC server (IDA GUI plugin or `idalib-mcp`) alongside Ghidra, or read cached disk exports (`GHYDRA_IDA=1` or `{"ida": {"enabled": true}}` in `~/.ghydra/config.json`). See [IDA Pro integration](GHYDRA_IDA.md) for setup, safety limits, and persistent disk exports.
+
+| Command | What it does |
+| --- | --- |
+| `ghydra ida instances` | List discovered `ida-pro-mcp` GUI and `idalib` worker instances |
+| `ghydra ida status` | Check active IDA MCP endpoint and open database metadata |
+| `ghydra ida survey` | Run IDA single-call binary triage (`survey_binary`) |
+| `ghydra ida functions` | List functions in the active IDA database |
+| `ghydra ida decompile` | Decompile a function via Hex-Rays (`<target>`) |
+| `ghydra ida disasm` | Disassemble a function or address in IDA (`<target>`) |
+| `ghydra ida xrefs` | Query IDA cross-references (`--direction to\|from\|both`) |
+| `ghydra ida strings` | Search strings in IDA with regex filtering |
+| `ghydra ida correlate` | Map IDA and Ghidra addresses by RVA |
+| `ghydra ida sync` | Preview or apply function names, comments, and signatures between Ghidra and IDA |
+| `ghydra ida call` | Invoke an arbitrary allow-listed `ida-pro-mcp` tool |
+| `ghydra ida export` | Export Hex-Rays C, disassembly, and JSONL index to disk (`--backend mcp\|idalib`) |
+| `ghydra ida exports` | List cached IDA disk exports under `~/.ghydra/ida` |
+| `ghydra ida export-read` | Read C, disassembly, index, or README from a cached IDA export |
+
+```bash
+export GHYDRA_IDA=1
+ghydra ida instances
+ghydra ida status
+ghydra ida decompile main
+ghydra ida sync --direction ida-to-ghidra --with-signatures --apply
+ghydra ida export --backend idalib --idb ./sample.i64
+ghydra ida exports
 ```
 
 ## x64dbg Commands

@@ -21,9 +21,10 @@ edit analysis. Multiple CodeBrowser instances can serve different binaries;
 headless runs expose the same API without a window.
 
 Optional local integrations connect the
-[x64dbg MCP server](https://github.com/duty1g/x64dbg-mcp-server) and
+[x64dbg MCP server](https://github.com/duty1g/x64dbg-mcp-server),
+[ida-pro-mcp](https://github.com/mrexodia/ida-pro-mcp), and
 [Kuna](https://github.com/Noelo-Lab/kuna). The bridge exposes
-**157 tools in 41 namespaces**, grouped into workflow profiles; see the
+**168 tools in 42 namespaces**, grouped into workflow profiles; see the
 [generated catalogue](docs/GHYDRA_TOOLS.md), not a second list here.
 
 **Prefer the CLI** for terminal, scripting, and shell-capable assistants. The
@@ -117,7 +118,7 @@ addressable MCP resources. Tool output defaults to text; use
 | [Concepts](docs/GHYDRA_CONCEPTS.md) · [Output formats](docs/GHYDRA_OUTPUT.md) | Evidence, budgets, envelopes, exit codes |
 | [Headless](docs/GHYDRA_HEADLESS.md) · [BSim](docs/GHYDRA_BSIM.md) | Runs, reports, and signature comparisons |
 | [Remote connections](docs/GHYDRA_CONNECTIONS.md) · [Shared repositories](docs/GHYDRA_REPOSITORIES.md) | Isolated credentials and native Ghidra Server access |
-| [Kuna](docs/GHYDRA_KUNA.md) · [x64dbg](docs/GHYDRA_X64DBG.md) | Optional decompiler and debugger integrations |
+| [Kuna](docs/GHYDRA_KUNA.md) · [x64dbg](docs/GHYDRA_X64DBG.md) · [IDA Pro](docs/GHYDRA_IDA.md) | Optional decompiler, debugger, and IDA Pro integrations |
 | [Troubleshooting](docs/GHYDRA_TROUBLESHOOTING.md) · [Error codes](docs/GHYDRA_ERRORS.md) | Failures and remedies |
 
 ### API reference
@@ -179,7 +180,7 @@ See [the global invariants](docs/GHYDRA_CONTRACTS.md#global-invariants).
 See [the global side effects](docs/GHYDRA_CONTRACTS.md#global-side-effects).
 
 ## System Verification
-- Run (offline Python & contract suite): `python3 run_tests.py --no-ghidra` (38 of 47 suites)
+- Run (offline Python & contract suite): `python3 run_tests.py --no-ghidra` (39 of 48 suites)
 - Run (documentation and EGM directory contracts): `python3 run_tests.py --docs`
 - Run (Java unit suite): `mvn test`
 

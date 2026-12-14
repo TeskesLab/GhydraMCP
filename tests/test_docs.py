@@ -36,7 +36,7 @@ class DocGuardTests(unittest.TestCase):
         # it, so only sanity-bound it here (check_docs compares the docs).
         self.assertGreaterEqual(surface["namespaces"], 28)
         self.assertEqual(3, surface["prompts"])
-        self.assertEqual(12, surface["resources"])
+        self.assertEqual(17, surface["resources"])
 
     def test_a_wrong_tool_count_is_reported(self):
         surface = {"tools": 111, "formatters": 111, "namespaces": 28}

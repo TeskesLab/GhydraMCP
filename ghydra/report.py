@@ -34,6 +34,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from . import ida as ida_helper
 from . import kuna
 from .client import GhidraHTTPClient
 from .client.exceptions import GhidraError
@@ -131,6 +132,11 @@ class ReportRequest:
     max_strings: int = 300
     max_decompile: int = 12
     max_annotations: int = 60
+    with_ida: bool = False
+    ida_host: str = ""
+    ida_port: int = 0
+    ida_url: str = ""
+    ida_config: Optional[Dict[str, Any]] = None
 
 
 # ---------------------------------------------------------------- Ghidra
@@ -182,6 +188,129 @@ def collect_ghidra(client: GhidraHTTPClient, request: ReportRequest) -> Dict[str
     out["segments"] = _result(segments) if segments else []
 
     return out
+
+
+# --------------------------------------------------------------- IDA Pro
+
+
+def collect_ida(ghidra: Dict[str, Any], request: ReportRequest) -> Dict[str, Any]:
+    """What IDA Pro knows about the program, verified by MD5/path identity."""
+    program = ghidra.get("program") or {}
+    md5 = str(program.get("executableMD5") or program.get("md5") or "")
+    try:
+        client, _ = ida_helper.resolve_client(
+            request.ida_config,
+            host=request.ida_host or None,
+            port=request.ida_port or None,
+            url=request.ida_url or None,
+            md5=md5,
+            binary_path=request.binary,
+        )
+        health = client.health(require_idle=False)
+        metadata = client.metadata()
+        correlation = ida_helper.correlate_target(program, metadata, health)
+        fn_res = client.functions(offset=0, count=request.max_functions)
+    except ida_helper.IDAError as exc:
+        return {"enabled": False, "errors": [f"ida ({exc.code}): {exc}"], "functions": []}
+
+    fn_page = fn_res.get("data") if isinstance(fn_res.get("data"), dict) else {}
+    fn_list = fn_page.get("data") if isinstance(fn_page.get("data"), list) else []
+    total = fn_page.get("total", len(fn_list))
+    return {
+        "enabled": True,
+        "errors": [],
+        "endpoint": client.endpoint,
+        "health": health,
+        "metadata": metadata,
+        "correlation": correlation,
+        "functions": fn_list,
+        "function_total": total,
+        "_client": client,
+    }
+
+
+def collect_ida_code(ida_data: Dict[str, Any], chosen: List[Dict[str, Any]],
+                     limit: int) -> List[Dict[str, Any]]:
+    """Hex-Rays decompilation for chosen Ghidra functions, translated via RVA."""
+    client = ida_data.get("_client")
+    corr = ida_data.get("correlation") or {}
+    if not ida_data.get("enabled") or client is None or not corr:
+        return []
+    g_base = corr.get("ghidra_image_base")
+    i_base = corr.get("ida_image_base")
+    if not g_base or not i_base:
+        return []
+    out: List[Dict[str, Any]] = []
+    for item in chosen[:limit]:
+        g_hex = _hex(item.get("address"))
+        if not g_hex:
+            continue
+        try:
+            ida_addr = ida_helper.ghidra_to_ida_address(f"0x{g_hex}", g_base, i_base)
+            res = client.decompile(ida_addr)
+        except ida_helper.IDAError:
+            continue
+        payload = res.get("data") if isinstance(res.get("data"), dict) else {}
+        code = payload.get("code") or ""
+        if not code:
+            continue
+        out.append({
+            "address": g_hex,
+            "ida_address": ida_addr,
+            "name": item.get("name", ""),
+            "code": str(code),
+        })
+    return out
+
+
+def compare_ghidra_ida(ghidra: Dict[str, Any], ida_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Compare Ghidra and IDA function sets aligned to Ghidra's image base."""
+    corr = ida_data.get("correlation") or {}
+    if not ida_data.get("enabled") or not corr:
+        return {}
+    g_base = corr.get("ghidra_image_base")
+    i_base = corr.get("ida_image_base")
+    if not g_base or not i_base:
+        return {}
+
+    ghidra_addresses: Dict[str, Dict[str, Any]] = {}
+    for function in ghidra.get("functions") or []:
+        address = _hex(function.get("address"))
+        if address:
+            ghidra_addresses[address] = function
+
+    ida_addresses: Dict[str, Dict[str, Any]] = {}
+    for function in ida_data.get("functions") or []:
+        raw_addr = function.get("addr") if isinstance(function, dict) else None
+        if not raw_addr:
+            continue
+        try:
+            translated = ida_helper.ida_to_ghidra_address(raw_addr, i_base, g_base)
+        except ida_helper.IDAError:
+            continue
+        address = _hex(translated)
+        if address:
+            ida_addresses[address] = function
+
+    both = sorted(set(ghidra_addresses) & set(ida_addresses))
+    only_ghidra = sorted(set(ghidra_addresses) - set(ida_addresses))
+    only_ida = sorted(set(ida_addresses) - set(ghidra_addresses))
+
+    def describe(addresses: List[str], source: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+        return [
+            {"address": address, "name": str((source.get(address) or {}).get("name", ""))}
+            for address in addresses[:60]
+        ]
+
+    return {
+        "both_count": len(both),
+        "only_ghidra_count": len(only_ghidra),
+        "only_ida_count": len(only_ida),
+        "ghidra_reported": len(ghidra_addresses),
+        "ida_reported": len(ida_addresses),
+        "only_ghidra": describe(only_ghidra, ghidra_addresses),
+        "only_ida": describe(only_ida, ida_addresses),
+    }
 
 
 def decompile_top(client: GhidraHTTPClient, addresses: List[str],
@@ -641,6 +770,16 @@ def build_report(request: ReportRequest, progress: Any = None) -> Dict[str, Any]
             "kuna_code": kuna_code,
             "annotations": build_annotations(binary, ghidra.get("program") or {}, chosen),
         }
+        if request.with_ida:
+            with step("reading second opinion from IDA Pro"):
+                ida_data = collect_ida(ghidra, request)
+            ida_code = collect_ida_code(ida_data, chosen, request.max_decompile)
+            report["ida"] = {
+                key: value for key, value in ida_data.items()
+                if key not in ("_client", "functions")
+            }
+            report["ida_code"] = ida_code
+            report["ida_comparison"] = compare_ghidra_ida(ghidra, ida_data)
         return report
     finally:
         if started and runner is not None and not request.keep:
@@ -820,6 +959,54 @@ def render_markdown(report: Dict[str, Any]) -> str:
             out.append("```c")
             out.append(str(item.get("code", "")).rstrip())
             out.append("```\n")
+
+    ida_data = report.get("ida")
+    if isinstance(ida_data, dict):
+        out.append("## What IDA Pro found\n")
+        if ida_data.get("enabled"):
+            corr = ida_data.get("correlation") or {}
+            health = ida_data.get("health") or {}
+            out.append(markdown_table(
+                ["What", "Value"],
+                [
+                    ["Endpoint", ida_data.get("endpoint", "")],
+                    ["Functions reported", ida_data.get("function_total", 0)],
+                    ["Hex-Rays ready", "yes" if health.get("hexrays_ready") else "no"],
+                    ["IDA image base", corr.get("ida_image_base", "")],
+                    ["Image base delta", corr.get("delta", "0x0")],
+                ],
+            ))
+        else:
+            out.append("_IDA Pro was not attached._\n")
+            for error in (ida_data.get("errors") or []):
+                out.append(f"- {error}")
+            out.append("")
+
+        ida_comp = report.get("ida_comparison") or {}
+        if ida_comp:
+            out.append("## Ghidra vs IDA Pro\n")
+            out.append(markdown_table(
+                ["", "Ghidra", "IDA Pro"],
+                [
+                    ["Functions reported", ida_comp.get("ghidra_reported", 0),
+                     ida_comp.get("ida_reported", 0)],
+                    ["Seen by both", ida_comp.get("both_count", 0), ""],
+                    ["Seen by this one only", ida_comp.get("only_ghidra_count", 0),
+                     ida_comp.get("only_ida_count", 0)],
+                ],
+            ))
+
+        ida_code = report.get("ida_code") or []
+        if ida_code:
+            out.append("## What Hex-Rays recovered\n")
+            for item in ida_code:
+                out.append(
+                    f"### {item.get('name') or item.get('address')} "
+                    f"(`{item.get('address')}` / IDA `{item.get('ida_address')}`)\n"
+                )
+                out.append("```c")
+                out.append(str(item.get("code", "")).rstrip())
+                out.append("```\n")
 
     annotations = (report.get("annotations") or {}).get("annotations") or []
     if annotations:

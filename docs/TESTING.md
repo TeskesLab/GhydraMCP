@@ -54,6 +54,7 @@ python run_tests.py --comments   # comment tests
 python run_tests.py --port       # Javalin port edge-case tests
 python run_tests.py --kuna       # Kuna integration tests
 python run_tests.py --x64dbg     # x64dbg integration tests
+python run_tests.py --ida        # IDA Pro MCP integration tests (offline fake server)
 
 > **The x64dbg fixture listens with a backlog of 128, not the default 5.** A burst
 > of connections fills a 5-deep queue, the OS drops the SYN, and the client sees a

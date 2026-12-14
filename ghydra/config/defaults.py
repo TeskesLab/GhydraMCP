@@ -45,6 +45,12 @@ class GhidraConfig:
     x64dbg_port: int = 0
     x64dbg_token: str = ""
     x64dbg_path: str = ""
+    ida_enabled: Optional[bool] = None
+    ida_host: str = ""
+    ida_port: int = 0
+    ida_url: str = ""
+    ida_allow_remote: Optional[bool] = None
+    ida_allow_unsafe: Optional[bool] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert config to dictionary.
@@ -62,7 +68,32 @@ class GhidraConfig:
             "token": data.pop("x64dbg_token"),
             "path": data.pop("x64dbg_path"),
         }
+        data["ida"] = {
+            "enabled": data.pop("ida_enabled"),
+            "host": data.pop("ida_host"),
+            "port": data.pop("ida_port"),
+            "url": data.pop("ida_url"),
+            "allow_remote": data.pop("ida_allow_remote"),
+            "allow_unsafe": data.pop("ida_allow_unsafe"),
+        }
         return data
+
+    def ida_section(self) -> Dict[str, Any]:
+        """The IDA Pro MCP settings passed to `ghydra.ida.resolve_config`."""
+        section: Dict[str, Any] = {}
+        if self.ida_enabled is not None:
+            section["enabled"] = self.ida_enabled
+        if self.ida_host:
+            section["host"] = self.ida_host
+        if self.ida_port:
+            section["port"] = self.ida_port
+        if self.ida_url:
+            section["url"] = self.ida_url
+        if self.ida_allow_remote is not None:
+            section["allow_remote"] = self.ida_allow_remote
+        if self.ida_allow_unsafe is not None:
+            section["allow_unsafe"] = self.ida_allow_unsafe
+        return section
 
     def x64dbg_section(self) -> Dict[str, Any]:
         """The x64dbg settings as the section `ghydra.x64dbg.resolve_config` takes.
@@ -92,6 +123,9 @@ class GhidraConfig:
         x64dbg = values.pop("x64dbg", None)
         if not isinstance(x64dbg, dict):
             x64dbg = {}
+        ida = values.pop("ida", None)
+        if not isinstance(ida, dict):
+            ida = {}
 
         known = {f for f in cls.__dataclass_fields__}
         config = cls(**{k: v for k, v in values.items() if k in known})
@@ -112,5 +146,21 @@ class GhidraConfig:
             config.x64dbg_token = str(x64dbg["token"])
         if x64dbg.get("path"):
             config.x64dbg_path = str(x64dbg["path"])
+
+        if ida.get("enabled") is not None:
+            config.ida_enabled = truthy(ida["enabled"])
+        if ida.get("host"):
+            config.ida_host = str(ida["host"])
+        if ida.get("port"):
+            try:
+                config.ida_port = int(ida["port"])
+            except (TypeError, ValueError):
+                config.ida_port = 0
+        if ida.get("url"):
+            config.ida_url = str(ida["url"])
+        if ida.get("allow_remote") is not None:
+            config.ida_allow_remote = truthy(ida["allow_remote"])
+        if ida.get("allow_unsafe") is not None:
+            config.ida_allow_unsafe = truthy(ida["allow_unsafe"])
 
         return config

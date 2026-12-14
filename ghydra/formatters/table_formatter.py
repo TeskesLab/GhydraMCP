@@ -1958,3 +1958,283 @@ class TableFormatter(BaseFormatter):
         lines.append(f"[cyan]Can redo:[/cyan] {'yes' if result.get('canRedo') else 'no'}")
 
         return self._capture("\n".join(lines))
+
+    def format_ida(self, data: Dict[str, Any]) -> str:
+        """Format an IDA Pro MCP result.
+
+        Args:
+            data: Dictionary with ``kind`` and ``data`` keys.
+
+        Returns:
+            Formatted string output.
+        """
+        kind = str(data.get("kind", "") or "")
+        payload = data.get("data", {})
+        if not isinstance(payload, dict):
+            payload = {"value": payload}
+
+        if kind == "instances":
+            instances = payload.get("instances") or []
+            if not instances:
+                return self._capture("[yellow]No running ida-pro-mcp instances found[/yellow]")
+            table = Table(title=f"IDA Pro MCP Instances ({len(instances)})", show_lines=False)
+            table.add_column("Port", style="cyan", justify="right", no_wrap=True)
+            table.add_column("Backend", style="yellow", no_wrap=True)
+            table.add_column("Binary", style="green", overflow="fold")
+            table.add_column("PID", style="dim", justify="right", no_wrap=True)
+            table.add_column("Reachable", justify="center", no_wrap=True)
+            table.add_column("State", no_wrap=True)
+            for inst in instances:
+                health = inst.get("health") or {}
+                state = health.get("status") or ("ok" if inst.get("reachable") else "offline")
+                table.add_row(
+                    str(inst.get("port", "")),
+                    escape(str(inst.get("backend", "gui"))),
+                    escape(str(inst.get("binary") or (health.get("module") if isinstance(health, dict) else "") or "?")),
+                    str(inst.get("pid") or ""),
+                    "[green]yes[/green]" if inst.get("reachable") else "[red]no[/red]",
+                    escape(str(state)),
+                )
+            return self._capture(table)
+
+        if kind == "status":
+            health = payload.get("health") or {}
+            meta = payload.get("metadata") or {}
+            lines = [
+                f"[cyan]IDA MCP endpoint:[/cyan] {escape(str(payload.get('endpoint', '?')))}",
+                f"[cyan]Status:[/cyan] {escape(str(health.get('status', '?')))}",
+                f"[cyan]Module:[/cyan] {escape(str(meta.get('module') or health.get('module') or '?'))}",
+                f"[cyan]IDB path:[/cyan] {escape(str(health.get('idb_path') or '?'))}",
+                f"[cyan]Image base:[/cyan] {escape(str(meta.get('base') or health.get('imagebase') or '?'))}",
+                f"[cyan]Auto-analysis ready:[/cyan] {health.get('auto_analysis_ready')}",
+                f"[cyan]Hex-Rays ready:[/cyan] {health.get('hexrays_ready')}",
+            ]
+            if meta.get("md5"):
+                lines.append(f"[cyan]MD5:[/cyan] {escape(str(meta.get('md5')))}")
+            if health.get("busy_tool"):
+                lines.append(
+                    f"[yellow]Busy tool:[/yellow] {escape(str(health.get('busy_tool')))} "
+                    f"({health.get('busy_sec', '?')}s)"
+                )
+            return self._capture("\n".join(lines))
+
+        if kind == "survey":
+            meta = payload.get("metadata") or {}
+            stats = payload.get("statistics") or {}
+            lines = [
+                f"[cyan]Survey:[/cyan] {escape(str(meta.get('module') or meta.get('path') or '?'))}",
+                f"[cyan]MD5:[/cyan] {escape(str(meta.get('md5') or '?'))}",
+                f"[cyan]Functions:[/cyan] {stats.get('function_count', '?')}  "
+                f"[cyan]Strings:[/cyan] {stats.get('string_count', '?')}  "
+                f"[cyan]Segments:[/cyan] {stats.get('segment_count', '?')}",
+            ]
+            entries = payload.get("entrypoints") or []
+            if entries:
+                lines.append(f"[cyan]Entrypoints ({len(entries)}):[/cyan] " + ", ".join(
+                    escape(str(e.get("name") or e.get("addr"))) for e in entries[:10] if isinstance(e, dict)
+                ))
+            if payload.get("_note"):
+                lines.append(f"[yellow]{escape(str(payload['_note']))}[/yellow]")
+            return self._capture("\n".join(lines)) + "\n" + self._capture(
+                Syntax(json.dumps(payload, ensure_ascii=False, indent=2), "json", background_color="default", word_wrap=True)
+            )
+
+        if kind == "functions":
+            items = payload.get("data") or []
+            if not items:
+                return self._capture("[yellow]No IDA functions matched[/yellow]")
+            title = f"IDA Functions ({len(items)}"
+            if payload.get("total") is not None:
+                title += f" of {payload['total']}"
+            title += ")"
+            table = Table(title=title, show_lines=False)
+            table.add_column("Address", style="cyan", no_wrap=True)
+            table.add_column("Name", style="green", overflow="fold")
+            table.add_column("Size", style="yellow", justify="right", no_wrap=True)
+            for fn in items:
+                table.add_row(
+                    escape(str(fn.get("addr", "?"))),
+                    escape(str(fn.get("name", "?"))),
+                    str(fn.get("size", "")),
+                )
+            out = self._capture(table)
+            if payload.get("next_offset") is not None:
+                out += "\n" + self._capture(f"[dim]Next offset: {payload['next_offset']}[/dim]")
+            return out
+
+        if kind == "decompile":
+            addr = payload.get("addr", "?")
+            lines_meta = payload.get("lines")
+            header = f"[cyan]Hex-Rays decompilation:[/cyan] {escape(str(addr))}"
+            if lines_meta is not None:
+                header += f"  [dim]({lines_meta} lines)[/dim]"
+            if payload.get("truncated"):
+                header += "  [yellow](truncated)[/yellow]"
+            code = str(payload.get("code") or "")
+            out = self._capture(header)
+            if code:
+                out += "\n" + self._capture(Syntax(code, "c", theme="monokai", line_numbers=False, word_wrap=False))
+            return out
+
+        if kind == "disasm":
+            addr = payload.get("addr", "?")
+            name = payload.get("name") or ""
+            header = f"[cyan]IDA disassembly:[/cyan] {escape(str(addr))}"
+            if name:
+                header += f" ({escape(str(name))})"
+            lines = payload.get("lines") or []
+            body = "\n".join(escape(str(line)) for line in lines) if lines else escape(json.dumps(payload, indent=2))
+            return self._capture(header) + "\n" + self._capture(body)
+
+        if kind == "xrefs":
+            items = payload.get("xrefs") or payload.get("data") or []
+            target = payload.get("addr") or "?"
+            if not items:
+                return self._capture(f"[yellow]No xrefs for {escape(str(target))}[/yellow]")
+            table = Table(title=f"IDA Cross-References ({escape(str(target))})", show_lines=False)
+            table.add_column("Direction", style="yellow", no_wrap=True)
+            table.add_column("Type", style="dim", no_wrap=True)
+            table.add_column("Address", style="cyan", no_wrap=True)
+            table.add_column("Function", style="green", overflow="fold")
+            for xr in items:
+                fn = xr.get("fn") or {}
+                fn_label = fn.get("name") if isinstance(fn, dict) else ""
+                table.add_row(
+                    escape(str(xr.get("direction", "to"))),
+                    escape(str(xr.get("type", "?"))),
+                    escape(str(xr.get("addr", xr.get("from", "?")))),
+                    escape(str(fn_label or "")),
+                )
+            return self._capture(table)
+
+        if kind == "strings":
+            matches = payload.get("matches") or []
+            if not matches:
+                return self._capture("[yellow]No matching IDA strings[/yellow]")
+            table = Table(title=f"IDA Strings ({len(matches)})", show_lines=False)
+            table.add_column("Address", style="cyan", no_wrap=True)
+            table.add_column("String", style="green", overflow="fold")
+            for match in matches:
+                table.add_row(
+                    escape(str(match.get("addr", "?"))),
+                    escape(str(match.get("string", ""))),
+                )
+            return self._capture(table)
+
+        if kind == "correlate":
+            lines = [
+                f"[cyan]Ghidra and IDA agree ({escape(str(payload.get('matched_by', '?')))}):[/cyan]",
+                f"  Ghidra program:    {escape(str(payload.get('ghidra_program', '?')))}",
+                f"  IDA module:        {escape(str(payload.get('ida_module', '?')))}",
+                f"  Ghidra image base: {escape(str(payload.get('ghidra_image_base', '?')))}",
+                f"  IDA image base:    {escape(str(payload.get('ida_image_base', '?')))}",
+                f"  Delta:             {escape(str(payload.get('delta', '0x0')))}",
+            ]
+            if payload.get("translated_ghidra_address"):
+                lines.append(f"  Ghidra address:    {escape(str(payload['translated_ghidra_address']))}")
+            if payload.get("translated_ida_address"):
+                lines.append(f"  IDA address:       {escape(str(payload['translated_ida_address']))}")
+            return self._capture("\n".join(lines))
+
+        if kind == "dry_run":
+            lines = ["[yellow]dry run: nothing was sent to IDA Pro MCP[/yellow]"]
+            if payload.get("tool"):
+                lines.append(f"  Would call: {escape(str(payload['tool']))}")
+            if payload.get("arguments") is not None:
+                lines.append(f"  Arguments: {escape(json.dumps(payload['arguments']))}")
+            if payload.get("endpoint"):
+                lines.append(f"  Endpoint: {escape(str(payload['endpoint']))}")
+            return self._capture("\n".join(lines))
+
+        if kind == "sync":
+            mode_tag = "[green]applied[/green]" if payload.get("applied") else "[yellow]dry-run preview[/yellow]"
+            summary = payload.get("summary") or {}
+            results = payload.get("results") or {}
+            lines = [
+                f"[cyan]IDA sync ({escape(str(payload.get('direction', '?')))}):[/cyan] {mode_tag}",
+                f"  Matched functions: {summary.get('matched_functions', 0)}  "
+                f"Renames: {summary.get('renames', 0)}  "
+                f"Comments: {summary.get('comments', 0)}  "
+                f"Signatures: {summary.get('signatures', 0)}  "
+                f"Conflicts: {summary.get('conflicts', 0)}",
+            ]
+            if payload.get("applied"):
+                lines.append(
+                    f"  Applied: {results.get('applied_renames', 0)} rename(s), "
+                    f"{results.get('applied_comments', 0)} comment(s), "
+                    f"{results.get('applied_signatures', 0)} signature(s), "
+                    f"{results.get('failed', 0)} failed"
+                )
+            renames = payload.get("renames") or []
+            if not renames:
+                return self._capture("\n".join(lines))
+            table = Table(title=f"Function Renames ({len(renames)})", show_lines=False)
+            table.add_column("RVA", style="dim", no_wrap=True)
+            table.add_column("Target", style="cyan", no_wrap=True)
+            table.add_column("Old Name", style="yellow", overflow="fold")
+            table.add_column("New Name", style="green", overflow="fold")
+            for op in renames[:50]:
+                table.add_row(
+                    escape(str(op.get("rva", ""))),
+                    escape(str(op.get("target_addr", ""))),
+                    escape(str(op.get("old_name", ""))),
+                    escape(str(op.get("new_name", ""))),
+                )
+            return self._capture("\n".join(lines)) + "\n" + self._capture(table)
+
+        if kind == "export":
+            reused = "yes" if payload.get("reused") else "no"
+            lines = [
+                f"[cyan]IDA export:[/cyan] {escape(str(payload.get('dir', '?')))}",
+                f"  Digest:    {escape(str(payload.get('digest', '?')))}  "
+                f"(backend: {escape(str(payload.get('backend', 'mcp')))}, reused: {reused})",
+                f"  Binary:    {escape(str(payload.get('binary', '?')))}",
+                f"  Functions: {payload.get('functions', 0)}  (failed: {payload.get('failed', 0)})",
+            ]
+            return self._capture("\n".join(lines))
+
+        if kind == "exports":
+            exports = payload.get("exports") or []
+            if not exports:
+                return self._capture("[yellow]No cached IDA exports found[/yellow]")
+            table = Table(title=f"Cached IDA Exports ({len(exports)})", show_lines=False)
+            table.add_column("Digest", style="cyan", no_wrap=True)
+            table.add_column("Backend", style="yellow", no_wrap=True)
+            table.add_column("Functions", style="green", justify="right", no_wrap=True)
+            table.add_column("Binary", overflow="fold")
+            for exp in exports:
+                table.add_row(
+                    escape(str(exp.get("digest", "?"))),
+                    escape(str(exp.get("backend", "mcp"))),
+                    str(exp.get("functions", 0)),
+                    escape(str(exp.get("binary", ""))),
+                )
+            return self._capture(table)
+
+        if kind == "export_read":
+            art = payload.get("artifact", "c")
+            if art == "index":
+                records = payload.get("records") or []
+                table = Table(title=f"IDA Export Index ({len(records)})", show_lines=False)
+                table.add_column("Address", style="cyan", no_wrap=True)
+                table.add_column("Name", style="green", overflow="fold")
+                table.add_column("C", style="dim", no_wrap=True)
+                table.add_column("ASM", style="dim", no_wrap=True)
+                for rec in records[:100]:
+                    table.add_row(
+                        escape(str(rec.get("addr", "?"))),
+                        escape(str(rec.get("name", "?"))),
+                        escape(str(rec.get("file_c") or "-")),
+                        escape(str(rec.get("file_asm") or "-")),
+                    )
+                return self._capture(table)
+            header = f"[cyan]{escape(str(art))}[/cyan] ({escape(str(payload.get('function') or payload.get('digest', '?')))})"
+            if payload.get("truncated"):
+                header += "  [yellow](truncated)[/yellow]"
+            text = str(payload.get("text") or "")
+            if art == "c" and text:
+                return self._capture(header) + "\n" + self._capture(Syntax(text, "c", theme="monokai", line_numbers=False))
+            return self._capture(header) + "\n" + self._capture(escape(text))
+
+        return self._capture(Syntax(json.dumps(payload, ensure_ascii=False, indent=2),
+                                    "json", background_color="default", word_wrap=True))

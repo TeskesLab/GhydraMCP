@@ -52,7 +52,9 @@ class ConfigManager:
                 'kuna', 'kuna_enabled', 'kuna_path',
                 'ghidra_home', 'java_home',
                 'x64dbg', 'x64dbg_host', 'x64dbg_port', 'x64dbg_token',
-                'x64dbg_path'
+                'x64dbg_path',
+                'ida', 'ida_enabled', 'ida_host', 'ida_port', 'ida_url',
+                'ida_allow_remote', 'ida_allow_unsafe',
             }
             filtered_data = {k: v for k, v in data.items() if k in valid_keys}
 

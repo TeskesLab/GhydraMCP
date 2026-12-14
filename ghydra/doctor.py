@@ -20,6 +20,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from . import ida as ida_helper
 from . import kuna as kuna_helper
 from . import launcher as ghidra_launcher
 from . import x64dbg as x64dbg_helper
@@ -48,6 +49,7 @@ CHECK_ORDER = (
     "api",
     "kuna",
     "x64dbg",
+    "ida",
 )
 
 
@@ -338,6 +340,67 @@ def check_x64dbg(config: GhidraConfig) -> Check:
     )
 
 
+def check_ida(config: GhidraConfig) -> Check:
+    """The optional IDA Pro MCP server."""
+    settings = ida_helper.resolve_config(config.ida_section())
+    if not settings.get("enabled"):
+        return Check(
+            "ida", STATUS_WARN,
+            "the IDA integration is off",
+            'Opt in with GHYDRA_IDA=1 or "ida": {"enabled": true} in ~/.ghydra/config.json.',
+        )
+
+    url = str(settings.get("url") or "").strip()
+    port = int(settings.get("port") or 0)
+    host = str(settings.get("host") or ida_helper.DEFAULT_HOST)
+    allow_remote = bool(settings.get("allow_remote"))
+    allow_unsafe = bool(settings.get("allow_unsafe"))
+
+    if url or port:
+        try:
+            client = ida_helper.Client(
+                host=host,
+                port=port or ida_helper.DEFAULT_PORT,
+                url=url,
+                timeout=2.0,
+                allow_remote=allow_remote,
+                allow_unsafe=allow_unsafe,
+            )
+            health = client.health(require_idle=False)
+        except ida_helper.IDAError as exc:
+            return Check(
+                "ida", STATUS_FAIL,
+                f"IDA integration is on, but endpoint check failed ({exc.code}: {exc})",
+                "Start IDA Pro with ida-pro-mcp or update ida.port / ida.url in ~/.ghydra/config.json.",
+            )
+        module = health.get("module") or "unknown"
+        return Check(
+            "ida", STATUS_OK,
+            f"serving {module} on {client.endpoint}",
+        )
+
+    instances = ida_helper.discover_instances(allow_remote=allow_remote, timeout=1.5)
+    reachable = [inst for inst in instances if inst.get("reachable")]
+    if not reachable:
+        return Check(
+            "ida", STATUS_WARN,
+            "the IDA integration is on, but no running ida-pro-mcp instance was found",
+            "Start IDA Pro with the ida-pro-mcp plugin or run idalib-mcp.",
+        )
+    if len(reachable) == 1:
+        inst = reachable[0]
+        return Check(
+            "ida", STATUS_OK,
+            f"serving {inst.get('binary') or 'IDB'} ({inst.get('backend', 'gui')}) "
+            f"at {inst.get('host')}:{inst.get('port')}",
+        )
+    ports = ", ".join(str(inst.get("port")) for inst in reachable)
+    return Check(
+        "ida", STATUS_OK,
+        f"{len(reachable)} ida-pro-mcp instances reachable (ports: {ports})",
+    )
+
+
 # ------------------------------------------------------------- the report
 
 
@@ -372,6 +435,7 @@ def run_checks(config: Optional[GhidraConfig] = None,
     report.add(check_api(host, port))
     report.add(check_kuna(config))
     report.add(check_x64dbg(config))
+    report.add(check_ida(config))
 
     ordered = sorted(report.checks, key=lambda check: (
         CHECK_ORDER.index(check.name) if check.name in CHECK_ORDER else 99))

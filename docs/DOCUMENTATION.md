@@ -1,7 +1,7 @@
 # Documentation
 
-Where to read what. This project has three surfaces (REST, MCP, CLI) and two
-local integrations (Kuna, x64dbg), so the documentation is split by **what you
+Where to read what. This project has three surfaces (REST, MCP, CLI) and local
+integrations (Kuna, x64dbg, IDA Pro), so the documentation is split by **what you
 are trying to do**, not by where the code lives.
 
 > **New here?** [Installation and building](GHYDRA_INSTALLATION.md) gets the
@@ -20,7 +20,7 @@ are trying to do**, not by where the code lives.
 | do a specific job | [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) | task recipes and an illustrative assistant session |
 | translate an answer that looks wrong | [GHYDRA_TROUBLESHOOTING.md](GHYDRA_TROUBLESHOOTING.md) | error codes → cause → fix |
 | parse an answer, or wire it into CI | [GHYDRA_OUTPUT.md](GHYDRA_OUTPUT.md) | formats, the envelope, exit codes |
-| look up a tool | [GHYDRA_TOOLS.md](GHYDRA_TOOLS.md) | the generated catalogue (157 tools) |
+| look up a tool | [GHYDRA_TOOLS.md](GHYDRA_TOOLS.md) | the generated catalogue (168 tools) |
 | look up an error code | [GHYDRA_ERRORS.md](GHYDRA_ERRORS.md) | every code, its status and the line that raises it |
 | unify this with the x64dbg side | [../contract/README.md](../contract/README.md) | the contract: vocabulary, address model, error envelope, conformance |
 | recall a command | [GHYDRA_CHEATSHEET.md](GHYDRA_CHEATSHEET.md) | **generated** one-liner for every command |
@@ -32,11 +32,12 @@ are trying to do**, not by where the code lives.
 | run without a window | [GHYDRA_HEADLESS.md](GHYDRA_HEADLESS.md) | headless runs and the report |
 | use Kuna | [GHYDRA_KUNA.md](GHYDRA_KUNA.md) | the decompiler integration, and its costs |
 | use x64dbg | [GHYDRA_X64DBG.md](GHYDRA_X64DBG.md) | the debugger integration, the address model |
+| use IDA Pro | [GHYDRA_IDA.md](GHYDRA_IDA.md) | the external ida-pro-mcp client, RVA/MD5 sync, `--with-ida` reports |
 | contribute code | [AGENTS.md](../AGENTS.md) · [CONTRIBUTING.md](../CONTRIBUTING.md) · [ARCHITECTURE.md](ARCHITECTURE.md) | conventions, workflow, internals |
 | understand the engineering contracts | [GHYDRA_CONTRACTS.md](GHYDRA_CONTRACTS.md) | the root interface, invariants and side effects, with code citations |
 | look up a verified rough edge | [GHYDRA_INTERNALS.md](GHYDRA_INTERNALS.md) | known drift, the REA gaps, the composed calls |
 | compare this project with REA | [REA_PARITY.md](REA_PARITY.md) | the capability comparison and what it does not cover |
-| run or add tests | [TESTING.md](TESTING.md) | the 47 suites and what each proves |
+| run or add tests | [TESTING.md](TESTING.md) | the 48 suites and what each proves |
 | cut a release | [RELEASING.md](RELEASING.md) | the one-tag procedure |
 
 ---
@@ -99,4 +100,4 @@ act on one.
 | [UNIFICATION-PLAN.md](UNIFICATION-PLAN.md) | **proposal** | unifying this project with the x64dbg MCP server |
 | [plans/2026-04-23-central-plugin-refactor.md](plans/2026-04-23-central-plugin-refactor.md) | **a design note** | one HTTP server on 8192 instead of a port per CodeBrowser |
 | [plans/2026-12-13-egm-adoption.md](plans/2026-12-13-egm-adoption.md) | **phases 1–2 landed** | introducing Elephant-and-Goldfish Model (EGM) directory contracts and automated verification |
-| [plans/2026-12-14-ida-pro-integration.md](plans/2026-12-14-ida-pro-integration.md) | **proposal** | optional local IDA Pro integration via external ida-pro-mcp HTTP JSON-RPC |
+| [plans/2026-12-14-ida-pro-integration.md](plans/2026-12-14-ida-pro-integration.md) | **implemented** | opt-in IDA Pro client integration, RVA/MD5 sync, `--with-ida` reports, `ida` MCP group, and disk/`idalib` exports |

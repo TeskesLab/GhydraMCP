@@ -26,6 +26,7 @@ import shutil
 import sys
 from typing import Any, Dict, List, Optional, Tuple
 
+from . import ida as ida_helper
 from . import x64dbg as debugger
 
 #: The workflow groups the bridge can register (`GHYDRA_TOOL_GROUPS`).
@@ -34,7 +35,7 @@ from . import x64dbg as debugger
 #: that is added to the bridge and not here fails the build instead of producing a
 #: configuration that silently drops tools.
 TOOL_GROUPS = ("core", "functions", "data", "types", "scripts", "headless",
-               "kuna", "x64dbg", "runbook", "fleet")
+               "kuna", "x64dbg", "ida", "runbook", "fleet")
 
 #: The bridge, next to the package.
 BRIDGE_NAME = "bridge_mcp_hydra.py"
@@ -113,6 +114,29 @@ def debugger_entry(settings: Optional[dict] = None) -> Tuple[Optional[Dict[str, 
             "headers": {"Authorization": f"Bearer {token}"}}, None
 
 
+def ida_entry(settings: Optional[dict] = None) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """The HTTP entry for ``mrexodia/ida-pro-mcp``, or the reason it was omitted."""
+    resolved = ida_helper.resolve_config(settings)
+    if not resolved.get("enabled"):
+        return None, (
+            'the IDA integration is disabled: enable it with GHYDRA_IDA=1 or '
+            '"ida": {"enabled": true} in ~/.ghydra/config.json'
+        )
+    raw_url = resolved.get("url") or (
+        f"http://{ida_helper.connectable_host(resolved.get('host'))}:"
+        f"{int(resolved.get('port') or ida_helper.DEFAULT_PORT)}/mcp"
+    )
+    try:
+        endpoint = ida_helper.validate_endpoint_url(
+            raw_url,
+            allow_remote=bool(resolved.get("allow_remote")),
+            allow_unsafe=bool(resolved.get("allow_unsafe")),
+        )
+    except ida_helper.IDAError as exc:
+        return None, str(exc)
+    return {"type": "http", "url": endpoint}, None
+
+
 #: The console script the gateway is served by. It is its own entry point on
 #: purpose: an MCP server on stdio must own stdout, and the CLI's root command
 #: discovers instances and prints.
@@ -137,6 +161,8 @@ def gateway_entry(host: Optional[str] = None) -> Dict[str, Any]:
 def build(groups: Optional[List[str]] = None,
           settings: Optional[dict] = None,
           include_debugger: bool = True,
+          include_ida: bool = False,
+          ida_settings: Optional[dict] = None,
           gateway: bool = False,
           host: Optional[str] = None,
           state_dir: Optional[str] = None) -> Dict[str, Any]:
@@ -156,6 +182,12 @@ def build(groups: Optional[List[str]] = None,
         entry, reason = debugger_entry(settings)
         if entry is not None:
             document["mcpServers"]["x64dbg"] = entry
+        elif reason:
+            notes.append(reason)
+    if include_ida:
+        entry, reason = ida_entry(ida_settings)
+        if entry is not None:
+            document["mcpServers"]["ida-pro-mcp"] = entry
         elif reason:
             notes.append(reason)
     if notes:

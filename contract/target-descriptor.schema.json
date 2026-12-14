@@ -50,6 +50,14 @@
     "module_name": {
       "type": "string"
     },
+    "md5": {
+      "type": ["string", "null"],
+      "description": "MD5 digest reported by the static side, when available."
+    },
+    "peer_md5": {
+      "type": ["string", "null"],
+      "description": "MD5 digest reported by the peer tool (for example IDA Pro), when available."
+    },
     "session": {
       "type": "object",
       "description": "How to reach the dynamic side (host, port, debugger version).",
@@ -76,8 +84,8 @@
         },
         "match": {
           "type": "string",
-          "enum": ["path", "name-only", "different", "unknown"],
-          "description": "How the two paths relate. name-only is a copy, a symlink or a rebuild: not the same target."
+          "enum": ["path", "md5", "name-only", "different", "unknown"],
+          "description": "How the two binaries relate. md5 confirms exact input hash match; name-only is a copy, symlink or rebuild: not the same target."
         },
         "reason": {
           "type": ["string", "null"],
