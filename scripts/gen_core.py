@@ -166,6 +166,10 @@ CORE_RENAMES = {
         "_GENERIC_NAME_RE": "_CORE_IDA_GENERIC_NAME_RE",
         "is_generic_name": "_core_ida_is_generic_name",
         "parse_ea": "_core_ida_parse_ea",
+        "matched_pairs": "_core_ida_matched_pairs",
+        "extract_disasm_entry_comment": "_core_ida_extract_disasm_entry_comment",
+        "next_disasm_offset": "_core_ida_next_disasm_offset",
+        "export_covers": "_core_ida_export_covers",
         "plan_sync": "_core_ida_plan_sync",
     },
 }

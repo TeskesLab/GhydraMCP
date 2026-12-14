@@ -1204,5 +1204,305 @@ class Phase3DiskExportTests(unittest.TestCase):
             self.assertIn("return 0", c_fallback["text"])
 
 
+class CodexReviewRegressionTests(unittest.TestCase):
+    def test_hex_image_base_and_target_resolution(self):
+        self.assertEqual(0x140000000, ida_helper.parse_address_int("140000000"))
+        self.assertEqual(0x401000, ida_helper.parse_address_int("ram:00401000"))
+
+        corr = ida_helper.correlate_target(
+            {"name": "sample.exe", "executableMD5": "aa" * 16, "imageBase": "140000000"},
+            {"path": "/bins/sample.exe", "md5": "aa" * 16, "base": "0x140000000"},
+        )
+        self.assertEqual("0x140000000", corr["ghidra_image_base"])
+        self.assertEqual("0x0", corr["delta"])
+
+        state = _FakeIDAState()
+        with _ServerFixture(state) as srv, mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False):
+            client = ida_helper.Client(port=srv.port)
+            self.assertEqual("0x140001000", client._resolve_target_address("140001000"))
+            self.assertEqual("0x140001000", bridge._ida_resolve_target(f"http://127.0.0.1:{srv.port}/mcp", "140001000", {"allow_remote": False, "allow_unsafe": False}))
+            # Pure-letter symbol names still resolve via lookup_funcs rather than hex coercion.
+            client._resolve_target_address("add")
+            self.assertTrue(any(c["tool"] == "lookup_funcs" and c["args"].get("queries") == "add" for c in state.calls))
+
+            with mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                    mock.patch.object(
+                        bridge,
+                        "safe_get",
+                        return_value={"success": True, "result": {
+                            "name": "sample.exe", "executablePath": state.input_path,
+                            "executableMD5": state.md5, "imageBase": "140000000",
+                        }},
+                    ):
+                b_corr = bridge.ida_correlate.__wrapped__(ida_addr="0x140001234", ida_port=srv.port)
+            self.assertTrue(b_corr["success"], b_corr)
+            self.assertEqual("0x140000000", b_corr["result"]["ghidra_image_base"])
+            self.assertEqual("0x0", b_corr["result"]["delta"])
+            self.assertEqual("0x140001234", b_corr["result"]["translated_ghidra_address"])
+
+    def test_sync_hydrates_comments_and_prototypes_before_planning(self):
+        state = _FakeIDAState()
+
+        class _DetailGhidraClient:
+            def get(self, endpoint, params=None):
+                if endpoint in ("program", "/program"):
+                    return {"success": True, "result": {
+                        "name": "sample.exe", "executablePath": state.input_path,
+                        "executableMD5": state.md5, "imageBase": "10000000",
+                    }}
+                if endpoint == "functions":
+                    # Listing omits comment & signature (FunctionSummaryDto shape).
+                    return {"success": True, "result": [
+                        {"address": "10001000", "name": "sub_10001000"},
+                        {"address": "10001100", "name": "ida_custom_fn"},
+                    ]}
+                if endpoint == "functions/0x10001000":
+                    return {"success": True, "result": {"address": "10001000", "comment": "from ghidra"}}
+                if endpoint == "functions/0x10001100":
+                    return {"success": True, "result": {"address": "10001100", "comment": "ghidra existing"}}
+                return {"success": True, "result": {}}
+
+        def _fake_disasm_tool(endpoint, tool_name, args=None, **kwargs):
+            if tool_name == "server_health":
+                return {"data": {"status": "ok", "input_path": state.input_path, "imagebase": state.imagebase}}
+            if tool_name == "list_funcs":
+                return {"data": [{"data": list(state.functions_list), "next_offset": None, "total": 2}]}
+            if tool_name == "disasm":
+                addr = (args or {}).get("addr", "")
+                if addr == "0x140001100":
+                    return {"data": {"addr": addr, "asm": {"lines": [{"addr": "140001100", "instruction": "ret", "comments": ["ida existing"]}]}}}
+                return {"data": {"addr": addr, "asm": {"lines": [{"addr": "140001000", "instruction": "nop"}]}}}
+            return {"data": {}}
+
+        with _ServerFixture(state) as srv:
+            g_client = _DetailGhidraClient()
+            i_client = ida_helper.Client(port=srv.port)
+
+            def _cli_disasm(target, **kwargs):
+                addr = i_client._resolve_target_address(target)
+                if addr == "0x140001100":
+                    return {"data": {"addr": addr, "asm": {"lines": [{"addr": "140001100", "instruction": "ret", "comments": ["ida existing"]}]}}}
+                return {"data": {"addr": addr, "asm": {"lines": [{"addr": "140001000", "instruction": "nop"}]}}}
+
+            with mock.patch.object(i_client, "disasm", side_effect=_cli_disasm):
+                plan = ida_helper.sync_annotations(
+                    g_client, i_client, direction="ghidra-to-ida",
+                    include_comments=True, overwrite_named=False, apply=False,
+                )
+            self.assertEqual(2, plan["matched_functions"])
+            self.assertEqual(1, len(plan["comments"]))
+            self.assertEqual("0x140001000", plan["comments"][0]["target_addr"])
+            self.assertEqual("from ghidra", plan["comments"][0]["comment"])
+            cmt_conflicts = [c for c in plan["conflicts"] if c["kind"] == "comment"]
+            self.assertEqual(1, len(cmt_conflicts))
+            self.assertEqual("ida existing", cmt_conflicts[0]["ida_comment"])
+
+            with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False), \
+                    mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                    mock.patch.object(bridge, "safe_get", side_effect=lambda p, ep, params=None: g_client.get(ep, params)), \
+                    mock.patch.object(bridge, "_ida_call_tool", side_effect=_fake_disasm_tool):
+                b_plan = bridge.ida_sync.__wrapped__(
+                    direction="ghidra-to-ida", include_comments=True,
+                    overwrite_named=False, apply=False, ida_port=srv.port,
+                )
+            self.assertTrue(b_plan["success"], b_plan)
+            self.assertEqual(1, len(b_plan["result"]["comments"]))
+            self.assertEqual("from ghidra", b_plan["result"]["comments"][0]["comment"])
+            b_conflicts = [c for c in b_plan["result"]["conflicts"] if c["kind"] == "comment"]
+            self.assertEqual(1, len(b_conflicts))
+            self.assertEqual("ida existing", b_conflicts[0]["ida_comment"])
+
+    def test_named_export_provenance_and_utf8_subprocess(self):
+        import time
+
+        state_a = _FakeIDAState(module="a.exe", md5="11" * 16)
+        state_b = _FakeIDAState(module="b.exe", md5="22" * 16)
+        with tempfile.TemporaryDirectory() as tmp:
+            named_dir = os.path.join(tmp, "shared-out")
+            with _ServerFixture(state_a) as srv_a:
+                client_a = ida_helper.Client(port=srv_a.port)
+                res_a = ida_helper.export_database(client_a, output=named_dir)
+                self.assertFalse(res_a["reused"])
+                self.assertEqual("11" * 16, res_a["md5"])
+                self.assertTrue(ida_helper.export_database(client_a, output=named_dir)["reused"])
+
+            with _ServerFixture(state_b) as srv_b:
+                client_b = ida_helper.Client(port=srv_b.port)
+                res_b = ida_helper.export_database(client_b, output=named_dir)
+                self.assertFalse(res_b["reused"])
+                self.assertEqual("22" * 16, res_b["md5"])
+
+            # idalib named directory rejects different binary AND rebuilt mtime, and decodes UTF-8.
+            bin_a = os.path.join(tmp, "a.exe")
+            bin_b = os.path.join(tmp, "b.exe")
+            Path(bin_a).write_bytes(b"MZA")
+            Path(bin_b).write_bytes(b"MZB")
+            idalib_dir = os.path.join(tmp, "idalib-named")
+            seen_kwargs = []
+
+            def _fake_subproc(cmd, **kwargs):
+                seen_kwargs.append(dict(kwargs))
+                dest = cmd[4]
+                Path(dest, "fn.c").write_text("void fn(void) {}\n", encoding="utf-8")
+                Path(dest, "index.jsonl").write_text(
+                    json.dumps({"addr": "0x1000", "name": "fn", "slug": "fn", "file_c": "fn.c", "file_asm": None}) + "\n",
+                    encoding="utf-8",
+                )
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with mock.patch("subprocess.run", side_effect=_fake_subproc):
+                r1 = ida_helper.export_database(backend="idalib", idb_path=bin_a, output=idalib_dir)
+                self.assertFalse(r1["reused"])
+                self.assertTrue(ida_helper.export_database(backend="idalib", idb_path=bin_a, output=idalib_dir)["reused"])
+                # Different path -> not reused.
+                self.assertFalse(ida_helper.export_database(backend="idalib", idb_path=bin_b, output=idalib_dir)["reused"])
+                # Same path rebuilt (mtime bumped) -> not reused.
+                r_re = ida_helper.export_database(backend="idalib", idb_path=bin_a, output=idalib_dir)
+                self.assertFalse(r_re["reused"])
+                os.utime(bin_a, (time.time() + 10.0, time.time() + 10.0))
+                self.assertFalse(ida_helper.export_database(backend="idalib", idb_path=bin_a, output=idalib_dir)["reused"])
+
+            for kw in seen_kwargs:
+                self.assertEqual("utf-8", kw.get("encoding"))
+                self.assertEqual("replace", kw.get("errors"))
+
+            bridge_kwargs = []
+
+            def _bridge_subproc(cmd, **kwargs):
+                bridge_kwargs.append(dict(kwargs))
+                return mock.Mock(returncode=12, stdout="", stderr="MISSING_IDAPRO: falha \u00e3")
+
+            with mock.patch.object(bridge.subprocess, "run", side_effect=_bridge_subproc):
+                with self.assertRaises(bridge._IdaFailure) as err:
+                    bridge._ida_run_idalib_export(bin_a, os.path.join(tmp, "b-idalib"), [], 10, False)
+                self.assertEqual("IDA_MISSING", err.exception.code)
+            self.assertEqual("utf-8", bridge_kwargs[0].get("encoding"))
+            self.assertEqual("replace", bridge_kwargs[0].get("errors"))
+
+    def test_export_coverage_filter_before_limit_disasm_pagination_and_root(self):
+        state = _FakeIDAState()
+        state.functions_list = [
+            {"addr": "0x140001000", "name": "first_fn", "size": "0x10"},
+            {"addr": "0x140001100", "name": "second_fn", "size": "0x10"},
+            {"addr": "0x140001200", "name": "late_target", "size": "0x10"},
+        ]
+
+        # 1. Coverage checks for max_functions & include_disasm on CLI and bridge.
+        with _ServerFixture(state) as srv, tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": tmp, "GHYDRA_IDA": "1"}, clear=False):
+                client = ida_helper.Client(port=srv.port)
+                exp_small = ida_helper.export_database(client, max_functions=1, include_disasm=False)
+                self.assertFalse(exp_small["reused"])
+                self.assertEqual(1, exp_small["functions"])
+                # Requesting more functions must NOT reuse a max_functions=1 cache.
+                exp_larger = ida_helper.export_database(client, max_functions=10, include_disasm=False)
+                self.assertFalse(exp_larger["reused"])
+                self.assertEqual(3, exp_larger["functions"])
+                # Requesting include_disasm=True must NOT reuse an include_disasm=False cache.
+                exp_asm = ida_helper.export_database(client, max_functions=10, include_disasm=True)
+                self.assertFalse(exp_asm["reused"])
+                # Complete unfiltered export with disasm IS reused even if larger max_functions is asked.
+                self.assertTrue(ida_helper.export_database(client, max_functions=500, include_disasm=True)["reused"])
+
+                # Filter BEFORE max_functions across paged list_funcs.
+                pages = {
+                    0: {"data": [state.functions_list[0]], "next_offset": 1, "total": 3},
+                    1: {"data": [state.functions_list[1]], "next_offset": 2, "total": 3},
+                    2: {"data": [state.functions_list[2]], "next_offset": None, "total": 3},
+                }
+
+                def _paged_functions(*, offset=0, count=100, filter_pattern="", fetch_full=False):
+                    return {"data": pages.get(offset, {"data": [], "next_offset": None, "total": 3})}
+
+                with mock.patch.object(client, "functions", side_effect=_paged_functions):
+                    filt_exp = ida_helper.export_database(
+                        client,
+                        output=os.path.join(tmp, "filt-before-limit"),
+                        functions=["late_target"],
+                        max_functions=1,
+                        include_disasm=False,
+                    )
+                self.assertEqual(1, filt_exp["functions"])
+                self.assertEqual(["late_target"], filt_exp["names"])
+                self.assertIn("if wanted_lower and name not in wanted_set", ida_helper._IDALIB_EXPORT_SCRIPT)
+
+                # Multi-page disasm fallback follows cursor.next before saving .asm.
+                dis_pages = {
+                    0: {"addr": "0x140001000", "asm": {"lines": [{"addr": "140001000", "instruction": "push rbp"}]}, "cursor": {"next": 1}},
+                    1: {"addr": "0x140001000", "asm": {"lines": [{"addr": "140001001", "instruction": "ret"}]}, "cursor": {"done": True}},
+                }
+
+                def _paged_disasm(addr, *, max_instructions=200, offset=0, fetch_full=False):
+                    return {"data": dis_pages[offset]}
+
+                with mock.patch.object(client, "export_funcs", side_effect=ida_helper.IDAError("unavailable")), \
+                        mock.patch.object(client, "disasm", side_effect=_paged_disasm):
+                    asm_exp = ida_helper.export_database(
+                        client, output=os.path.join(tmp, "paged-disasm"),
+                        functions=["first_fn"], max_functions=1, include_disasm=True,
+                    )
+                asm_text = ida_helper.read_export(asm_exp["dir"], "first_fn", artifact="asm")["text"]
+                self.assertIn("0x140001000: push rbp", asm_text)
+                self.assertIn("0x140001001: ret", asm_text)
+
+                # Bridge _ida_run_mcp_export filter-before-limit + paged disasm + ida_export_start coverage.
+                b_dest = os.path.join(tmp, "bridge-paged")
+                b_orig = bridge._ida_call_tool
+
+                def _paged_bridge_tool(endpoint, tool_name, args=None, **kwargs):
+                    if tool_name == "list_funcs":
+                        off = (args or {}).get("queries", {}).get("offset", 0)
+                        return {"data": pages.get(off, {"data": [], "next_offset": None, "total": 3})}
+                    if tool_name == "export_funcs":
+                        raise bridge._IdaFailure("unavailable", "IDA_ERROR")
+                    if tool_name == "disasm":
+                        off = (args or {}).get("offset", 0)
+                        return {"data": dis_pages.get(off, {"asm": {"lines": []}, "cursor": {"done": True}})}
+                    return b_orig(endpoint, tool_name, args, **kwargs)
+
+                with mock.patch.object(bridge, "_ida_call_tool", side_effect=_paged_bridge_tool):
+                    cnt, _ = bridge._ida_run_mcp_export(
+                        f"http://127.0.0.1:{srv.port}/mcp",
+                        {"allow_remote": False, "allow_unsafe": False},
+                        b_dest, state.input_path, state.md5, ["late_target"], 1, True,
+                    )
+                self.assertEqual(1, cnt)
+                b_asm = Path(b_dest, "late_target.asm").read_text(encoding="utf-8")
+                self.assertIn("0x140001000: push rbp", b_asm)
+                self.assertIn("0x140001001: ret", b_asm)
+
+                # Bridge ida_export_start honors max_functions and include_disasm coverage on reuse.
+                import time
+
+                with tempfile.TemporaryDirectory() as tmp2, \
+                        mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": tmp2}, clear=False):
+                    job1 = bridge.ida_export_start.__wrapped__(
+                        max_functions=1, include_disasm=False, ida_port=srv.port, job_id="cov-1",
+                    )
+                    deadline = time.time() + 5.0
+                    while job1["result"]["status"] == "running" and time.time() < deadline:
+                        time.sleep(0.05)
+                        job1 = bridge.ida_export_status.__wrapped__(job_id="cov-1")
+                    self.assertEqual("done", job1["result"]["status"])
+                    job2 = bridge.ida_export_start.__wrapped__(
+                        max_functions=10, include_disasm=True, ida_port=srv.port, job_id="cov-2",
+                    )
+                    self.assertFalse(job2["result"]["reused"])
+                    while job2["result"]["status"] == "running" and time.time() < deadline:
+                        time.sleep(0.05)
+                        job2 = bridge.ida_export_status.__wrapped__(job_id="cov-2")
+                    self.assertEqual("done", job2["result"]["status"])
+                    job3 = bridge.ida_export_start.__wrapped__(
+                        max_functions=500, include_disasm=True, ida_port=srv.port, job_id="cov-3",
+                    )
+                    self.assertTrue(job3["result"]["reused"])
+
+        # 2. CLI export_root() and bridge _ida_export_root() share ~/.ghydra/ida when GHYDRA_STATE_DIR is unset.
+        clean_env = {k: v for k, v in os.environ.items() if k != "GHYDRA_STATE_DIR"}
+        with mock.patch.dict(os.environ, clean_env, clear=True):
+            self.assertEqual(str(ida_helper.export_root()), bridge._ida_export_root())
+            self.assertTrue(bridge._ida_export_root().endswith(os.path.join(".ghydra", "ida")))
+
+
 if __name__ == "__main__":
     unittest.main()

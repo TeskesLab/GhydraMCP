@@ -26,7 +26,6 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 import requests
 
 from .core import ida_sync as core_ida_sync
-from .state import state_dir
 from .target import normalize_path
 from .utils.validators import truthy
 from .x64dbg import _never_sent, restore_types
@@ -253,6 +252,8 @@ def check_idalib_available() -> Dict[str, Any]:
             [py_exe, "-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('idapro') else 1)"],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=5,
             check=False,
         )
@@ -348,6 +349,8 @@ def _pid_alive(pid: Any) -> bool:
                 ["tasklist", "/FI", f"PID eq {pid_int}", "/NH"],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=2,
                 check=False,
             )
@@ -389,21 +392,20 @@ def _classify_error_message(message: str) -> str:
 
 
 def parse_address_int(value: Any) -> int:
-    """Parse a hex/decimal string or integer into an address int."""
+    """Parse an integer, ``0x`` hex string, plain hex string, or ``ram:00401000`` into an address int."""
     if isinstance(value, bool):
         raise IDAError(f"Invalid address: {value!r}", code="IDA_ERROR")
     if isinstance(value, int):
         return value
     text = str(value or "").strip()
+    if ":" in text:
+        text = text.split(":", 1)[1].strip()
     if not text:
         raise IDAError("Address must not be empty.", code="IDA_ERROR")
     try:
-        return int(text, 16) if text.lower().startswith("0x") else int(text, 0)
-    except ValueError:
-        try:
-            return int(text, 16)
-        except ValueError as exc:
-            raise IDAError(f"Invalid address: {value!r}", code="IDA_ERROR") from exc
+        return int(text, 16)
+    except ValueError as exc:
+        raise IDAError(f"Invalid address: {value!r}", code="IDA_ERROR") from exc
 
 
 def format_address_hex(address: int) -> str:
@@ -1032,21 +1034,28 @@ class Client:
         text = str(target or "").strip()
         if not text:
             raise IDAError("Target function or address is required.", code="IDA_ERROR")
-        try:
-            parse_address_int(text)
-            return text
-        except IDAError:
-            res = self.call_tool("lookup_funcs", {"queries": text})
-            data = res.get("data")
-            items = data.get("result") if isinstance(data, dict) and isinstance(data.get("result"), list) else data
-            if isinstance(items, list) and items and isinstance(items[0], dict):
-                entry = items[0]
-                if entry.get("error"):
-                    raise IDAError(str(entry["error"]), code=_classify_error_message(str(entry["error"])))
-                fn = entry.get("fn")
-                if isinstance(fn, dict) and fn.get("addr"):
-                    return str(fn["addr"])
-            raise IDAError(f"Function or address {target!r} not found in IDA.", code="IDA_NOT_FOUND")
+        lowered = text.lower()
+        looks_like_addr = (
+            lowered.startswith("0x")
+            or ":" in text
+            or (any(c.isdigit() for c in text) and bool(re.fullmatch(r"[0-9a-fA-F]+", text)))
+        )
+        if looks_like_addr:
+            try:
+                return hex(parse_address_int(text))
+            except IDAError:
+                pass
+        res = self.call_tool("lookup_funcs", {"queries": text})
+        data = res.get("data")
+        items = data.get("result") if isinstance(data, dict) and isinstance(data.get("result"), list) else data
+        if isinstance(items, list) and items and isinstance(items[0], dict):
+            entry = items[0]
+            if entry.get("error"):
+                raise IDAError(str(entry["error"]), code=_classify_error_message(str(entry["error"])))
+            fn = entry.get("fn")
+            if isinstance(fn, dict) and fn.get("addr"):
+                return str(fn["addr"])
+        raise IDAError(f"Function or address {target!r} not found in IDA.", code="IDA_NOT_FOUND")
 
 
 def _unwrap_list_result(envelope: Any) -> List[Dict[str, Any]]:
@@ -1103,6 +1112,64 @@ def _hydrate_ida_signatures(ida_client: Client, ida_funcs: List[Dict[str, Any]])
             fn["prototype"] = proto
 
 
+def _hydrate_ghidra_annotations(
+    ghidra_client: Any,
+    pairs: List[Dict[str, Any]],
+    *,
+    include_comments: bool,
+    include_signatures: bool,
+) -> None:
+    """Populate missing Ghidra ``comment`` / ``signature`` fields on matched functions."""
+    if not (include_comments or include_signatures):
+        return
+    for pair in pairs:
+        g_fn = pair.get("ghidra")
+        if not isinstance(g_fn, dict):
+            continue
+        need_cmt = include_comments and g_fn.get("comment") is None and g_fn.get("plateComment") is None
+        need_sig = include_signatures and not str(g_fn.get("signature") or "").strip()
+        if not (need_cmt or need_sig):
+            continue
+        try:
+            resp = ghidra_client.get(f"functions/{pair['ghidra_addr']}", params={})
+        except TypeError:
+            try:
+                resp = ghidra_client.get(f"functions/{pair['ghidra_addr']}")
+            except Exception:
+                continue
+        except Exception:
+            continue
+        if not isinstance(resp, dict) or not resp.get("success", True):
+            continue
+        detail = resp.get("result") if isinstance(resp.get("result"), dict) else resp
+        if not isinstance(detail, dict):
+            continue
+        if need_cmt and detail.get("comment") is not None:
+            g_fn["comment"] = detail.get("comment") or ""
+        elif need_cmt and detail.get("plateComment") is not None:
+            g_fn["plateComment"] = detail.get("plateComment") or ""
+        if need_sig and detail.get("signature"):
+            g_fn["signature"] = str(detail["signature"])
+
+
+def _hydrate_ida_comments(ida_client: Client, pairs: List[Dict[str, Any]]) -> None:
+    """Populate missing ``comment`` fields on matched IDA functions via ``disasm``."""
+    for pair in pairs:
+        i_fn = pair.get("ida")
+        if not isinstance(i_fn, dict) or i_fn.get("comment") is not None:
+            continue
+        target = str(pair.get("ida_addr") or i_fn.get("addr") or "")
+        if not target:
+            continue
+        try:
+            res = ida_client.disasm(target, max_instructions=1, offset=0)
+        except IDAError:
+            continue
+        cmt = core_ida_sync.extract_disasm_entry_comment(res.get("data"))
+        if cmt:
+            i_fn["comment"] = cmt
+
+
 def sync_annotations(
     ghidra_client: Any,
     ida_client: Client,
@@ -1134,8 +1201,22 @@ def sync_annotations(
     ghidra_funcs = _unwrap_list_result(ghidra_funcs_resp)
     ida_funcs_resp = ida_client.functions(offset=0, count=int(max_functions))
     ida_funcs = _unwrap_list_result(ida_funcs_resp.get("data"))
-    if include_signatures and ida_funcs:
-        _hydrate_ida_signatures(ida_client, ida_funcs)
+
+    pairs = core_ida_sync.matched_pairs(
+        ghidra_funcs, ida_funcs, corr["ghidra_image_base"], corr["ida_image_base"]
+    )
+    if pairs:
+        _hydrate_ghidra_annotations(
+            ghidra_client,
+            pairs,
+            include_comments=include_comments,
+            include_signatures=include_signatures,
+        )
+        matched_ida = [p["ida"] for p in pairs]
+        if include_signatures:
+            _hydrate_ida_signatures(ida_client, matched_ida)
+        if include_comments:
+            _hydrate_ida_comments(ida_client, pairs)
 
     plan = core_ida_sync.plan_sync(
         direction,
@@ -1488,7 +1569,9 @@ def resolve_client(
 _IDALIB_EXPORT_SCRIPT = r'''
 import json, os, sys
 target, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]
-wanted = set(json.loads(funcs_json))
+wanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]
+wanted_set = set(wanted)
+wanted_lower = {w.lower() for w in wanted}
 max_count = int(max_fns)
 want_asm = include_disasm == "1"
 try:
@@ -1506,6 +1589,7 @@ try:
     import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt
     idaapi.auto_wait()
     has_hexrays = bool(ida_hexrays.init_hexrays_plugin())
+    md5_hex = ""
     try:
         raw_md5 = ida_nalt.retrieve_input_file_md5()
         if isinstance(raw_md5, (bytes, bytearray)):
@@ -1517,12 +1601,17 @@ try:
                 mf.write(md5_hex)
     except Exception:
         pass
+    all_eas = list(idautils.Functions())
+    total_functions = len(all_eas)
     records = []
     failed = 0
     seen_slugs = set()
-    for ea in list(idautils.Functions())[:max_count]:
+    for ea in all_eas:
+        if max_count >= 0 and len(records) >= max_count:
+            break
         name = ida_funcs.get_func_name(ea) or hex(ea)
-        if wanted and name not in wanted and hex(ea) not in wanted:
+        addr_hex = hex(ea)
+        if wanted_lower and name not in wanted_set and name.lower() not in wanted_lower and addr_hex.lower() not in wanted_lower:
             continue
         slug = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-") or f"fn_{ea:x}"
         if slug in seen_slugs:
@@ -1552,7 +1641,7 @@ try:
                 fh.write("\n".join(lines) + "\n")
             asm_ok = True
         records.append({
-            "addr": hex(ea),
+            "addr": addr_hex,
             "name": name,
             "slug": slug,
             "file_c": c_file if c_ok else None,
@@ -1561,14 +1650,23 @@ try:
     with open(os.path.join(out_dir, "index.jsonl"), "w", encoding="utf-8") as ih:
         for rec in records:
             ih.write(json.dumps(rec) + "\n")
+    complete = (not wanted_lower) and (len(records) >= total_functions)
+    try:
+        with open(os.path.join(out_dir, ".idalib_meta.json"), "w", encoding="utf-8") as mf:
+            json.dump({"md5": md5_hex, "total_functions": total_functions, "complete": complete}, mf)
+    except Exception:
+        pass
 finally:
     idapro.close_database(save=False)
 '''
 
 
 def export_root() -> Path:
-    """Base directory under ``state_dir()`` storing persistent IDA exports."""
-    return Path(state_dir()) / "ida"
+    """Base directory storing persistent IDA exports (``$GHYDRA_STATE_DIR/ida`` or ``~/.ghydra/ida``)."""
+    base = (os.environ.get("GHYDRA_STATE_DIR") or "").strip() or os.path.join(
+        os.path.expanduser("~"), ".ghydra"
+    )
+    return Path(base) / "ida"
 
 
 def export_digest(binary_or_idb: str, *, md5: str = "") -> str:
@@ -1700,29 +1798,76 @@ def export_state(directory: Path | str) -> Optional[Dict[str, Any]]:
         return None
     meta = read_export_meta(dest)
     names = [str(r.get("name") or r.get("addr") or "") for r in records if isinstance(r, dict)]
+    addrs = [str(r.get("addr") or "") for r in records if isinstance(r, dict) and r.get("addr")]
+    filtered = bool(meta.get("filtered"))
+    max_fns = meta.get("max_functions")
+    complete = bool(meta.get("complete")) if "complete" in meta else (not filtered and max_fns is None)
+    include_disasm = (
+        bool(meta.get("include_disasm"))
+        if "include_disasm" in meta
+        else any(bool(r.get("file_asm")) for r in records)
+    )
     return {
         "dir": str(dest),
         "digest": dest.name,
         "binary": meta.get("binary") or "",
+        "mtime": meta.get("mtime"),
         "md5": meta.get("md5") or "",
         "backend": meta.get("backend") or "mcp",
         "created": meta.get("created"),
         "functions": len(records),
         "failed": int(meta.get("failed") or 0),
-        "filtered": bool(meta.get("filtered")),
+        "filtered": filtered,
+        "max_functions": max_fns,
+        "total_functions": meta.get("total_functions"),
+        "complete": complete,
+        "include_disasm": include_disasm,
         "names": names,
+        "addrs": addrs,
     }
 
 
-def export_covers(state: Dict[str, Any], functions: Optional[List[str]]) -> bool:
-    """Return True if an existing complete export satisfies *functions*."""
-    wanted = [str(f).strip() for f in (functions or []) if str(f).strip()]
-    if not state.get("filtered"):
-        return True
-    if not wanted:
+def export_matches(state: Dict[str, Any], binary: str, *, md5: str = "") -> bool:
+    """Return True when *state* matches *binary* by MD5 or normalized path+mtime."""
+    req_md5 = str(md5 or "").strip().lower()
+    rec_md5 = str(state.get("md5") or "").strip().lower()
+    if req_md5 and rec_md5:
+        return req_md5 == rec_md5
+    if req_md5 and not rec_md5 and state.get("mtime") is None:
         return False
-    available = set(state.get("names") or [])
-    return set(wanted).issubset(available)
+
+    recorded = state.get("binary")
+    if not recorded:
+        return False
+    norm_rec = os.path.normcase(os.path.abspath(os.path.expanduser(str(recorded))))
+    norm_cur = os.path.normcase(os.path.abspath(os.path.expanduser(str(binary or ""))))
+    if norm_rec != norm_cur:
+        return False
+
+    recorded_mtime = state.get("mtime")
+    if recorded_mtime is None:
+        return False
+    try:
+        current = os.path.getmtime(os.path.abspath(os.path.expanduser(str(binary or ""))))
+        return abs(float(current) - float(recorded_mtime)) < 1e-6
+    except (OSError, TypeError, ValueError):
+        return False
+
+
+def export_covers(
+    state: Dict[str, Any],
+    functions: Optional[List[str]],
+    *,
+    max_functions: Optional[int] = None,
+    include_disasm: bool = False,
+) -> bool:
+    """Return True if an existing complete export satisfies *functions*, *max_functions*, and *include_disasm*."""
+    return core_ida_sync.export_covers(
+        state,
+        functions,
+        max_functions=max_functions,
+        include_disasm=include_disasm,
+    )
 
 
 def list_exports() -> List[Dict[str, Any]]:
@@ -1877,6 +2022,153 @@ def _write_export_readme(dest: Path, source_binary: str, md5: str, backend: str,
     (dest / "README.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
+def _collect_mcp_export_functions(
+    client: Client,
+    wanted: List[str],
+    max_functions: int,
+) -> Tuple[List[Dict[str, Any]], Optional[int], bool]:
+    """Page/resolve functions from *client*, applying *wanted* filters before *max_functions*."""
+    limit = max(0, int(max_functions))
+    wanted_set = set(wanted)
+    wanted_lower = {w.lower() for w in wanted}
+    selected: List[Dict[str, Any]] = []
+    seen_keys: set[str] = set()
+    total_functions: Optional[int] = None
+    offset = 0
+    has_more = False
+    max_pages = 20
+
+    def _fn_key(fn: Dict[str, Any]) -> str:
+        addr = str(fn.get("addr") or fn.get("address") or "").strip().lower()
+        return addr or str(fn.get("name") or "").strip().lower()
+
+    def _matches(fn: Dict[str, Any]) -> bool:
+        if not wanted_set:
+            return True
+        name = str(fn.get("name") or "").strip()
+        addr = str(fn.get("addr") or fn.get("address") or "").strip()
+        return (
+            name in wanted_set
+            or name.lower() in wanted_lower
+            or addr in wanted_set
+            or addr.lower() in wanted_lower
+        )
+
+    matched_targets: set[str] = set()
+    for _page in range(max_pages):
+        if limit == 0:
+            break
+        page_count = max(limit, 500) if wanted_set else min(max(limit - len(selected), 1), 1000)
+        fn_res = client.functions(offset=offset, count=page_count)
+        fn_page = fn_res.get("data") if isinstance(fn_res.get("data"), dict) else {}
+        fn_items = fn_page.get("data") if isinstance(fn_page.get("data"), list) else []
+        if total_functions is None and isinstance(fn_page.get("total"), int):
+            total_functions = int(fn_page["total"])
+
+        for fn in fn_items:
+            if not isinstance(fn, dict):
+                continue
+            if not _matches(fn):
+                continue
+            key = _fn_key(fn)
+            if key and key in seen_keys:
+                continue
+            if key:
+                seen_keys.add(key)
+            selected.append(fn)
+            name = str(fn.get("name") or "").strip()
+            addr = str(fn.get("addr") or fn.get("address") or "").strip()
+            if name:
+                matched_targets.add(name.lower())
+            if addr:
+                matched_targets.add(addr.lower())
+            if len(selected) >= limit:
+                break
+
+        nxt = fn_page.get("next_offset")
+        if nxt is not None and not isinstance(nxt, bool):
+            try:
+                nxt_int = int(nxt)
+            except (TypeError, ValueError):
+                nxt_int = None
+        else:
+            nxt_int = None
+
+        if len(selected) >= limit:
+            has_more = (nxt_int is not None) or (
+                total_functions is not None and len(selected) < total_functions
+            )
+            break
+        if wanted_set and wanted_lower.issubset(matched_targets):
+            break
+        if nxt_int is None or nxt_int <= offset or not fn_items:
+            has_more = False
+            break
+        offset = nxt_int
+    else:
+        has_more = True
+
+    if wanted_set and len(selected) < limit:
+        for target in wanted:
+            if len(selected) >= limit:
+                break
+            if target.lower() in matched_targets:
+                continue
+            try:
+                res = client.call_tool("lookup_funcs", {"queries": target})
+            except IDAError:
+                continue
+            data = res.get("data")
+            items = data.get("result") if isinstance(data, dict) and isinstance(data.get("result"), list) else data
+            if not isinstance(items, list):
+                continue
+            for entry in items:
+                if not isinstance(entry, dict) or entry.get("error"):
+                    continue
+                fn = entry.get("fn")
+                if not isinstance(fn, dict):
+                    continue
+                key = _fn_key(fn)
+                if key and key in seen_keys:
+                    continue
+                if key:
+                    seen_keys.add(key)
+                selected.append(fn)
+                break
+
+    selected = selected[:limit]
+    if wanted_set:
+        complete = False
+    elif total_functions is not None:
+        complete = len(selected) >= total_functions
+    else:
+        complete = (not has_more) and (limit == 0 or len(selected) < limit)
+    return selected, total_functions, complete
+
+
+def _fetch_full_disasm_lines(
+    client: Client,
+    addr: str,
+    *,
+    page_size: int = 5000,
+    max_pages: int = 50,
+) -> Tuple[List[str], bool]:
+    """Fetch paginated disassembly lines from *client.disasm* until cursor done."""
+    all_lines: List[str] = []
+    offset = 0
+    for _page in range(max_pages):
+        dis = client.disasm(addr, max_instructions=page_size, offset=offset, fetch_full=True)
+        dis_data = dis.get("data") if isinstance(dis.get("data"), dict) else {}
+        lines = format_disasm_lines(dis_data)
+        if lines:
+            all_lines.extend(lines)
+        nxt = core_ida_sync.next_disasm_offset(dis_data, offset)
+        if nxt is None:
+            return all_lines, False
+        offset = nxt
+    return all_lines, True
+
+
 def export_database(
     client: Optional[Client] = None,
     *,
@@ -1895,7 +2187,6 @@ def export_database(
         raise IDAError(f"Unsupported IDA export backend {backend!r}; expected 'mcp' or 'idalib'.", code="IDA_ERROR")
 
     wanted = [str(f).strip() for f in (functions or []) if str(f).strip()]
-    wanted_set = set(wanted)
 
     if mode == "idalib":
         target = os.path.abspath(os.path.expanduser(str(idb_path or binary or "").strip()))
@@ -1906,7 +2197,11 @@ def export_database(
             )
         dest = Path(os.path.abspath(os.path.expanduser(output))) if output else export_work_dir(target)
         existing = None if force else export_state(dest)
-        if existing and export_covers(existing, wanted):
+        if (
+            existing
+            and export_matches(existing, target)
+            and export_covers(existing, wanted, max_functions=max_functions, include_disasm=include_disasm)
+        ):
             return {**existing, "reused": True}
 
         dest.mkdir(parents=True, exist_ok=True)
@@ -1922,6 +2217,8 @@ def export_database(
                 ],
                 capture_output=True,
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 timeout=600,
                 check=False,
             )
@@ -1938,16 +2235,43 @@ def export_database(
                 raise IDAError(f"idalib export failed (exit {proc.returncode}): {stderr or proc.stdout}", code="IDA_ERROR")
             records = index_records(dest)
             failed = sum(1 for r in records if not r.get("file_c"))
-            md5_file = dest / ".idalib_md5"
             md5 = ""
+            total_functions: Optional[int] = None
+            complete = (not wanted) and (len(records) < int(max_functions))
+            meta_file = dest / ".idalib_meta.json"
+            try:
+                if meta_file.is_file():
+                    meta_extra = json.loads(meta_file.read_text(encoding="utf-8"))
+                    if isinstance(meta_extra, dict):
+                        md5 = str(meta_extra.get("md5") or "").strip().lower()
+                        if meta_extra.get("total_functions") is not None:
+                            total_functions = int(meta_extra["total_functions"])
+                        if "complete" in meta_extra:
+                            complete = bool(meta_extra["complete"])
+                    meta_file.unlink()
+            except (OSError, ValueError):
+                pass
+            md5_file = dest / ".idalib_md5"
             try:
                 if md5_file.is_file():
-                    md5 = md5_file.read_text(encoding="utf-8").strip().lower()
+                    if not md5:
+                        md5 = md5_file.read_text(encoding="utf-8").strip().lower()
                     md5_file.unlink()
             except OSError:
                 pass
             _write_export_readme(dest, target, md5, "idalib", records, failed)
-            write_export_meta(dest, target, md5=md5, backend="idalib", failed=failed, filtered=bool(wanted))
+            write_export_meta(
+                dest,
+                target,
+                md5=md5,
+                backend="idalib",
+                failed=failed,
+                filtered=bool(wanted),
+                max_functions=int(max_functions),
+                total_functions=total_functions,
+                complete=complete,
+                include_disasm=bool(include_disasm),
+            )
         finally:
             try:
                 marker.unlink()
@@ -1969,22 +2293,22 @@ def export_database(
     dest = Path(os.path.abspath(os.path.expanduser(output))) if output else export_work_dir(source_binary, md5=md5)
 
     existing = None if force else export_state(dest)
-    if existing and export_covers(existing, wanted):
+    provenance_ok = bool(
+        existing
+        and (
+            export_matches(existing, source_binary, md5=md5)
+            if (output or md5 or os.path.exists(source_binary))
+            else True
+        )
+    )
+    if (
+        existing
+        and provenance_ok
+        and export_covers(existing, wanted, max_functions=max_functions, include_disasm=include_disasm)
+    ):
         return {**existing, "reused": True}
 
-    fn_res = client.functions(offset=0, count=int(max_functions))
-    fn_page = fn_res.get("data") if isinstance(fn_res.get("data"), dict) else {}
-    fn_items = fn_page.get("data") if isinstance(fn_page.get("data"), list) else []
-
-    selected = [
-        fn for fn in fn_items
-        if isinstance(fn, dict)
-        and (
-            not wanted_set
-            or str(fn.get("name") or fn.get("addr") or "") in wanted_set
-            or str(fn.get("addr") or "") in wanted_set
-        )
-    ]
+    selected, total_functions, complete = _collect_mcp_export_functions(client, wanted, max_functions)
 
     dest.mkdir(parents=True, exist_ok=True)
     marker = dest / ".streaming"
@@ -2039,6 +2363,7 @@ def export_database(
                     failed += 1
 
             file_asm: Optional[str] = None
+            asm_truncated = False
             if include_disasm:
                 if batched is not None and not batched.get("error") and batched.get("asm"):
                     raw_asm = batched.get("asm")
@@ -2052,28 +2377,40 @@ def export_database(
                         (dest / file_asm).write_text(asm_text, encoding="utf-8")
                 else:
                     try:
-                        dis = client.disasm(addr, fetch_full=True)
-                        dis_data = dis.get("data") if isinstance(dis.get("data"), dict) else {}
-                        lines = format_disasm_lines(dis_data)
+                        lines, asm_truncated = _fetch_full_disasm_lines(client, addr)
                         if lines:
                             file_asm = f"{slug}.asm"
                             (dest / file_asm).write_text("\n".join(lines) + "\n", encoding="utf-8")
                     except IDAError:
                         file_asm = None
 
-            records.append({
+            rec: Dict[str, Any] = {
                 "addr": addr,
                 "name": name,
                 "slug": slug,
                 "file_c": file_c,
                 "file_asm": file_asm,
-            })
+            }
+            if asm_truncated:
+                rec["asm_truncated"] = True
+            records.append(rec)
 
         with open(dest / "index.jsonl", "w", encoding="utf-8") as handle:
             for rec in records:
                 handle.write(json.dumps(rec) + "\n")
         _write_export_readme(dest, source_binary, md5, "mcp", records, failed)
-        write_export_meta(dest, source_binary, md5=md5, backend="mcp", failed=failed, filtered=bool(wanted))
+        write_export_meta(
+            dest,
+            source_binary,
+            md5=md5,
+            backend="mcp",
+            failed=failed,
+            filtered=bool(wanted),
+            max_functions=int(max_functions),
+            total_functions=total_functions,
+            complete=complete,
+            include_disasm=bool(include_disasm),
+        )
     finally:
         try:
             marker.unlink()

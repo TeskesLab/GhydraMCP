@@ -5,7 +5,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 
 ## Interface
 <details>
-<summary>Expand interface (56 items)</summary>
+<summary>Expand interface (60 items)</summary>
 
 - [ghydra/core/bsim_compare.py:BSimComparisonError] Exception (ValueError subclass) with `.code` (default 'BSIM_COMPARISON_INVALID')
 - [ghydra/core/bsim_compare.py:compare_match] compare_match(selection, target, reference) -> Dict[str, Any] non-mutating BSim comparison report
@@ -40,6 +40,10 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/ida_sync.py:SYNC_DIRECTIONS] Tuple of supported bidirectional IDA/Ghidra sync directions ('ghidra-to-ida', 'ida-to-ghidra')
 - [ghydra/core/ida_sync.py:is_generic_name] is_generic_name(name: Any) -> bool detecting placeholder FUN_/sub_/LAB_/loc_/j_sub_/nullsub_ symbols
 - [ghydra/core/ida_sync.py:parse_ea] parse_ea(value: Any) -> Optional[int]
+- [ghydra/core/ida_sync.py:matched_pairs] matched_pairs(ghidra_functions, ida_functions, ghidra_base, ida_base) -> List[Dict[str, Any]] RVA-aligned function pairs
+- [ghydra/core/ida_sync.py:extract_disasm_entry_comment] extract_disasm_entry_comment(payload) -> str extracts entry comments from disasm responses
+- [ghydra/core/ida_sync.py:next_disasm_offset] next_disasm_offset(payload, current_offset) -> Optional[int] follows disasm cursor pagination
+- [ghydra/core/ida_sync.py:export_covers] export_covers(state, functions, *, max_functions=None, include_disasm=False) -> bool checks export cache coverage
 - [ghydra/core/ida_sync.py:plan_sync] plan_sync(direction, ghidra_functions, ida_functions, ghidra_base, ida_base, *, include_comments=True, include_signatures=False, overwrite_named=False) -> Dict[str, Any]
 - [ghydra/core/mission.py:MISSION_VERSION] Version integer constant (1) and defaults DEFAULT_CALLS (60), DEFAULT_TOKENS (200_000), DEFAULT_SECONDS (900)
 - [ghydra/core/mission.py:ERROR_NO_PROGRAM] Error code constants ERROR_NO_PROGRAM, ERROR_BUDGET, ERROR_BAD_FILE and status constants STATUS_OPEN, STATUS_VERIFIED, STATUS_UNVERIFIED, STATUS_UNKNOWN
@@ -68,7 +72,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 
 ## Invariants
 <details>
-<summary>Expand invariants (30 items)</summary>
+<summary>Expand invariants (31 items)</summary>
 
 - [ghydra/core/__init__.py:module] Core package modules must remain pure functions with no I/O, network calls, or caller-managed global state so scripts/gen_core.py can embed copies in bridge_mcp_hydra.py
 - [ghydra/core/bsim_compare.py:compare_match] Raises BSimComparisonError('BSIM_COMPARISON_INVALID') unless selection/target/reference are dicts containing dict selection.match, selection.target, reference.snapshot, and dict program/function on both target and snapshot
@@ -86,6 +90,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/fleet.py:merge_answers] Skips entries without truthy identity; groups by identity preserving first-seen order; records disagreements when subsequent ports for the same identity differ on answer.get('present'); result['ok'] is True only when both partial and unreachable are empty
 - [ghydra/core/hints.py:parse_goal] Performs case-insensitive first-match regex extraction per key in HINT_PATTERNS without raising on None/non-string inputs
 - [ghydra/core/ida_sync.py:plan_sync] Aligns Ghidra and IDA functions by RVA (address - base), validates direction in SYNC_DIRECTIONS and numeric base addresses, skips generic source placeholders, optionally syncs C signatures when include_signatures=True, records non-generic destination mismatches as conflicts unless overwrite_named=True, and never performs I/O
+- [ghydra/core/ida_sync.py:export_covers] Requires include_disasm coverage when requested, checks exact or case-insensitive subset inclusion against recorded names and addresses when filtered, and checks complete flag or max_functions >= requested limit when unfiltered
 - [ghydra/core/mission.py:tokens_of] Estimates tokens as max(1, len(text) // 4) so non-None/empty payloads never count as 0 tokens
 - [ghydra/core/mission.py:budget_exhausted] Checks limits strictly in order: calls >= max_calls, tokens >= max_tokens, then elapsed >= max_seconds (when max_seconds is not None)
 - [ghydra/core/mission.py:budget_row] Includes 'max_seconds' in the returned dict only when max_seconds is not None; rounds 'seconds' to 1 decimal place
