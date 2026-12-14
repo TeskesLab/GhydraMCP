@@ -13,6 +13,9 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - [`./utils/README.md`](./utils/README.md) — Output, paging, target parsing, and input validators
 
 ### Local Module Interface
+<details>
+<summary>Expand local module interface (231 items)</summary>
+
 - __version__ = '3.4.0' and __all__ = ['__version__'] [ghydra/__init__.py:__version__]
 - Constants PAGE_LIMIT = 1000, MAX_PAGES = 20, ASSERTION_KINDS ('has_import', 'no_import', 'has_string', 'no_string', 'has_function', 'no_function', 'has_xref_to', 'reaches'), ERROR_BAD_FILE, ERROR_BAD_SPEC, ERROR_UNKNOWN_KIND [ghydra/assertions.py:ASSERTION_KINDS]
 - class AssertionError_(Exception) with .code attribute (default ERROR_BAD_SPEC) [ghydra/assertions.py:AssertionError_]
@@ -245,7 +248,12 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - Address, module & type helpers: restore_types(schema: Optional[dict], arguments: Optional[dict]) -> dict, parse_int(value: Any) -> Optional[int], normalize_path(path: str) -> str, parse_modules(text: str) -> List[Dict[str, Any]], path_name(path: str) -> str, find_module(modules: List[Dict[str, Any]], binary_path: str) -> Optional[Dict[str, Any]], to_runtime(static_addr: int, image_base: int, module_base: int) -> int, to_static(runtime_addr: int, image_base: int, module_base: int) -> int [ghydra/x64dbg.py:restore_types], [ghydra/x64dbg.py:parse_int], [ghydra/x64dbg.py:normalize_path], [ghydra/x64dbg.py:parse_modules], [ghydra/x64dbg.py:path_name], [ghydra/x64dbg.py:find_module], [ghydra/x64dbg.py:to_runtime], [ghydra/x64dbg.py:to_static]
 - Snapshot & annotation functions: collect_snapshot(client: Client, instruction_count: int = 16) -> Dict[str, Any], render_snapshot(snapshot: Dict[str, Any], title: str = 'x64dbg session') -> str, load_annotations(path: str) -> Dict[str, Any], apply_annotations(client: Client, annotations: Dict[str, Any], mode: str = 'Comment', bookmarks: bool = False, limit: int = 0, passes: int = 2) -> Dict[str, Any] [ghydra/x64dbg.py:collect_snapshot], [ghydra/x64dbg.py:render_snapshot], [ghydra/x64dbg.py:load_annotations], [ghydra/x64dbg.py:apply_annotations]
 
+</details>
+
 ## Invariants
+<details>
+<summary>Expand invariants (141 items)</summary>
+
 - load_assertions requires JSON list or {'assertions': [...]} dict, valid ASSERTION_KINDS, 'from'+'to' for 'reaches', and 'name'/'target' for all other kinds; assigns default id 'A{index+1}' [ghydra/assertions.py:load_assertions]
 - Truncated listing queries (more than MAX_PAGES * PAGE_LIMIT = 20,000 items) yield 'inconclusive' when no match is found, never passing 'no_*' or failing 'has_*'; evaluate sets 'ok': not failed [ghydra/assertions.py:_evaluate_listing], [ghydra/assertions.py:evaluate]
 - _is_missing treats FUNCTION_NOT_FOUND, SYMBOL_NOT_FOUND, NOT_FOUND, NO_SYMBOL, HTTP_404, or 'not found'/'no function'/'404' exception text as absence rather than error in function/xref/reach checks [ghydra/assertions.py:_is_missing]
@@ -388,7 +396,12 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - load_annotations requires a JSON dict with a list 'annotations' field, raising X64DBG_NO_FILE on read error or X64DBG_BAD_ARGS on malformed JSON/schema [ghydra/x64dbg.py:load_annotations]
 - _walk_for_plugin_config skips dot-prefixed directories and enforces max_depth (default 4) [ghydra/x64dbg.py:_walk_for_plugin_config]
 
+</details>
+
 ## Side Effects
+<details>
+<summary>Expand side effects (61 items)</summary>
+
 - load_assertions reads JSON from local filesystem path; evaluate issues HTTP GET requests via client.get to 'symbols/imports', 'strings', 'functions/by-name/{name}', 'xrefs/to-name/{name}', and 'analysis/call-path' [ghydra/assertions.py:load_assertions], [ghydra/assertions.py:evaluate]
 - compare_selected_match, prepare_selected_match, and apply_selected_match perform HTTP GET/POST calls on client and (for compare/prepare when not dry_run) instantiate GhidraHTTPClient(client.host, reference_port) to GET 'repositories/inspect-match' or 'repositories/export-match' [ghydra/bsim.py:compare_selected_match], [ghydra/bsim.py:prepare_selected_match], [ghydra/bsim.py:apply_selected_match]
 - program_identity issues client.get('program'); cache.put creates directories, writes .tmp files, atomically replaces entry JSON via os.replace, and triggers evict; clear and evict unlink cache files [ghydra/cache.py:program_identity], [ghydra/cache.py:put], [ghydra/cache.py:clear], [ghydra/cache.py:evict]
@@ -450,6 +463,8 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - Network I/O: Client._post sends HTTP POST JSON-RPC 2.0 requests (with Bearer auth when configured) to http://{host}:{port}/; discover spawns ThreadPoolExecutor(max_workers=min(16, len(group))) to probe candidate ports via Client.initialize [ghydra/x64dbg.py:Client._post], [ghydra/x64dbg.py:discover]
 - In-memory state mutation: Client mutates _request_id, _read_only, and _schemas; discover reads, evicts, and populates global _INSTANCE_CACHE [ghydra/x64dbg.py:Client._post], [ghydra/x64dbg.py:Client._load_catalogue], [ghydra/x64dbg.py:discover]
 - Remote debugger state reads and mutations: collect_snapshot invokes GetDebugState, ListModules, GetAllRegisters, ListBreakpoints, Disassemble, GetMemoryMap, GetCallStack; Client.call_tool can execute arbitrary plugin tools; apply_annotations mutates debuggee annotations via CommentOrLabelAtAddress and optionally ExecuteDebuggerCommand ('bookmarkset <addr>') across up to passes retries [ghydra/x64dbg.py:collect_snapshot], [ghydra/x64dbg.py:Client.call_tool], [ghydra/x64dbg.py:apply_annotations]
+
+</details>
 
 ## Verification
 - Run: `python3 run_tests.py --no-ghidra`

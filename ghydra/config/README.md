@@ -4,6 +4,9 @@
 Configuration defaults and persistent `~/.ghydra/config.json` loader/saver shared by the CLI and gateway.
 
 ## Interface
+<details>
+<summary>Expand interface (10 items)</summary>
+
 - __all__ exporting ConfigManager and GhidraConfig [ghydra/config/__init__.py:__all__]
 - class ConfigManager with CONFIG_DIR (Path.home() / '.ghydra') and CONFIG_FILE (CONFIG_DIR / 'config.json') [ghydra/config/config_manager.py:ConfigManager]
 - ConfigManager.load(cls, verbose: bool = False) -> GhidraConfig [ghydra/config/config_manager.py:ConfigManager.load]
@@ -14,6 +17,8 @@ Configuration defaults and persistent `~/.ghydra/config.json` loader/saver share
 - GhidraConfig.to_dict(self) -> Dict[str, Any] [ghydra/config/defaults.py:GhidraConfig.to_dict]
 - GhidraConfig.x64dbg_section(self) -> Dict[str, Any] [ghydra/config/defaults.py:GhidraConfig.x64dbg_section]
 - GhidraConfig.from_dict(cls, data: Dict[str, Any]) -> GhidraConfig [ghydra/config/defaults.py:GhidraConfig.from_dict]
+
+</details>
 
 ## Invariants
 - ConfigManager.load filters loaded JSON keys to a fixed valid_keys allowlist, returns default GhidraConfig() if CONFIG_FILE is missing or on unexpected Exception, and raises GhidraConfigError on json.JSONDecodeError or TypeError [ghydra/config/config_manager.py:ConfigManager.load]

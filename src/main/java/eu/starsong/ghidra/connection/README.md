@@ -4,6 +4,9 @@
 Operator-provisioned connection profiles, mutually authenticated worker TLS setup, and native Ghidra identity enforcement.
 
 ## Interface
+<details>
+<summary>Expand interface (6 items)</summary>
+
 - public final class ConnectionException extends RuntimeException with constructor ConnectionException(String code, int status, String message) and accessors code(), status() [ConnectionException.java:ConnectionException]
 - public record Profile(String id, String kind, String backend, String endpoint, String auth, String credentialRef, Set<String> permissions) with nativeURL(), publicView(), toString() [Profile.java:Profile]
 - public final class ConnectionProfiles exposing PROPERTY ("ghydra.connections.dir"), ENV ("GHYDRA_CONNECTIONS_DIR"), directory(), enabled(), list(), require(id, kind, permission), currentBsim(), withProfile(id, kind, permission, operation), and package-private credentials(Profile), protect(Path, boolean), Credentials [ConnectionProfiles.java:ConnectionProfiles]
@@ -11,7 +14,12 @@ Operator-provisioned connection profiles, mutually authenticated worker TLS setu
 - public final class WorkerTLS exposing initialize() and package-private nativeInitializer() [WorkerTLS.java:WorkerTLS]
 - public final class WorkerTLSInitializer implements ModuleInitializer with getName() and run() [WorkerTLSInitializer.java:WorkerTLSInitializer]
 
+</details>
+
 ## Invariants
+<details>
+<summary>Expand invariants (13 items)</summary>
+
 - ConnectionException must remain client-safe and must not wrap native exceptions as its cause [ConnectionException.java:ConnectionException]
 - Profile copies permissions via Set.copyOf and publicView() exposes only id, kind, backend, and sorted permissions (omitting endpoint, auth, credentialRef) [Profile.java:Profile, Profile.java:publicView]
 - ConnectionProfiles.directory() resolves ghydra.connections.dir before GHYDRA_CONNECTIONS_DIR and requires an absolute normalized path, failing with CONNECTION_PROFILE_INVALID (400) otherwise [ConnectionProfiles.java:directory]
@@ -26,7 +34,12 @@ Operator-provisioned connection profiles, mutually authenticated worker TLS setu
 - When ConnectionProfiles.enabled() is true, WorkerTLS ignores caller TrustManager[] in VerifiedSpi.engineInit, uses JVM default trust store or X.509 certs from -Dghidra.cacerts, and enforces HTTPS endpoint identification on SSLParameters, SSLEngine, and SSLSocket [WorkerTLS.java:trustManagers, WorkerTLS.java:VerifiedSpi, WorkerTLS.java:VerifiedSockets]
 - WorkerTLSInitializer.run() terminates the JVM with exit code 78 if WorkerTLS.initialize() fails while profiles are enabled [WorkerTLSInitializer.java:run]
 
+</details>
+
 ## Side Effects
+<details>
+<summary>Expand side effects (8 items)</summary>
+
 - ConnectionProfiles.locked synchronizes on STORE_LOCK and acquires a shared FileLock on <dir>/.lock via FileChannel.open(..., READ, WRITE, NOFOLLOW_LINKS) [ConnectionProfiles.java:locked]
 - ConnectionProfiles.withProfile sets and restores ThreadLocal SELECTED around operation execution [ConnectionProfiles.java:withProfile]
 - ConnectionProfiles.Credentials.close() zeroes password and keyStorePassword char arrays on scope exit in WorkerAuthentication.call [ConnectionProfiles.java:Credentials, WorkerAuthentication.java:call]
@@ -35,6 +48,8 @@ Operator-provisioned connection profiles, mutually authenticated worker TLS setu
 - WorkerAuthentication.configureCertificate sets KeyStorePasswordProvider on ApplicationKeyManagerFactory, sets JVM system property KEYSTORE_PATH_PROPERTY, initializes the native key manager factory and SSL initializer, and caches certificateStore [WorkerAuthentication.java:configureCertificate]
 - WorkerTLS.initialize inserts GhydraVerifiedTLS Provider at security position 1, initializes Ghidra's native SSLContextInitializer, and replaces HttpsURLConnection.setDefaultSSLSocketFactory [WorkerTLS.java:initialize]
 - WorkerTLSInitializer.run calls WorkerTLS.initialize() at module startup and invokes System.exit(78) on error when enabled [WorkerTLSInitializer.java:run]
+
+</details>
 
 ## Verification
 - Run: `mvn test`

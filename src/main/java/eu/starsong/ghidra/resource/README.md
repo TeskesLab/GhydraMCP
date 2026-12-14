@@ -4,6 +4,9 @@
 Javalin endpoint handlers mapping HTTP routes to Ghidra services and HATEOAS responses.
 
 ## Interface
+<details>
+<summary>Expand interface (42 items)</summary>
+
 - [AnalysisResource.java:AnalysisResource] public class implementing Resource; constructors AnalysisResource(), AnalysisResource(AnalysisService); registers GET /analysis/callgraph, GET /analysis/call-path, GET /analysis/callers/{address}, GET /analysis/callees/{address}, GET /analysis/status, POST /analysis/run (body RunRequest.background), GET /analysis/dataflow
 - [BatchResource.java:BatchResource] public class implementing Resource; constructors BatchResource(), BatchResource(BatchService); registers POST /batch (body BatchRequest: operations, stopOnError)
 - [BSimResource.java:BSimResource] public class implementing Resource; registers GET /bsim/status, POST /bsim/ingest, GET /bsim/query, GET /bsim/overview, GET /bsim/batch-query, POST /bsim/apply-names, GET /bsim/diff, GET /bsim/matches/{match_id}, GET /bsim/matches/{match_id}/validate, GET /bsim/matches/{match_id}/selection, POST /bsim/matches/{match_id}/prepare-apply, POST /bsim/matches/{match_id}/apply
@@ -47,7 +50,12 @@ Javalin endpoint handlers mapping HTTP routes to Ghidra services and HATEOAS res
 - [XrefResource.java:XrefResource] public class XrefResource implements Resource with XrefResource() and register(Javalin, Function<Context, GhidraContext>)
 - [XrefResource.java:register] GET /xrefs (query: to_addr, from_addr, type, pagination), GET /xrefs/to/{address}, GET /xrefs/to-name/{name}, GET /xrefs/from/{address}, GET /xrefs/calls/to/{address}, GET /xrefs/calls/from/{address}
 
+</details>
+
 ## Invariants
+<details>
+<summary>Expand invariants (61 items)</summary>
+
 - [AnalysisResource.java:run] Validates program mutability under EDT via GhidraSwing.runRead(() -> ManagedProgramGuard.validateMutation(program)) and returns HTTP 409 ANALYSIS_RUNNING if AutoAnalysisManager.isAnalyzing() is true
 - [AnalysisResource.java:dataflow] Requires non-empty address query param, restricts direction to "forward" or "backward" (default "forward"), and requires GhidraUtil.resolveAddress to resolve non-null
 - [AnalysisResource.java:callGraph] Requires either address or name query param; depth defaults to max_depth then 2
@@ -110,7 +118,12 @@ Javalin endpoint handlers mapping HTTP routes to Ghidra services and HATEOAS res
 - [XrefResource.java:list] Requires at least one non-empty to_addr or from_addr query param or throws IllegalArgumentException
 - [XrefResource.java:getRefsToName] Throws NotFoundException ('SYMBOL_NOT_FOUND') if found.symbols().isEmpty()
 
+</details>
+
 ## Side Effects
+<details>
+<summary>Expand side effects (30 items)</summary>
+
 - [AnalysisResource.java:run] Triggers Ghidra auto-analysis via AutoAnalysisManager.reAnalyzeAll(null) and startAnalysis(TaskMonitor.DUMMY, background)
 - [BatchResource.java:run] Executes batch program mutations via BatchService.run
 - [BSimResource.java:ingest] Generates signatures and writes them to the configured BSim database via BSimIngestService.ingest
@@ -141,6 +154,8 @@ Javalin endpoint handlers mapping HTTP routes to Ghidra services and HATEOAS res
 - [SymbolResource.java:delete] Mutates program symbols by deleting a symbol via SymbolService.delete
 - [SymbolResource.java:create] Mutates program symbols by creating a label via SymbolService.createLabel
 - [UiResource.java:currentFunction] Acquires Swing EDT read lock via GhidraSwing.runRead(...) to read FunctionManager and build FunctionDto
+
+</details>
 
 ## Verification
 - Run: `mvn test`

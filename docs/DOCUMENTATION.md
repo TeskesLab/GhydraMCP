@@ -20,7 +20,7 @@ are trying to do**, not by where the code lives.
 | do a specific job | [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) | task recipes and an illustrative assistant session |
 | translate an answer that looks wrong | [GHYDRA_TROUBLESHOOTING.md](GHYDRA_TROUBLESHOOTING.md) | error codes → cause → fix |
 | parse an answer, or wire it into CI | [GHYDRA_OUTPUT.md](GHYDRA_OUTPUT.md) | formats, the envelope, exit codes |
-| look up a tool | [GHYDRA_TOOLS.md](GHYDRA_TOOLS.md) | the generated catalogue (140 tools) |
+| look up a tool | [GHYDRA_TOOLS.md](GHYDRA_TOOLS.md) | the generated catalogue (157 tools) |
 | look up an error code | [GHYDRA_ERRORS.md](GHYDRA_ERRORS.md) | every code, its status and the line that raises it |
 | unify this with the x64dbg side | [../contract/README.md](../contract/README.md) | the contract: vocabulary, address model, error envelope, conformance |
 | recall a command | [GHYDRA_CHEATSHEET.md](GHYDRA_CHEATSHEET.md) | **generated** one-liner for every command |
@@ -33,8 +33,10 @@ are trying to do**, not by where the code lives.
 | use Kuna | [GHYDRA_KUNA.md](GHYDRA_KUNA.md) | the decompiler integration, and its costs |
 | use x64dbg | [GHYDRA_X64DBG.md](GHYDRA_X64DBG.md) | the debugger integration, the address model |
 | contribute code | [AGENTS.md](../AGENTS.md) · [CONTRIBUTING.md](../CONTRIBUTING.md) · [ARCHITECTURE.md](ARCHITECTURE.md) | conventions, workflow, internals |
+| understand the engineering contracts | [GHYDRA_CONTRACTS.md](GHYDRA_CONTRACTS.md) | the root interface, invariants and side effects, with code citations |
 | look up a verified rough edge | [GHYDRA_INTERNALS.md](GHYDRA_INTERNALS.md) | known drift, the REA gaps, the composed calls |
-| run or add tests | [TESTING.md](TESTING.md) | the 23 suites and what each proves |
+| compare this project with REA | [REA_PARITY.md](REA_PARITY.md) | the capability comparison and what it does not cover |
+| run or add tests | [TESTING.md](TESTING.md) | the 47 suites and what each proves |
 | cut a release | [RELEASING.md](RELEASING.md) | the one-tag procedure |
 
 ---
@@ -66,6 +68,14 @@ or a feature that is off by design.
 - **Counts are checked, not remembered.** `scripts/check_docs.py` reads the code
   (tools, formatters, namespaces, REST routes) and fails when a document
   disagrees. Both CI pipelines run it.
+- **Surface coverage is closed too.** `scripts/check_docs.py` also compares the
+  routes declared in the Java resources with the HTTP reference and the click
+  tree with the CLI reference, so a new route or command cannot be added without
+  a line in the docs.
+- **Directory contracts are checked too.** `scripts/check_egm_contracts.py`
+  verifies the per-directory `README.md` contracts — required headings, local
+  links and `[file:symbol]` citations — against the sources; `.egmignore` marks
+  what is out of scope. It runs as part of `scripts/check_docs.py`.
 - **The catalogue is generated.** [GHYDRA_TOOLS.md](GHYDRA_TOOLS.md) comes from
   `scripts/gen_tools_doc.py`, and `--check` fails when it drifts.
 - **Measured numbers carry the command that produced them.** When a guide says
@@ -88,4 +98,5 @@ act on one.
 | [KUNA-MCP-ANALYSIS.md](KUNA-MCP-ANALYSIS.md) | **implemented** | whether the Kuna parameters belong in MCP, and as RAG |
 | [UNIFICATION-PLAN.md](UNIFICATION-PLAN.md) | **proposal** | unifying this project with the x64dbg MCP server |
 | [plans/2026-04-23-central-plugin-refactor.md](plans/2026-04-23-central-plugin-refactor.md) | **a design note** | one HTTP server on 8192 instead of a port per CodeBrowser |
-| [plans/2026-12-13-egm-adoption.md](plans/2026-12-13-egm-adoption.md) | **proposal** | introducing Elephant-and-Goldfish Model (EGM) directory contracts and automated verification |
+| [plans/2026-12-13-egm-adoption.md](plans/2026-12-13-egm-adoption.md) | **phases 1–2 landed** | introducing Elephant-and-Goldfish Model (EGM) directory contracts and automated verification |
+| [plans/2026-12-14-ida-pro-integration.md](plans/2026-12-14-ida-pro-integration.md) | **proposal** | optional local IDA Pro integration via external ida-pro-mcp HTTP JSON-RPC |

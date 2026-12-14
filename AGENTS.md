@@ -879,3 +879,25 @@ every task. It covers the verified rough edges (Ghidra 12.2's JDK, the `lib/`
 jars, a `500` with no body), the four gaps closed against the REA and the four
 composed calls, in that order.
 
+## EGM directory contracts
+
+The per-directory `README.md` files are contracts, not decoration: each code
+package states its `Interface`, `Invariants`, `Side Effects` and `Verification`,
+and each blueprint indexes the ones below it. The
+[adoption plan](docs/plans/2026-12-13-egm-adoption.md) explains the model; the
+root blueprint's detailed content lives in
+[docs/GHYDRA_CONTRACTS.md](docs/GHYDRA_CONTRACTS.md).
+
+- **Read the nearest package `README.md` before changing files in that directory.**
+  It is the local set of promises the change must keep.
+- **Update the contract in the same PR** when a public symbol, route, CLI command,
+  invariant or side effect changes. A contract that lags the code is worse than
+  none: agents trust it.
+- **`python scripts/check_docs.py` (or `python run_tests.py --docs`) is the guard.**
+  It verifies required headings, balanced fences, relative links and
+  `[file:symbol]` citations, including the extracted root blueprint. It runs in
+  both CI pipelines; a structural failure is a documentation bug, not a test bug.
+- **Scratch work goes in `.dev/docs/`** (gitignored). Commit an approved
+  specification under `docs/`; a brainstorm is not a contract until it is
+  checked in and linked from the documentation map.
+

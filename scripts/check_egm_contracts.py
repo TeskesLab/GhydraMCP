@@ -2,7 +2,7 @@
 """Verify Elephant-and-Goldfish Model (EGM) README contracts across the tree.
 
 Checks every pruned non-test code directory, intermediate blueprint directory,
-and the repository root for:
+the repository root, and the extracted advanced root contract for:
 1. Presence of a `README.md` contract file.
 2. Required EGM headings (Peanuts, Intermediate Blueprint, or Root Blueprint).
 3. Balanced triple-backtick code fences.
@@ -24,6 +24,9 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+
+#: The advanced root contract moved out of README.md is still verified here.
+EXTRA_CONTRACTS = ("docs/GHYDRA_CONTRACTS.md",)
 
 DEFAULT_IGNORE_DIRS = {
     ".git", ".antigravity", ".github", ".gitea", "node_modules", "venv", ".venv",
@@ -189,18 +192,22 @@ def check_all(root: Path = ROOT) -> tuple[list[str], dict[str, int]]:
     """Validate all EGM contracts under root; return (problems, counts)."""
     code_dirs, intermediate_dirs = discover_contract_dirs(root)
     all_dirs = sorted(code_dirs | intermediate_dirs)
+    extra_docs = [rel for rel in EXTRA_CONTRACTS if (root / rel).is_file()]
     problems: list[str] = []
     citation_count = 0
 
-    for rel in all_dirs:
-        readme = root / "README.md" if rel == "." else root / rel / "README.md"
+    for rel in all_dirs + extra_docs:
+        if rel in extra_docs:
+            readme = root / rel
+        else:
+            readme = root / "README.md" if rel == "." else root / rel / "README.md"
         readme_rel = readme.relative_to(root).as_posix()
         if not readme.exists():
             problems.append(f"missing EGM contract: {readme_rel}")
             continue
 
         text = readme.read_text(encoding="utf-8")
-        if rel == ".":
+        if rel in extra_docs or rel == ".":
             required = ROOT_HEADINGS
         elif rel == "examples":
             required = ("## Subdirectories & Boundaries",)
@@ -227,7 +234,7 @@ def check_all(root: Path = ROOT) -> tuple[list[str], dict[str, int]]:
         citation_count += _check_citations(readme, text, root, problems)
 
     counts = {
-        "contracts": len(all_dirs),
+        "contracts": len(all_dirs) + len(extra_docs),
         "peanuts": len(code_dirs - {"."}),
         "intermediate": len(intermediate_dirs),
         "citations": citation_count,

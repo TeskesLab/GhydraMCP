@@ -39,6 +39,7 @@ A command-line interface for GhydraMCP that provides access to Ghidra's reverse 
   - [6. UI Commands (`ghydra/cli/ui.py`)](#6-ui-commands-ghydracliuipy)
   - [7. Comments Commands (`ghydra/cli/comments.py`)](#7-comments-commands-ghydraclicommentspy)
   - [8. Project Commands (`ghydra/cli/project.py`)](#8-project-commands-ghydracliprojectpy)
+  - [9. Remaining commands](#9-remaining-commands)
 - [Implementation Pattern](#implementation-pattern)
 - [Output Formatting](#output-formatting)
   - [Default Mode (Rich Terminal Output)](#default-mode-rich-terminal-output)
@@ -1184,6 +1185,81 @@ ghydra project delete-program --force
 | --- | --- |
 | `--name-contains` (on `list-programs`) | only the programs whose name contains this text (case-insensitive). The answer carries the `programId`, the project and whether the program is open |
 | `--force` (on `delete-program`) | close the program even when it has unsaved changes, discarding them. Without it the server answers `409 PROGRAM_HAS_UNSAVED_CHANGES`; save the program first |
+
+### 9. Remaining commands
+
+The groups above show the common commands; the rest of the click tree is listed
+here so every command has a line in this reference. The generated
+[cheat sheet](GHYDRA_CHEATSHEET.md) is the always-current one-liner list.
+
+| Command | What it does |
+| --- | --- |
+| `ghydra analysis capabilities-summary` | Rank ATT&CK/MBC-style capability leads for the loaded binary |
+| `ghydra analysis context-pack` | Answer one question about the binary in a single budgeted dossier |
+| `ghydra analysis get-callgraph` | Get function call graph visualization data |
+| `ghydra analysis get-dataflow` | Perform data flow analysis from an address |
+| `ghydra analysis run` | Run analysis on the current program |
+| `ghydra analysis status` | Get analysis status for the current program |
+| `ghydra assert` | Assert facts about the binary and exit non-zero when one fails |
+| `ghydra audit` | Show the mutations the plugin allowed, newest last |
+| `ghydra classes list` | List classes and namespaces |
+| `ghydra comments get` | Get a comment at a specified address |
+| `ghydra comments set` | Set a comment at a specified address |
+| `ghydra connections create` | Create an approved endpoint and prompt for credentials without echo |
+| `ghydra connections inspect` | Inspect approved metadata; never print credential references or values |
+| `ghydra connections remove` | Remove an endpoint and its credentials without contacting its server |
+| `ghydra connections rotate` | Replace only credentials, preserving approved endpoint and grants |
+| `ghydra connections update` | Replace all metadata and credentials (no old secret fields are retained) |
+| `ghydra data create` | Define a new data item at a specified address |
+| `ghydra data delete` | Delete data at a specified address |
+| `ghydra data list` | List defined data items with optional filtering |
+| `ghydra data list-strings` | List all defined strings in the binary |
+| `ghydra data rename` | Rename a data item |
+| `ghydra data search` | Search for data items by name |
+| `ghydra data set-type` | Set the data type of a data item |
+| `ghydra datatypes create-enum` | Create an enum datatype |
+| `ghydra datatypes create-struct` | Create a struct datatype |
+| `ghydra datatypes create-union` | Create a union datatype |
+| `ghydra datatypes list` | List data types defined in the program |
+| `ghydra datatypes search` | Search for data types by name |
+| `ghydra evidence ledgers` | Every ledger that exists |
+| `ghydra functions delete` | Delete a function |
+| `ghydra functions get-containing` | Find the function containing the specified address |
+| `ghydra functions get-next` | Get the next function after the given address (by memory order) |
+| `ghydra functions get-prev` | Get the previous function before the given address (by memory order) |
+| `ghydra functions search` | Search for functions by name |
+| `ghydra instances capabilities` | Describe what this instance can do (capability negotiation) |
+| `ghydra memory disassemble` | Disassemble instructions at an arbitrary address |
+| `ghydra namespaces list` | List namespaces in the program |
+| `ghydra project get-program` | Get program details by ID or current |
+| `ghydra project get-project` | Get project details by name |
+| `ghydra project info` | Get information about the currently open Ghidra project |
+| `ghydra project list-files` | List files in the current Ghidra project |
+| `ghydra project list-projects` | List projects visible to the plugin |
+| `ghydra project open-file` | Open a file from the project in CodeBrowser |
+| `ghydra project save-program` | Save the current program to the project (persists analysis) |
+| `ghydra repositories checkin` | Publish saved changes from an exclusive checkout; save alone does not publish |
+| `ghydra repositories checkout` | Create an explicit native local checkout; never force an existing checkout |
+| `ghydra scalars search` | Search for occurrences of a scalar value (hex `0x…` or decimal) in instructions |
+| `ghydra segments list` | List memory segments/blocks |
+| `ghydra structs add-field` | Add a field to an existing struct |
+| `ghydra structs create` | Create a new struct data type |
+| `ghydra structs delete` | Delete a struct data type |
+| `ghydra structs get` | Get detailed information about a specific struct |
+| `ghydra structs list` | List all struct data types in the program |
+| `ghydra structs update-field` | Update an existing field in a struct |
+| `ghydra symbols exports` | List exported symbols |
+| `ghydra symbols imports` | List imported symbols |
+| `ghydra symbols list` | List all symbols in the program |
+| `ghydra ui get-current-address` | Get the address currently selected in Ghidra's UI |
+| `ghydra ui get-current-function` | Get the function currently selected in Ghidra's UI |
+| `ghydra variables list` | List variables in the program |
+| `ghydra x64dbg setup` | Find the x64dbg plugin's settings and write them down |
+| `ghydra xrefs from` | Get cross-references from an address |
+| `ghydra xrefs list` | List cross-references with filtering and pagination |
+| `ghydra xrefs to` | Get cross-references to an address |
+
+---
 
 ## Implementation Pattern
 

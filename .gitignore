@@ -146,3 +146,7 @@ mvnw.cmd
 default-evidence.json
 default-evidence.md
 .formatter-walk/
+
+# EGM scratch work: brainstorm and draft docs stay local until approved and
+# committed under docs/.
+.dev/docs/

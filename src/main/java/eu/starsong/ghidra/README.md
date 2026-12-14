@@ -17,6 +17,9 @@ Top-level Ghidra CodeBrowser plugin registering all REST resources and managing 
 - [`./util/README.md`](./util/README.md) — EDT helpers, caches, paged collectors, and transaction utilities
 
 ### Local Module Interface
+<details>
+<summary>Expand local module interface (7 items)</summary>
+
 - public class GhydraPlugin extends Plugin implements ApplicationLevelPlugin with @PluginInfo(status=RELEASED, packageName=DeveloperPluginPackage.NAME, category=ANALYSIS, servicesRequired={ProgramManager.class}) [GhydraPlugin.java:GhydraPlugin]
 - public static final Map<Integer, GhydraPlugin> activeInstances (ConcurrentHashMap) [GhydraPlugin.java:activeInstances]
 - public GhydraPlugin(PluginTool tool) [GhydraPlugin.java:GhydraPlugin(PluginTool)]
@@ -24,6 +27,8 @@ Top-level Ghidra CodeBrowser plugin registering all REST resources and managing 
 - public int getPort() [GhydraPlugin.java:getPort]
 - public boolean isBaseInstance() [GhydraPlugin.java:isBaseInstance]
 - public Map<String, Object> getInstanceSnapshot() returning LinkedHashMap with port, url, isBaseInstance, headless (false), toolName, project, file, and (when current program exists) executable, architecture, imageBase [GhydraPlugin.java:getInstanceSnapshot]
+
+</details>
 
 ## Invariants
 - Port probing (GhydraServer.findAvailablePort) and insertion into activeInstances execute atomically under synchronized (activeInstances) [GhydraPlugin.java:GhydraPlugin(PluginTool)]
