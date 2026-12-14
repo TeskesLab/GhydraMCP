@@ -986,6 +986,27 @@ class Phase3DiskExportTests(unittest.TestCase):
                     self.assertEqual("done", st["result"]["status"])
                     self.assertEqual(3, st["result"]["functions"])
 
+                # Direct _ida_run_idalib_export execution (covers Path(dest), .idalib_md5, README.md, .ghydra.json).
+                idalib_dest = os.path.join(tmp, "idalib-direct")
+
+                def _fake_idalib_subproc(cmd, **kw):
+                    os.makedirs(idalib_dest, exist_ok=True)
+                    Path(os.path.join(idalib_dest, "main.c")).write_text("int main(void) { return 0; }\n", encoding="utf-8")
+                    Path(os.path.join(idalib_dest, "index.jsonl")).write_text(
+                        json.dumps({"addr": "0x140001000", "name": "main", "file_c": "main.c", "file_asm": None}) + "\n",
+                        encoding="utf-8",
+                    )
+                    Path(os.path.join(idalib_dest, ".idalib_md5")).write_text("deadbeef" * 4, encoding="utf-8")
+                    return mock.Mock(returncode=0, stderr="", stdout="")
+
+                with mock.patch.object(bridge.subprocess, "run", side_effect=_fake_idalib_subproc):
+                    count_ok, count_fail = bridge._ida_run_idalib_export(fake_bin, idalib_dest, [], 10, False)
+                self.assertEqual((1, 0), (count_ok, count_fail))
+                self.assertTrue(os.path.isfile(os.path.join(idalib_dest, "README.md")))
+                meta = json.loads(Path(os.path.join(idalib_dest, ".ghydra.json")).read_text(encoding="utf-8"))
+                self.assertEqual("idalib", meta["backend"])
+                self.assertEqual("deadbeef" * 4, meta["md5"])
+
     def test_live_v2_disasm_survey_call_coercion_and_index_rendering(self):
         from ghydra.formatters.table_formatter import TableFormatter
         from ghydra.x64dbg import restore_types
