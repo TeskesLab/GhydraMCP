@@ -26,7 +26,6 @@ from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
 import requests
 
 from .core import ida_sync as core_ida_sync
-from .target import normalize_path
 from .utils.validators import truthy
 from .x64dbg import _never_sent, restore_types
 
@@ -437,14 +436,6 @@ def _first_present(mapping: Dict[str, Any], *keys: str) -> Any:
     return None
 
 
-def _hash_matches(ghidra_hash: Any, ida_hash: Any) -> Optional[bool]:
-    g = str(ghidra_hash or "").strip().lower()
-    i = str(ida_hash or "").strip().lower()
-    if g and i:
-        return g == i
-    return None
-
-
 def correlate_target(
     ghidra_info: Dict[str, Any],
     ida_metadata: Dict[str, Any],
@@ -455,58 +446,25 @@ def correlate_target(
     Comparison priority:
     1. MD5 or SHA-256 hash when present on both sides (mismatch refuses with
        ``IDA_NOT_SAME_BINARY`` immediately).
-    2. Normalized executable paths via ``ghydra.target.normalize_path`` when
-       hashes are missing on either side.
+    2. Normalized executable paths via ``ghydra.core.ida_sync.normalize_binary_path``
+       when hashes are missing on either side.
     """
     health = dict(ida_health or {})
     meta = dict(ida_metadata or {})
     ghidra = dict(ghidra_info or {})
 
-    md5_check = _hash_matches(
-        _first_present(ghidra, "md5", "executableMD5", "executableMd5"),
-        _first_present(meta, "md5"),
-    )
-    sha256_check = _hash_matches(
-        _first_present(ghidra, "sha256", "executableSHA256", "executableSha256"),
-        _first_present(meta, "sha256"),
-    )
-
-    if md5_check is False or sha256_check is False:
+    ver = core_ida_sync.verify_binary_identity(ghidra, meta, health)
+    if not ver.get("ok"):
         raise IDAError(
-            "IDA binary hash does not match the active Ghidra program.",
-            code="IDA_NOT_SAME_BINARY",
+            str(ver.get("message") or "Binary correlation failed."),
+            code=str(ver.get("code") or "IDA_ERROR"),
         )
 
-    matched_by = ""
-    if md5_check is True:
-        matched_by = "md5"
-    elif sha256_check is True:
-        matched_by = "sha256"
-    else:
-        g_path = _first_present(ghidra, "executablePath", "executable_path", "location", "path", "name", "programName")
-        i_path = _first_present(meta, "path") or _first_present(health, "input_path", "module", "idb_path")
-        g_norm = normalize_path(str(g_path)) if g_path else ""
-        i_norm = normalize_path(str(i_path)) if i_path else ""
-        if not g_norm or not i_norm or g_norm != i_norm:
-            raise IDAError(
-                f"IDA binary ({i_path or 'unknown'}) does not match active Ghidra program ({g_path or 'unknown'}).",
-                code="IDA_NOT_SAME_BINARY",
-            )
-        matched_by = "path"
-
-    g_base_raw = _first_present(ghidra, "imageBase", "image_base")
-    i_base_raw = _first_present(meta, "base") or _first_present(health, "imagebase")
-    if g_base_raw is None or i_base_raw is None:
-        raise IDAError(
-            "Missing image base on Ghidra or IDA metadata; cannot correlate addresses.",
-            code="IDA_ERROR",
-        )
-
-    ghidra_base = parse_address_int(g_base_raw)
-    ida_base = parse_address_int(i_base_raw)
+    ghidra_base = int(ver["ghidra_base"])
+    ida_base = int(ver["ida_base"])
     return {
         "matched": True,
-        "matched_by": matched_by,
+        "matched_by": str(ver["matched_by"]),
         "ghidra_program": _first_present(ghidra, "name", "programName", "executablePath") or "",
         "ida_module": _first_present(meta, "module") or _first_present(health, "module") or "",
         "ida_idb_path": _first_present(health, "idb_path") or "",
@@ -1264,52 +1222,30 @@ def sync_annotations(
                 dry_run=False,
                 allow_overwrite=overwrite_named,
             )
-            data = res.get("data") if isinstance(res.get("data"), dict) else {}
-            entries = data.get("func") if isinstance(data.get("func"), list) else []
-            if entries:
-                for entry in entries:
-                    if isinstance(entry, dict):
-                        rename_outcomes.append(entry)
-                        if entry.get("error"):
-                            failed += 1
-                        else:
-                            applied_renames += 1
-            else:
-                summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
-                applied_renames += int(summary.get("ok") or len(batch))
-                failed += int(summary.get("failed") or 0)
+            r_out, r_ok, r_fail = core_ida_sync.tally_ida_mutations("rename", res.get("data"), len(batch))
+            rename_outcomes.extend(r_out)
+            applied_renames += r_ok
+            failed += r_fail
         if plan["comments"]:
             batch = [
                 {"addr": op["target_addr"], "comment": op["comment"]}
                 for op in plan["comments"]
             ]
             res = ida_client.set_comments(batch)
-            entries = _unwrap_list_result(res.get("data"))
-            if entries:
-                for entry in entries:
-                    comment_outcomes.append(entry)
-                    if entry.get("error"):
-                        failed += 1
-                    else:
-                        applied_comments += 1
-            else:
-                applied_comments += len(batch)
+            c_out, c_ok, c_fail = core_ida_sync.tally_ida_mutations("comment", res.get("data"), len(batch))
+            comment_outcomes.extend(c_out)
+            applied_comments += c_ok
+            failed += c_fail
         if plan.get("signatures"):
             edits = [
                 {"kind": "function", "addr": op["target_addr"], "signature": op["signature"]}
                 for op in plan["signatures"]
             ]
             res = ida_client.set_types(edits)
-            entries = _unwrap_list_result(res.get("data"))
-            if entries:
-                for entry in entries:
-                    signature_outcomes.append(entry)
-                    if entry.get("error") or entry.get("ok") is False:
-                        failed += 1
-                    else:
-                        applied_signatures += 1
-            else:
-                applied_signatures += len(edits)
+            s_out, s_ok, s_fail = core_ida_sync.tally_ida_mutations("signature", res.get("data"), len(edits))
+            signature_outcomes.extend(s_out)
+            applied_signatures += s_ok
+            failed += s_fail
     else:
         from .client.exceptions import GhidraError
 
@@ -1566,99 +1502,7 @@ def resolve_client(
 # ------------------------------------------------ Phase 3: persistent exports
 
 
-_IDALIB_EXPORT_SCRIPT = r'''
-import json, os, sys
-target, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]
-wanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]
-wanted_set = set(wanted)
-wanted_lower = {w.lower() for w in wanted}
-max_count = int(max_fns)
-want_asm = include_disasm == "1"
-try:
-    import idapro
-except ImportError as exc:
-    sys.stderr.write("MISSING_IDAPRO: " + str(exc) + "\n")
-    sys.exit(12)
-
-rc = idapro.open_database(target, run_auto_analysis=True)
-if rc:
-    sys.stderr.write(f"OPEN_FAILED ({rc}): {target}\n")
-    sys.exit(13)
-
-try:
-    import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt
-    idaapi.auto_wait()
-    has_hexrays = bool(ida_hexrays.init_hexrays_plugin())
-    md5_hex = ""
-    try:
-        raw_md5 = ida_nalt.retrieve_input_file_md5()
-        if isinstance(raw_md5, (bytes, bytearray)):
-            md5_hex = raw_md5.hex().lower()
-        else:
-            md5_hex = str(raw_md5 or "").strip().lower()
-        if md5_hex:
-            with open(os.path.join(out_dir, ".idalib_md5"), "w", encoding="utf-8") as mf:
-                mf.write(md5_hex)
-    except Exception:
-        pass
-    all_eas = list(idautils.Functions())
-    total_functions = len(all_eas)
-    records = []
-    failed = 0
-    seen_slugs = set()
-    for ea in all_eas:
-        if max_count >= 0 and len(records) >= max_count:
-            break
-        name = ida_funcs.get_func_name(ea) or hex(ea)
-        addr_hex = hex(ea)
-        if wanted_lower and name not in wanted_set and name.lower() not in wanted_lower and addr_hex.lower() not in wanted_lower:
-            continue
-        slug = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-") or f"fn_{ea:x}"
-        if slug in seen_slugs:
-            slug = f"{slug}_{ea:x}"
-        seen_slugs.add(slug)
-        c_file = f"{slug}.c"
-        asm_file = f"{slug}.asm"
-        c_ok = False
-        if has_hexrays:
-            try:
-                cfunc = ida_hexrays.decompile(ea)
-                if cfunc:
-                    with open(os.path.join(out_dir, c_file), "w", encoding="utf-8") as fh:
-                        fh.write(str(cfunc) + "\n")
-                    c_ok = True
-            except Exception:
-                c_ok = False
-        if not c_ok:
-            failed += 1
-        asm_ok = False
-        if want_asm:
-            lines = []
-            for item_ea in idautils.FuncItems(ea):
-                dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")
-                lines.append(f"{hex(item_ea)}: {dis}")
-            with open(os.path.join(out_dir, asm_file), "w", encoding="utf-8") as fh:
-                fh.write("\n".join(lines) + "\n")
-            asm_ok = True
-        records.append({
-            "addr": addr_hex,
-            "name": name,
-            "slug": slug,
-            "file_c": c_file if c_ok else None,
-            "file_asm": asm_file if asm_ok else None,
-        })
-    with open(os.path.join(out_dir, "index.jsonl"), "w", encoding="utf-8") as ih:
-        for rec in records:
-            ih.write(json.dumps(rec) + "\n")
-    complete = (not wanted_lower) and (len(records) >= total_functions)
-    try:
-        with open(os.path.join(out_dir, ".idalib_meta.json"), "w", encoding="utf-8") as mf:
-            json.dump({"md5": md5_hex, "total_functions": total_functions, "complete": complete}, mf)
-    except Exception:
-        pass
-finally:
-    idapro.close_database(save=False)
-'''
+_IDALIB_EXPORT_SCRIPT = core_ida_sync.IDALIB_EXPORT_SCRIPT
 
 
 def export_root() -> Path:
@@ -2003,23 +1847,26 @@ def read_export(
 
 
 def _write_export_readme(dest: Path, source_binary: str, md5: str, backend: str, records: List[Dict[str, Any]], failed: int) -> None:
-    lines = [
-        f"# IDA Export — {os.path.basename(source_binary) or 'database'}",
-        "",
-        f"- Binary: `{source_binary}`",
-        f"- MD5: `{md5 or 'unknown'}`",
-        f"- Backend: `{backend}`",
-        f"- Exported functions: `{len(records)}` (failed decompile: `{failed}`)",
-        "",
-        "| Address | Name | C | ASM |",
-        "| --- | --- | --- | --- |",
-    ]
-    for rec in records[:200]:
-        lines.append(
-            f"| `{rec.get('addr')}` | `{rec.get('name')}` | "
-            f"`{rec.get('file_c') or '-'}` | `{rec.get('file_asm') or '-'}` |"
-        )
-    (dest / "README.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+    (dest / "README.md").write_text(
+        core_ida_sync.render_export_readme(source_binary, md5, backend, records, failed),
+        encoding="utf-8",
+    )
+
+
+def _claim_export_marker(dest: Path) -> Path:
+    """Atomically claim ``dest/.streaming`` or raise ``IDA_BUSY`` if another export is active."""
+    dest.mkdir(parents=True, exist_ok=True)
+    marker = dest / ".streaming"
+    try:
+        fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+    except FileExistsError as exc:
+        raise IDAError(
+            f"An IDA export is already in progress for {dest}.",
+            code="IDA_BUSY",
+        ) from exc
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(json.dumps({"pid": os.getpid(), "started_at": time.time()}) + "\n")
+    return marker
 
 
 def _collect_mcp_export_functions(
@@ -2204,9 +2051,7 @@ def export_database(
         ):
             return {**existing, "reused": True}
 
-        dest.mkdir(parents=True, exist_ok=True)
-        marker = dest / ".streaming"
-        marker.write_text("streaming\n", encoding="utf-8")
+        marker = _claim_export_marker(dest)
         try:
             py_exe = os.environ.get(ENV_IDALIB_PYTHON, "").strip() or sys.executable
             proc = subprocess.run(
@@ -2310,27 +2155,25 @@ def export_database(
 
     selected, total_functions, complete = _collect_mcp_export_functions(client, wanted, max_functions)
 
-    dest.mkdir(parents=True, exist_ok=True)
-    marker = dest / ".streaming"
-    marker.write_text("streaming\n", encoding="utf-8")
+    marker = _claim_export_marker(dest)
     records: List[Dict[str, Any]] = []
     failed = 0
     seen_slugs: set[str] = set()
     batch_map: Dict[str, Dict[str, Any]] = {}
     batch_addrs = [str(fn.get("addr") or "") for fn in selected if fn.get("addr")]
-    for idx in range(0, len(batch_addrs), 20):
-        chunk = batch_addrs[idx:idx + 20]
-        try:
-            res = client.export_funcs(chunk, fmt="json", fetch_full=True)
-        except IDAError:
-            break
-        payload = res.get("data") if isinstance(res.get("data"), dict) else {}
-        entries = payload.get("functions") if isinstance(payload.get("functions"), list) else []
-        for entry in entries:
-            if isinstance(entry, dict) and entry.get("addr"):
-                batch_map[str(entry["addr"]).lower()] = entry
-
     try:
+        for idx in range(0, len(batch_addrs), 20):
+            chunk = batch_addrs[idx:idx + 20]
+            try:
+                res = client.export_funcs(chunk, fmt="json", fetch_full=True)
+            except IDAError:
+                break
+            payload = res.get("data") if isinstance(res.get("data"), dict) else {}
+            entries = payload.get("functions") if isinstance(payload.get("functions"), list) else []
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("addr"):
+                    batch_map[str(entry["addr"]).lower()] = entry
+
         for fn in selected:
             addr = str(fn.get("addr") or "")
             name = str(fn.get("name") or addr)

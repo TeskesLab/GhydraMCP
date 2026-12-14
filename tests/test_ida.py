@@ -1503,6 +1503,195 @@ class CodexReviewRegressionTests(unittest.TestCase):
             self.assertEqual(str(ida_helper.export_root()), bridge._ida_export_root())
             self.assertTrue(bridge._ida_export_root().endswith(os.path.join(".ghydra", "ida")))
 
+    def test_bridge_full_path_verification_and_standalone_idalib_export(self):
+        import ast
+        import time
+
+        # 1. Full normalized path verification refuses matching basenames in different dirs.
+        state = _FakeIDAState(md5="")
+        state.sha256 = ""
+        state.input_path = "/b/foo.exe"
+        with _ServerFixture(state) as srv, mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False):
+            with mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                    mock.patch.object(
+                        bridge,
+                        "safe_get",
+                        return_value={"success": True, "result": {
+                            "name": "foo.exe", "path": "/a/foo.exe", "imageBase": "140000000",
+                        }},
+                    ):
+                corr_bad = bridge.ida_correlate.__wrapped__(ida_port=srv.port)
+                self.assertFalse(corr_bad["success"])
+                self.assertEqual("IDA_NOT_SAME_BINARY", corr_bad["error"]["code"])
+
+                sync_bad = bridge.ida_sync.__wrapped__(apply=True, ida_port=srv.port)
+                self.assertFalse(sync_bad["success"])
+                self.assertEqual("IDA_NOT_SAME_BINARY", sync_bad["error"]["code"])
+
+            # Accepts matching full paths via Ghidra's `path` field and Windows case-insensitivity.
+            state.input_path = r"c:/bins/foo.exe"
+            with mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                    mock.patch.object(
+                        bridge,
+                        "safe_get",
+                        return_value={"success": True, "result": {
+                            "name": "foo.exe", "path": r"C:\Bins\Foo.exe", "imageBase": "140000000",
+                        }},
+                    ):
+                corr_ok = bridge.ida_correlate.__wrapped__(ida_port=srv.port)
+                self.assertTrue(corr_ok["success"], corr_ok)
+                self.assertEqual("path", corr_ok["result"]["matched_by"])
+
+        # 2. Standalone bridge contains ZERO `import ghydra` / `from ghydra` anywhere in its AST.
+        bridge_src = Path(ROOT, "bridge_mcp_hydra.py").read_text(encoding="utf-8")
+        tree = ast.parse(bridge_src)
+        bad_imports = []
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "ghydra" or alias.name.startswith("ghydra."):
+                        bad_imports.append(alias.name)
+            elif isinstance(node, ast.ImportFrom):
+                mod = node.module or ""
+                if mod == "ghydra" or mod.startswith("ghydra."):
+                    bad_imports.append(mod)
+        self.assertEqual([], bad_imports)
+
+        # 3. _ida_run_idalib_export works even with `ghydra` blocked in sys.modules.
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = os.path.join(tmp, "standalone.exe")
+            Path(fake_bin).write_bytes(b"MZ")
+            dest = os.path.join(tmp, "out")
+
+            def _fake_standalone_subproc(cmd, **kwargs):
+                Path(dest, "fn.c").write_text("void fn(void) {}\n", encoding="utf-8")
+                Path(dest, "index.jsonl").write_text(
+                    json.dumps({"addr": "0x1000", "name": "fn", "slug": "fn", "file_c": "fn.c", "file_asm": None}) + "\n",
+                    encoding="utf-8",
+                )
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with mock.patch.dict(sys.modules, {"ghydra": None, "ghydra.ida": None}), \
+                    mock.patch.object(bridge.subprocess, "run", side_effect=_fake_standalone_subproc):
+                count, failed = bridge._ida_run_idalib_export(fake_bin, dest, [], 10, False)
+            self.assertEqual((1, 0), (count, failed))
+            self.assertIn("standalone.exe", Path(dest, "README.md").read_text(encoding="utf-8"))
+
+    def test_bridge_concurrent_exports_and_sync_outcome_tally(self):
+        import time
+
+        # 1. Concurrent export writer is refused with IDA_BUSY and preserves the active writer's .streaming marker.
+        state = _FakeIDAState()
+        started = threading.Event()
+        release = threading.Event()
+        with _ServerFixture(state) as srv, tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": tmp, "GHYDRA_IDA": "1"}, clear=False):
+                def _slow_export(*args, **kwargs):
+                    started.set()
+                    release.wait(timeout=5.0)
+                    return 2, 0
+
+                with mock.patch.object(bridge, "_ida_run_mcp_export", side_effect=_slow_export):
+                    job1 = bridge.ida_export_start.__wrapped__(ida_port=srv.port, job_id="conc-1")
+                    self.assertTrue(job1["success"], job1)
+                    self.assertTrue(started.wait(timeout=2.0))
+                    job2 = bridge.ida_export_start.__wrapped__(
+                        functions="ida_custom_fn", ida_port=srv.port, job_id="conc-2",
+                    )
+                    self.assertFalse(job2["success"])
+                    self.assertEqual("IDA_BUSY", job2["error"]["code"])
+                    marker = os.path.join(job1["result"]["dir"], ".streaming")
+                    self.assertTrue(os.path.isfile(marker))
+                    release.set()
+
+                    deadline = time.time() + 5.0
+                    st = job1
+                    while st["result"]["status"] == "running" and time.time() < deadline:
+                        time.sleep(0.05)
+                        st = bridge.ida_export_status.__wrapped__(job_id="conc-1")
+                    self.assertEqual("done", st["result"]["status"])
+                    self.assertFalse(os.path.isfile(marker))
+
+                # Pre-existing external .streaming marker also blocks both CLI and bridge with IDA_BUSY without unlinking it.
+                digest_dir = os.path.join(tmp, "ida", bridge._ida_export_digest(state.input_path, md5=state.md5))
+                os.makedirs(digest_dir, exist_ok=True)
+                ext_marker = os.path.join(digest_dir, ".streaming")
+                Path(ext_marker).write_text("external\n", encoding="utf-8")
+                ext_res = bridge.ida_export_start.__wrapped__(force=True, ida_port=srv.port, job_id="conc-3")
+                self.assertFalse(ext_res["success"])
+                self.assertEqual("IDA_BUSY", ext_res["error"]["code"])
+                self.assertTrue(os.path.isfile(ext_marker))
+
+                client = ida_helper.Client(port=srv.port)
+                with self.assertRaises(ida_helper.IDAError) as cli_busy:
+                    ida_helper.export_database(client, force=True)
+                self.assertEqual("IDA_BUSY", cli_busy.exception.code)
+                self.assertTrue(os.path.isfile(ext_marker))
+
+        # 2. bridge.ida_sync accurately counts per-item failures returned inside IDA RPC payloads.
+        class _MixedOutcomeGhidra:
+            def get(self, endpoint, params=None):
+                if endpoint in ("program", "/program"):
+                    return {"success": True, "result": {
+                        "name": "sample.exe", "executablePath": state.input_path,
+                        "executableMD5": state.md5, "imageBase": "10000000",
+                    }}
+                if endpoint == "functions":
+                    return {"success": True, "result": [
+                        {"address": "10001000", "name": "renamed_ok", "comment": "c1", "signature": "void renamed_ok(void)"},
+                        {"address": "10001100", "name": "dup_collision", "comment": "", "signature": ""},
+                    ]}
+                return {"success": True, "result": {}}
+
+        def _mixed_ida_tool(endpoint, tool_name, args=None, **kwargs):
+            if tool_name == "server_health":
+                return {"data": {"status": "ok", "input_path": state.input_path, "imagebase": state.imagebase}}
+            if tool_name == "list_funcs":
+                return {"data": [{"data": [
+                    {"addr": "0x140001000", "name": "sub_140001000"},
+                    {"addr": "0x140001100", "name": "sub_140001100"},
+                ], "next_offset": None, "total": 2}]}
+            if tool_name == "disasm":
+                return {"data": {"asm": {"lines": [{"addr": (args or {}).get("addr", ""), "instruction": "nop"}]}}}
+            if tool_name == "export_funcs":
+                return {"data": {"format": "prototypes", "functions": []}}
+            if tool_name == "rename":
+                return {"data": {
+                    "func": [
+                        {"addr": "0x140001000", "new": "renamed_ok"},
+                        {"addr": "0x140001100", "error": "Name 'dup_collision' already exists"},
+                    ],
+                    "summary": {"total": 2, "ok": 1, "failed": 1},
+                }}
+            if tool_name == "set_comments":
+                return {"data": {"result": [{"addr": "0x140001000", "error": "Read-only segment"}]}}
+            if tool_name == "set_type":
+                return {"data": {"result": [{"addr": "0x140001000", "ok": False, "error": "Bad type"}]}}
+            return {"data": {}}
+
+        with _ServerFixture(state) as srv, \
+                mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False), \
+                mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                mock.patch.object(bridge, "safe_get", side_effect=lambda p, ep, params=None: _MixedOutcomeGhidra().get(ep, params)), \
+                mock.patch.object(bridge, "_ida_call_tool", side_effect=_mixed_ida_tool):
+            sync_res = bridge.ida_sync.__wrapped__(
+                direction="ghidra-to-ida",
+                include_comments=True,
+                include_signatures=True,
+                overwrite_named=False,
+                apply=True,
+                ida_port=srv.port,
+            )
+        self.assertTrue(sync_res["success"], sync_res)
+        counts = sync_res["result"]["results"]
+        self.assertEqual(1, counts["applied_renames"])
+        self.assertEqual(0, counts["applied_comments"])
+        self.assertEqual(0, counts["applied_signatures"])
+        self.assertEqual(3, counts["failed"])
+
+        # summary-only ok=0 must not fall back to len(batch).
+        self.assertEqual(([], 0, 2), ida_sync_core.tally_ida_mutations("rename", {"summary": {"ok": 0, "failed": 2}}, 2))
+
 
 if __name__ == "__main__":
     unittest.main()

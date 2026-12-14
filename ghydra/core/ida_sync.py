@@ -7,7 +7,7 @@ Contains zero I/O or global state so ``scripts/gen_core.py`` can splice it into
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional
+from typing import Any, Dict, List, Optional, Tuple
 
 SYNC_DIRECTIONS = ("ghidra-to-ida", "ida-to-ghidra")
 
@@ -15,6 +15,102 @@ _GENERIC_NAME_RE = re.compile(
     r"^(?:FUN_|sub_|LAB_|loc_|j_sub_|nullsub_)[0-9a-fA-F]+$",
     re.IGNORECASE,
 )
+
+_PATH_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+
+IDALIB_EXPORT_SCRIPT = r'''
+import json, os, sys
+target, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]
+wanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]
+wanted_set = set(wanted)
+wanted_lower = {w.lower() for w in wanted}
+max_count = int(max_fns)
+want_asm = include_disasm == "1"
+try:
+    import idapro
+except ImportError as exc:
+    sys.stderr.write("MISSING_IDAPRO: " + str(exc) + "\n")
+    sys.exit(12)
+
+rc = idapro.open_database(target, run_auto_analysis=True)
+if rc:
+    sys.stderr.write(f"OPEN_FAILED ({rc}): {target}\n")
+    sys.exit(13)
+
+try:
+    import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt
+    idaapi.auto_wait()
+    has_hexrays = bool(ida_hexrays.init_hexrays_plugin())
+    md5_hex = ""
+    try:
+        raw_md5 = ida_nalt.retrieve_input_file_md5()
+        if isinstance(raw_md5, (bytes, bytearray)):
+            md5_hex = raw_md5.hex().lower()
+        else:
+            md5_hex = str(raw_md5 or "").strip().lower()
+        if md5_hex:
+            with open(os.path.join(out_dir, ".idalib_md5"), "w", encoding="utf-8") as mf:
+                mf.write(md5_hex)
+    except Exception:
+        pass
+    all_eas = list(idautils.Functions())
+    total_functions = len(all_eas)
+    records = []
+    failed = 0
+    seen_slugs = set()
+    for ea in all_eas:
+        if max_count >= 0 and len(records) >= max_count:
+            break
+        name = ida_funcs.get_func_name(ea) or hex(ea)
+        addr_hex = hex(ea)
+        if wanted_lower and name not in wanted_set and name.lower() not in wanted_lower and addr_hex.lower() not in wanted_lower:
+            continue
+        slug = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-") or f"fn_{ea:x}"
+        if slug in seen_slugs:
+            slug = f"{slug}_{ea:x}"
+        seen_slugs.add(slug)
+        c_file = f"{slug}.c"
+        asm_file = f"{slug}.asm"
+        c_ok = False
+        if has_hexrays:
+            try:
+                cfunc = ida_hexrays.decompile(ea)
+                if cfunc:
+                    with open(os.path.join(out_dir, c_file), "w", encoding="utf-8") as fh:
+                        fh.write(str(cfunc) + "\n")
+                    c_ok = True
+            except Exception:
+                c_ok = False
+        if not c_ok:
+            failed += 1
+        asm_ok = False
+        if want_asm:
+            lines = []
+            for item_ea in idautils.FuncItems(ea):
+                dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")
+                lines.append(f"{hex(item_ea)}: {dis}")
+            with open(os.path.join(out_dir, asm_file), "w", encoding="utf-8") as fh:
+                fh.write("\n".join(lines) + "\n")
+            asm_ok = True
+        records.append({
+            "addr": addr_hex,
+            "name": name,
+            "slug": slug,
+            "file_c": c_file if c_ok else None,
+            "file_asm": asm_file if asm_ok else None,
+        })
+    with open(os.path.join(out_dir, "index.jsonl"), "w", encoding="utf-8") as ih:
+        for rec in records:
+            ih.write(json.dumps(rec) + "\n")
+    complete = (not wanted_lower) and (len(records) >= total_functions)
+    try:
+        with open(os.path.join(out_dir, ".idalib_meta.json"), "w", encoding="utf-8") as mf:
+            json.dump({"md5": md5_hex, "total_functions": total_functions, "complete": complete}, mf)
+    except Exception:
+        pass
+finally:
+    idapro.close_database(save=False)
+'''
 
 
 def is_generic_name(name: Any) -> bool:
@@ -47,6 +143,192 @@ def parse_ea(value: Any) -> Optional[int]:
             return int(text, 0)
         except ValueError:
             return None
+
+
+def normalize_binary_path(path: Any) -> str:
+    """Normalize Windows and POSIX executable paths consistently across platforms."""
+    text = str(path or "").strip()
+    if not text:
+        return ""
+    windows = bool(_PATH_DRIVE_RE.match(text)) or "\\" in text
+    text = text.replace("\\", "/")
+    prefix = "//" if text.startswith("//") else ""
+    body = text[2:] if prefix else text
+    body = re.sub(r"/+", "/", body)
+    if len(body) > 1:
+        body = body.rstrip("/")
+    normalized = prefix + body
+    return normalized.lower() if windows else normalized
+
+
+def verify_binary_identity(
+    ghidra_info: Dict[str, Any],
+    ida_metadata: Dict[str, Any],
+    ida_health: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Verify binary identity between Ghidra and IDA by hashes or full normalized path."""
+    health = dict(ida_health or {})
+    meta = dict(ida_metadata or {})
+    ghidra = dict(ghidra_info or {})
+
+    def _first(mapping: Dict[str, Any], *keys: str) -> Any:
+        for key in keys:
+            val = mapping.get(key)
+            if val not in (None, ""):
+                return val
+        return None
+
+    def _hash_match(g_hash: Any, i_hash: Any) -> Optional[bool]:
+        g_clean = str(g_hash or "").strip().lower()
+        i_clean = str(i_hash or "").strip().lower()
+        if g_clean and i_clean:
+            return g_clean == i_clean
+        return None
+
+    md5_check = _hash_match(
+        _first(ghidra, "md5", "executableMD5", "executableMd5"),
+        _first(meta, "md5"),
+    )
+    sha256_check = _hash_match(
+        _first(ghidra, "sha256", "executableSHA256", "executableSha256"),
+        _first(meta, "sha256"),
+    )
+    if md5_check is False or sha256_check is False:
+        return {
+            "ok": False,
+            "code": "IDA_NOT_SAME_BINARY",
+            "message": "IDA binary hash does not match the active Ghidra program.",
+        }
+
+    matched_by = ""
+    if md5_check is True:
+        matched_by = "md5"
+    elif sha256_check is True:
+        matched_by = "sha256"
+    else:
+        g_path = _first(ghidra, "executablePath", "executable_path", "location", "path", "name", "programName")
+        i_path = _first(meta, "path") or _first(health, "input_path", "module", "idb_path")
+        g_norm = normalize_binary_path(g_path) if g_path else ""
+        i_norm = normalize_binary_path(i_path) if i_path else ""
+        if not g_norm or not i_norm or g_norm != i_norm:
+            return {
+                "ok": False,
+                "code": "IDA_NOT_SAME_BINARY",
+                "message": (
+                    f"IDA binary ({i_path or 'unknown'}) does not match "
+                    f"active Ghidra program ({g_path or 'unknown'})."
+                ),
+            }
+        matched_by = "path"
+
+    g_base_raw = _first(ghidra, "imageBase", "image_base")
+    i_base_raw = _first(meta, "base") or _first(health, "imagebase")
+    if g_base_raw is None or i_base_raw is None:
+        return {
+            "ok": False,
+            "code": "IDA_ERROR",
+            "message": "Missing image base on Ghidra or IDA metadata; cannot correlate addresses.",
+        }
+
+    g_base = parse_ea(g_base_raw)
+    i_base = parse_ea(i_base_raw)
+    if g_base is None or i_base is None:
+        return {
+            "ok": False,
+            "code": "IDA_ERROR",
+            "message": "Invalid image base on Ghidra or IDA metadata; cannot correlate addresses.",
+        }
+    return {
+        "ok": True,
+        "matched_by": matched_by,
+        "ghidra_base": g_base,
+        "ida_base": i_base,
+    }
+
+
+def render_export_readme(
+    source_binary: str,
+    md5: str,
+    backend: str,
+    records: List[Dict[str, Any]],
+    failed: int,
+) -> str:
+    """Render Markdown summary table for a completed IDA export bundle."""
+    base_name = str(source_binary or "").replace("\\", "/").rsplit("/", 1)[-1] or "database"
+    lines = [
+        f"# IDA Export — {base_name}",
+        "",
+        f"- Binary: `{source_binary}`",
+        f"- MD5: `{md5 or 'unknown'}`",
+        f"- Backend: `{backend}`",
+        f"- Exported functions: `{len(records)}` (failed decompile: `{failed}`)",
+        "",
+        "| Address | Name | C | ASM |",
+        "| --- | --- | --- | --- |",
+    ]
+    for rec in records[:200]:
+        lines.append(
+            f"| `{rec.get('addr')}` | `{rec.get('name')}` | "
+            f"`{rec.get('file_c') or '-'}` | `{rec.get('file_asm') or '-'}` |"
+        )
+    return "\n".join(lines) + "\n"
+
+
+def tally_ida_mutations(
+    kind: str,
+    payload: Any,
+    expected: int,
+) -> Tuple[List[Dict[str, Any]], int, int]:
+    """Count per-item applied and failed IDA mutation results from an MCP response payload."""
+    outcomes: List[Dict[str, Any]] = []
+    applied = 0
+    failed = 0
+
+    def _unwrap(data: Any) -> List[Dict[str, Any]]:
+        if isinstance(data, list):
+            return [i for i in data if isinstance(i, dict)]
+        if isinstance(data, dict):
+            for key in ("result", "data"):
+                val = data.get(key)
+                if isinstance(val, list):
+                    return [i for i in val if isinstance(i, dict)]
+        return []
+
+    if kind == "rename":
+        data = payload if isinstance(payload, dict) else {}
+        entries = data.get("func") if isinstance(data.get("func"), list) else []
+        dict_entries = [e for e in entries if isinstance(e, dict)]
+        if dict_entries:
+            for entry in dict_entries:
+                outcomes.append(entry)
+                if entry.get("error") or entry.get("ok") is False:
+                    failed += 1
+                else:
+                    applied += 1
+            return outcomes, applied, failed
+        summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
+        failed_raw = summary.get("failed")
+        failed = int(failed_raw) if failed_raw is not None and not isinstance(failed_raw, bool) else 0
+        ok_raw = summary.get("ok")
+        if ok_raw is not None and not isinstance(ok_raw, bool):
+            applied = int(ok_raw)
+        elif failed_raw is not None:
+            applied = max(0, int(expected) - failed)
+        else:
+            applied = int(expected)
+        return outcomes, applied, failed
+
+    entries = _unwrap(payload)
+    if entries:
+        for entry in entries:
+            outcomes.append(entry)
+            if entry.get("error") or entry.get("ok") is False:
+                failed += 1
+            else:
+                applied += 1
+        return outcomes, applied, failed
+
+    return outcomes, int(expected), 0
 
 
 def matched_pairs(
