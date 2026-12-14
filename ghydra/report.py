@@ -217,7 +217,13 @@ def collect_ida(ghidra: Dict[str, Any], request: ReportRequest) -> Dict[str, Any
     fn_list = fn_page.get("data") if isinstance(fn_page.get("data"), list) else []
     total = fn_page.get("total", len(fn_list))
     fn_next = fn_page.get("next_offset")
-    fn_trunc = bool(fn_res.get("truncated")) or (fn_next is not None)
+    if fn_next is None and isinstance(fn_page.get("cursor"), dict) and not fn_page["cursor"].get("done"):
+        fn_next = fn_page["cursor"].get("next")
+    fn_trunc = (
+        bool(fn_res.get("truncated"))
+        or (fn_next is not None)
+        or ida_helper.core_ida_sync.cursor_incomplete(fn_page, 0)
+    )
     out_ida: Dict[str, Any] = {
         "enabled": True,
         "errors": [],
@@ -278,25 +284,37 @@ def collect_ida_code(ida_data: Dict[str, Any], chosen: List[Dict[str, Any]],
                     first_failed = True
                 else:
                     truncated = True
+                    next_offset = offset
                 break
             payload = res.get("data") if isinstance(res.get("data"), dict) else {}
             if total_lines is None and payload.get("total_lines") is not None:
                 total_lines = payload.get("total_lines")
             chunk = str(payload.get("code") or "")
+            cursor = payload.get("cursor")
+            cancelled = isinstance(cursor, dict) and cursor.get("cancelled") is True
             nxt = ida_helper.core_ida_sync.next_disasm_offset(payload, offset)
+            incomplete = ida_helper.core_ida_sync.cursor_incomplete(payload, offset)
             if res.get("truncated"):
                 if chunk:
                     chunks.append(chunk)
                 truncated = True
                 download_url = res.get("download_url")
-                next_offset = nxt
+                next_offset = nxt if nxt is not None else (offset if offset > 0 else None)
                 break
             if chunk:
                 chunks.append(chunk)
+            if cancelled:
+                truncated = True
+                next_offset = nxt if nxt is not None else offset
+                break
             if nxt is not None:
                 next_offset = nxt
                 offset = nxt
                 continue
+            if incomplete:
+                truncated = True
+                next_offset = offset
+                break
             if offset == 0 and payload.get("truncated"):
                 truncated = True
                 next_offset = None
@@ -305,6 +323,7 @@ def collect_ida_code(ida_data: Dict[str, Any], chosen: List[Dict[str, Any]],
             break
         else:
             truncated = True
+            next_offset = offset
 
         if first_failed or not chunks:
             continue

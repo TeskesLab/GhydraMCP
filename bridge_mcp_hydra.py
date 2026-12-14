@@ -2440,7 +2440,7 @@ def _core_raw_import_arguments(options):
 # <<< end generated from ghydra/core/raw_import.py
 
 
-# >>> generated from ghydra/core/ida_sync.py (ae9582708d6657cf) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/ida_sync.py (9a977d3d1bea68ef) — edit the core, then run scripts/gen_core.py
 _CORE_IDA_SYNC_DIRECTIONS = ('ghidra-to-ida', 'ida-to-ghidra')
 
 _CORE_IDA_MAX_EXPORT_STEM_LEN = 120
@@ -2760,6 +2760,28 @@ def _core_ida_next_disasm_offset(payload, current_offset):
     except (TypeError, ValueError):
         return None
     return nxt_int if nxt_int > int(current_offset) else None
+
+def _core_ida_cursor_incomplete(payload, current_offset):
+    """Return True when a page cursor reports cancellation, done=False, or a stalled next offset."""
+    if not isinstance(payload, dict):
+        return False
+    cursor = payload.get('cursor')
+    if not isinstance(cursor, dict):
+        return False
+    if cursor.get('cancelled') is True:
+        return True
+    if cursor.get('done') is True:
+        return False
+    if cursor.get('done') is False:
+        return True
+    raw_next = cursor.get('next')
+    if raw_next is not None and (not isinstance(raw_next, bool)):
+        try:
+            if int(raw_next) <= int(current_offset):
+                return True
+        except (TypeError, ValueError):
+            return True
+    return False
 
 def _core_ida_export_covers(state, functions, *, max_functions=None, include_disasm=False):
     """Return True if an existing complete export satisfies *functions*, *max_functions*, and *include_disasm*."""
@@ -4743,11 +4765,16 @@ def format_ida_result(response: dict, **kwargs) -> str:
 
     def _next_call(tool_name: str, **call_args: Any) -> str:
         params: Dict[str, Any] = {k: v for k, v in call_args.items() if v is not None}
+        if kwargs.get("fetch_full"):
+            params["fetch_full"] = True
         if kwargs.get("ida_port") is not None:
             params["ida_port"] = kwargs["ida_port"]
         if kwargs.get("ida_url"):
             params["ida_url"] = kwargs["ida_url"]
-        arg_text = ", ".join(f"{k}={json.dumps(v)}" for k, v in params.items())
+        arg_text = ", ".join(
+            f"{k}={'True' if v else 'False'}" if isinstance(v, bool) else f"{k}={json.dumps(v)}"
+            for k, v in params.items()
+        )
         return f"Next: {tool_name}({arg_text})"
 
     if "code" in result and "addr" in result:
@@ -4761,8 +4788,18 @@ def format_ida_result(response: dict, **kwargs) -> str:
             header += " (partial)"
         parts = [f"{header}\n\n{result.get('code') or ''}"]
         if nxt is not None:
+            inc_addrs = False if kwargs.get("include_addresses") is False else None
+            max_lines_arg = kwargs.get("max_lines")
+            if max_lines_arg == 500:
+                max_lines_arg = None
             parts.append(f"Next offset: {nxt}")
-            parts.append(_next_call("ida_decompile", target=result.get("addr"), offset=nxt))
+            parts.append(_next_call(
+                "ida_decompile",
+                target=result.get("addr"),
+                include_addresses=inc_addrs,
+                max_lines=max_lines_arg,
+                offset=nxt,
+            ))
         if cancelled:
             parts.append("  [query cancelled early before completion]")
         if (note := _overflow_line()):
@@ -4784,8 +4821,16 @@ def format_ida_result(response: dict, **kwargs) -> str:
                 header += " (partial; more instructions available)"
             out_lines = [header, "", *lines]
             if nxt is not None:
+                max_insns = kwargs.get("max_instructions")
+                if max_insns == 200:
+                    max_insns = None
                 out_lines.append(f"Next offset: {nxt}")
-                out_lines.append(_next_call("ida_disasm", target=result.get("addr"), offset=nxt))
+                out_lines.append(_next_call(
+                    "ida_disasm",
+                    target=result.get("addr"),
+                    max_instructions=max_insns,
+                    offset=nxt,
+                ))
             if cancelled:
                 out_lines.append("  [query cancelled early before completion]")
             if (note := _overflow_line()):
@@ -4920,6 +4965,11 @@ def format_ida_result(response: dict, **kwargs) -> str:
         matches = result.get("matches") or []
         nxt, cancelled = _next_cursor()
         pat = kwargs.get("pattern") or result.get("query") or None
+        if pat == ".*":
+            pat = None
+        str_limit = kwargs.get("limit")
+        if str_limit == 100:
+            str_limit = None
         if not matches:
             out_lines = ["No matching IDA strings."]
         else:
@@ -4929,7 +4979,7 @@ def format_ida_result(response: dict, **kwargs) -> str:
                     out_lines.append(f"  {m.get('addr', '?')}: {m.get('string', '')}")
         if nxt is not None:
             out_lines.append(f"Next offset: {nxt}")
-            out_lines.append(_next_call("ida_strings", pattern=pat, offset=nxt))
+            out_lines.append(_next_call("ida_strings", pattern=pat, limit=str_limit, offset=nxt))
         if cancelled:
             out_lines.append("  [query cancelled early before completion]")
         if (note := _overflow_line()):
@@ -4940,6 +4990,15 @@ def format_ida_result(response: dict, **kwargs) -> str:
         items = result.get("xrefs") or result.get("data") or []
         target = result.get("addr") or result.get("resolved_addr") or result.get("target") or "?"
         nxt, cancelled = _next_cursor()
+        xr_dir = kwargs.get("direction")
+        if xr_dir == "both":
+            xr_dir = None
+        xr_type = kwargs.get("xref_type")
+        if xr_type == "any":
+            xr_type = None
+        xr_limit = kwargs.get("limit")
+        if xr_limit == 100:
+            xr_limit = None
         if not items:
             out_lines = [f"No IDA cross-references for {target}."]
         else:
@@ -4953,7 +5012,14 @@ def format_ida_result(response: dict, **kwargs) -> str:
                     out_lines.append(f"  [{xr.get('direction', 'to')}/{xr.get('type', '?')}] {addr}{extra}")
         if nxt is not None:
             out_lines.append(f"Next offset: {nxt}")
-            out_lines.append(_next_call("ida_xrefs", target=target, offset=nxt))
+            out_lines.append(_next_call(
+                "ida_xrefs",
+                target=target,
+                direction=xr_dir,
+                xref_type=xr_type,
+                limit=xr_limit,
+                offset=nxt,
+            ))
         if cancelled:
             out_lines.append("  [query cancelled early before completion]")
         if (note := _overflow_line()):
@@ -4966,6 +5032,9 @@ def format_ida_result(response: dict, **kwargs) -> str:
         items = result.get("data") or []
         nxt, cancelled = _next_cursor()
         flt = kwargs.get("filter_pattern") or None
+        fn_count = kwargs.get("count")
+        if fn_count == 100:
+            fn_count = None
         if not items:
             out_lines = ["No IDA functions matched."]
         else:
@@ -4975,7 +5044,7 @@ def format_ida_result(response: dict, **kwargs) -> str:
                     out_lines.append(f"  {fn.get('addr', '?')}  {fn.get('name', '?')}  ({fn.get('size', '')})")
         if nxt is not None:
             out_lines.append(f"Next offset: {nxt}")
-            out_lines.append(_next_call("ida_functions", offset=nxt, filter_pattern=flt))
+            out_lines.append(_next_call("ida_functions", offset=nxt, count=fn_count, filter_pattern=flt))
         if cancelled:
             out_lines.append("  [query cancelled early before completion]")
         if (note := _overflow_line()):
@@ -13075,6 +13144,11 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
             fn_page = raw_data
         else:
             fn_page = {}
+        if _core_ida_cursor_incomplete(fn_page, offset):
+            raise _IdaFailure(
+                "IDA list_funcs returned an incomplete or cancelled cursor.",
+                "IDA_TRUNCATED",
+            )
         fn_items = _ida_unwrap_list(fn_page)
         if total_functions is None and isinstance(fn_page, dict) and isinstance(fn_page.get("total"), int):
             total_functions = int(fn_page["total"])
@@ -13435,7 +13509,10 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                                 "IDA_TRUNCATED",
                             )
                         dec_data = dec.get("data") if isinstance(dec.get("data"), dict) else {}
+                        dec_cursor = dec_data.get("cursor")
+                        c_cancelled = isinstance(dec_cursor, dict) and dec_cursor.get("cancelled") is True
                         nxt_c = _core_ida_next_disasm_offset(dec_data, c_offset)
+                        c_incomplete = _core_ida_cursor_incomplete(dec_data, c_offset)
                         if c_offset == 0 and dec_data.get("truncated") and nxt_c is None:
                             raise _IdaFailure(
                                 f"IDA decompile output for {addr} was truncated and could not be fetched in full.",
@@ -13444,7 +13521,12 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                         c_piece = str(dec_data.get("code") or "")
                         if c_piece:
                             c_chunks.append(c_piece)
+                        if c_cancelled:
+                            c_truncated = True
+                            break
                         if nxt_c is None:
+                            if c_incomplete:
+                                c_truncated = True
                             break
                         c_offset = nxt_c
                     else:
@@ -13497,8 +13579,16 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                             lines = _ida_format_disasm_lines(dis_data)
                             if lines:
                                 all_lines.extend(lines)
+                            dis_cursor = dis_data.get("cursor")
+                            dis_cancelled = isinstance(dis_cursor, dict) and dis_cursor.get("cancelled") is True
                             nxt = _core_ida_next_disasm_offset(dis_data, asm_offset)
+                            dis_incomplete = _core_ida_cursor_incomplete(dis_data, asm_offset)
+                            if dis_cancelled:
+                                asm_truncated = True
+                                break
                             if nxt is None:
+                                if dis_incomplete:
+                                    asm_truncated = True
                                 break
                             asm_offset = nxt
                         else:

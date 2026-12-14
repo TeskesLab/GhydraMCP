@@ -3612,6 +3612,154 @@ class CodexReviewRegressionTests(unittest.TestCase):
             self.assertIn("Next offset:", out_tbl, f"{kind}: {out_tbl}")
             self.assertIn(needle, out_tbl, f"{kind}: {out_tbl}")
 
+    def test_round14_xref_continuation_filters_and_cancelled_cursor_pagination(self):
+        from ghydra import report as report_mod
+
+        # 1. `Next:` continuation hints preserve all non-default filter/limit/option parameters
+        #    and render valid Python booleans (`True` / `False`).
+        xref_txt = bridge._render_tool_output(
+            {"success": True, "result": {
+                "target": "0x140001000",
+                "xrefs": [{"direction": "to", "type": "code", "addr": "0x140002000"}],
+                "next_offset": 50,
+            }},
+            "ida_xrefs",
+            {"target": "0x140001000", "direction": "to", "xref_type": "code", "limit": 25, "fetch_full": True, "ida_port": 13337},
+        )
+        self.assertIn(
+            'Next: ida_xrefs(target="0x140001000", direction="to", xref_type="code", limit=25, offset=50, fetch_full=True, ida_port=13337)',
+            xref_txt,
+        )
+
+        dec_txt = bridge._render_tool_output(
+            {"success": True, "result": {"addr": "0x140001000", "code": "void f(){}", "cursor": {"next": 50}}},
+            "ida_decompile",
+            {"target": "0x140001000", "include_addresses": False, "max_lines": 50},
+        )
+        self.assertIn('Next: ida_decompile(target="0x140001000", include_addresses=False, max_lines=50, offset=50)', dec_txt)
+
+        dis_txt = bridge._render_tool_output(
+            {"success": True, "result": {
+                "addr": "0x140001000",
+                "asm": {"name": "main", "lines": [{"addr": "140001000", "instruction": "ret"}]},
+                "cursor": {"next": 50},
+            }},
+            "ida_disasm",
+            {"target": "0x140001000", "max_instructions": 50},
+        )
+        self.assertIn('Next: ida_disasm(target="0x140001000", max_instructions=50, offset=50)', dis_txt)
+
+        str_txt = bridge._render_tool_output(
+            {"success": True, "result": {"matches": [{"addr": "0x1", "string": "secret"}], "cursor": {"next": 20}}},
+            "ida_strings",
+            {"pattern": "secret", "limit": 20},
+        )
+        self.assertIn('Next: ida_strings(pattern="secret", limit=20, offset=20)', str_txt)
+
+        fn_txt = bridge._render_tool_output(
+            {"success": True, "result": {"data": [{"addr": "0x1", "name": "sub_1", "size": "4"}], "next_offset": 50}},
+            "ida_functions",
+            {"count": 50, "filter_pattern": "sub_"},
+        )
+        self.assertIn('Next: ida_functions(offset=50, count=50, filter_pattern="sub_")', fn_txt)
+
+        # 2. Report `collect_ida_code` & `render_markdown` detect a cancelled terminal decompile page
+        #    with no advancing cursor (`cursor={"cancelled": True}`) and preserve `next_offset=500`.
+        class _CancelledReportClient:
+            def decompile(self, target, *, include_addresses=True, max_lines=500, offset=0, fetch_full=False):
+                if offset == 0:
+                    return {"data": {"addr": target, "code": "int main(void) {", "cursor": {"next": 500}, "total_lines": 1000}, "truncated": False}
+                return {"data": {"addr": target, "code": "", "cursor": {"cancelled": True}, "total_lines": 1000}, "truncated": False}
+
+        ida_data = {
+            "enabled": True,
+            "endpoint": "http://127.0.0.1:13337/mcp",
+            "health": {"hexrays_ready": True},
+            "metadata": {"module": "sample.exe", "md5": "11" * 16},
+            "correlation": {"ghidra_image_base": "0x10000000", "ida_image_base": "0x140000000", "delta": "0x130000000"},
+            "_client": _CancelledReportClient(),
+        }
+        chosen = [{"address": "10001000", "name": "main", "kuna_size": 0, "signature": ""}]
+        recs = report_mod.collect_ida_code(ida_data, chosen, limit=5)
+        self.assertEqual(1, len(recs))
+        self.assertIs(recs[0]["truncated"], True)
+        self.assertEqual(500, recs[0]["next_offset"])
+
+        md = report_mod.render_markdown({
+            "binary": "sample.exe",
+            "ghidra": {"program": {"name": "sample.exe"}, "functions": [], "segments": [], "imports": [], "strings": []},
+            "kuna": {"enabled": False, "errors": []},
+            "comparison": {},
+            "functions": chosen,
+            "decompiled": [],
+            "kuna_code": [],
+            "ida": {k: v for k, v in ida_data.items() if k != "_client"},
+            "ida_code": recs,
+            "ida_comparison": {},
+            "annotations": {"annotations": []},
+        })
+        self.assertIn("Hex-Rays decompilation is truncated", md)
+        self.assertIn("next_offset=500", md)
+
+        # 3. Exporter helpers & bridge MCP exporter mark cancelled terminal pages truncated & un-reusable.
+        state = _FakeIDAState()
+        state.functions_list = [{"addr": "0x140001000", "name": "main", "size": "0x10"}]
+        with _ServerFixture(state) as srv, tempfile.TemporaryDirectory() as tmp:
+            client = ida_helper.Client(port=srv.port)
+            with mock.patch.object(
+                client, "decompile",
+                side_effect=[
+                    {"data": {"addr": "0x140001000", "code": "int main() {", "cursor": {"next": 1}}, "truncated": False},
+                    {"data": {"addr": "0x140001000", "code": "", "cursor": {"cancelled": True}}, "truncated": False},
+                ],
+            ):
+                code, c_trunc = ida_helper._fetch_full_decompile_code(client, "0x140001000")
+            self.assertEqual("int main() {", code)
+            self.assertIs(c_trunc, True)
+
+            with mock.patch.object(
+                client, "disasm",
+                side_effect=[
+                    {"data": {"addr": "0x140001000", "asm": {"lines": [{"addr": "140001000", "instruction": "nop"}]}, "cursor": {"next": 1}}, "truncated": False},
+                    {"data": {"addr": "0x140001000", "asm": {"lines": []}, "cursor": {"cancelled": True}}, "truncated": False},
+                ],
+            ):
+                asm_lines, a_trunc = ida_helper._fetch_full_disasm_lines(client, "0x140001000")
+            self.assertEqual(["0x140001000: nop"], asm_lines)
+            self.assertIs(a_trunc, True)
+
+            orig_call = bridge._ida_call_tool
+            b_dest = os.path.join(tmp, "b-cancelled")
+
+            def _cancel_bridge_tool(endpoint, tool_name, args=None, **kw):
+                if tool_name == "export_funcs":
+                    raise bridge._IdaFailure("unavail", "IDA_ERROR")
+                if tool_name == "decompile":
+                    off = (args or {}).get("offset", 0)
+                    if off == 0:
+                        return {"data": {"addr": "0x140001000", "code": "int main() {", "cursor": {"next": 1}}, "truncated": False}
+                    return {"data": {"addr": "0x140001000", "code": "", "cursor": {"cancelled": True}}, "truncated": False}
+                if tool_name == "disasm":
+                    off = (args or {}).get("offset", 0)
+                    if off == 0:
+                        return {"data": {"addr": "0x140001000", "asm": {"lines": [{"addr": "140001000", "instruction": "nop"}]}, "cursor": {"next": 1}}, "truncated": False}
+                    return {"data": {"addr": "0x140001000", "asm": {"lines": []}, "cursor": {"cancelled": True}}, "truncated": False}
+                return orig_call(endpoint, tool_name, args, **kw)
+
+            with mock.patch.object(bridge, "_ida_call_tool", side_effect=_cancel_bridge_tool):
+                cnt, failed = bridge._ida_run_mcp_export(
+                    f"http://127.0.0.1:{srv.port}/mcp",
+                    {"allow_remote": False, "allow_unsafe": False},
+                    b_dest, "sample.exe", state.md5, [], 10, True,
+                )
+            self.assertEqual((1, 1), (cnt, failed))
+            st = bridge._ida_export_state(b_dest)
+            self.assertIs(st["c_complete"], False)
+            self.assertIs(st["include_disasm"], False)
+            rec = json.loads(Path(b_dest, "index.jsonl").read_text(encoding="utf-8").strip())
+            self.assertIs(rec.get("c_truncated"), True)
+            self.assertIs(rec.get("asm_truncated"), True)
+
 
 if __name__ == "__main__":
     unittest.main()

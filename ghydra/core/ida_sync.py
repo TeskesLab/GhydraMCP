@@ -667,6 +667,29 @@ def next_disasm_offset(payload: Any, current_offset: int) -> Optional[int]:
     return nxt_int if nxt_int > int(current_offset) else None
 
 
+def cursor_incomplete(payload: Any, current_offset: int) -> bool:
+    """Return True when a page cursor reports cancellation, done=False, or a stalled next offset."""
+    if not isinstance(payload, dict):
+        return False
+    cursor = payload.get("cursor")
+    if not isinstance(cursor, dict):
+        return False
+    if cursor.get("cancelled") is True:
+        return True
+    if cursor.get("done") is True:
+        return False
+    if cursor.get("done") is False:
+        return True
+    raw_next = cursor.get("next")
+    if raw_next is not None and not isinstance(raw_next, bool):
+        try:
+            if int(raw_next) <= int(current_offset):
+                return True
+        except (TypeError, ValueError):
+            return True
+    return False
+
+
 def export_covers(
     state: Dict[str, Any],
     functions: Optional[List[str]],

@@ -5,7 +5,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 
 ## Interface
 <details>
-<summary>Expand interface (72 items)</summary>
+<summary>Expand interface (73 items)</summary>
 
 - [ghydra/core/bsim_compare.py:BSimComparisonError] Exception (ValueError subclass) with `.code` (default 'BSIM_COMPARISON_INVALID')
 - [ghydra/core/bsim_compare.py:compare_match] compare_match(selection, target, reference) -> Dict[str, Any] non-mutating BSim comparison report
@@ -53,6 +53,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/ida_sync.py:matched_pairs] matched_pairs(ghidra_functions, ida_functions, ghidra_base, ida_base) -> List[Dict[str, Any]] RVA-aligned function pairs
 - [ghydra/core/ida_sync.py:extract_disasm_entry_comment] extract_disasm_entry_comment(payload) -> str extracts entry comments from disasm responses
 - [ghydra/core/ida_sync.py:next_disasm_offset] next_disasm_offset(payload, current_offset) -> Optional[int] follows disasm cursor pagination
+- [ghydra/core/ida_sync.py:cursor_incomplete] cursor_incomplete(payload, current_offset) -> bool detects cancelled, done=False, or stalled pagination cursors
 - [ghydra/core/ida_sync.py:export_covers] export_covers(state, functions, *, max_functions=None, include_disasm=False) -> bool checks export cache coverage
 - [ghydra/core/ida_sync.py:select_filtered_functions] select_filtered_functions(candidates, wanted, limit) -> List[Dict[str, Any]] resolves exact targets before unambiguous case-insensitive fallbacks
 - [ghydra/core/ida_sync.py:resolve_export_record] resolve_export_record(records, query) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]] resolves exact names/addresses before unambiguous case-insensitive fallbacks

@@ -2252,6 +2252,11 @@ def _collect_mcp_export_functions(
                 code="IDA_TRUNCATED",
             )
         fn_page = fn_res.get("data") if isinstance(fn_res.get("data"), dict) else {}
+        if core_ida_sync.cursor_incomplete(fn_page, offset):
+            raise IDAError(
+                "IDA list_funcs returned an incomplete or cancelled cursor.",
+                code="IDA_TRUNCATED",
+            )
         fn_items = fn_page.get("data") if isinstance(fn_page.get("data"), list) else []
         if total_functions is None and isinstance(fn_page.get("total"), int):
             total_functions = int(fn_page["total"])
@@ -2368,7 +2373,10 @@ def _fetch_full_decompile_code(
                 code="IDA_TRUNCATED",
             )
         dec_data = dec.get("data") if isinstance(dec.get("data"), dict) else {}
+        cursor = dec_data.get("cursor")
+        cancelled = isinstance(cursor, dict) and cursor.get("cancelled") is True
         nxt = core_ida_sync.next_disasm_offset(dec_data, offset)
+        incomplete = core_ida_sync.cursor_incomplete(dec_data, offset)
         if offset == 0 and dec_data.get("truncated") and nxt is None:
             raise IDAError(
                 f"IDA decompile output for {addr} was truncated and could not be fetched in full.",
@@ -2377,8 +2385,10 @@ def _fetch_full_decompile_code(
         chunk = str(dec_data.get("code") or "")
         if chunk:
             chunks.append(chunk)
+        if cancelled:
+            return ("\n".join(chunks), True)
         if nxt is None:
-            return ("\n".join(chunks), False)
+            return ("\n".join(chunks), incomplete)
         offset = nxt
     return ("\n".join(chunks), True)
 
@@ -2404,9 +2414,14 @@ def _fetch_full_disasm_lines(
         lines = format_disasm_lines(dis_data)
         if lines:
             all_lines.extend(lines)
+        cursor = dis_data.get("cursor")
+        cancelled = isinstance(cursor, dict) and cursor.get("cancelled") is True
         nxt = core_ida_sync.next_disasm_offset(dis_data, offset)
+        incomplete = core_ida_sync.cursor_incomplete(dis_data, offset)
+        if cancelled:
+            return all_lines, True
         if nxt is None:
-            return all_lines, False
+            return all_lines, incomplete
         offset = nxt
     return all_lines, True
 
