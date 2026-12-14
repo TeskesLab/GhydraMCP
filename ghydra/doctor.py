@@ -382,6 +382,12 @@ def check_ida(config: GhidraConfig) -> Check:
     instances = ida_helper.discover_instances(allow_remote=allow_remote, timeout=1.5)
     reachable = [inst for inst in instances if inst.get("reachable")]
     if not reachable:
+        idalib_info = ida_helper.check_idalib_available()
+        if idalib_info.get("available"):
+            return Check(
+                "ida", STATUS_OK,
+                f"offline idalib backend ready via {idalib_info['python']} (no live ida-pro-mcp server running)",
+            )
         return Check(
             "ida", STATUS_WARN,
             "the IDA integration is on, but no running ida-pro-mcp instance was found",

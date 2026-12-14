@@ -72,9 +72,20 @@ from `/output/<uuid>.json`.
 
 For offline batch workflows (`~/.ghydra/ida/<digest>/`), `ghydra ida export` writes
 `index.jsonl`, per-function `.c` and `.asm` files, `README.md`, and `.ghydra.json`,
-reusing existing complete exports automatically unless `--force` is passed. You
-can also pass `--backend idalib --idb <path> --output <dir>` (pointing
-`GHYDRA_IDA_PYTHON` at an environment with `idapro` installed when needed).
+batching live `export_funcs` calls in chunks when talking to `ida-pro-mcp` (with
+automatic per-function fallback) and reusing existing complete exports
+automatically unless `--force` is passed. You can also pass `--backend idalib
+--idb <path> --output <dir>` (pointing `GHYDRA_IDA_PYTHON` at an environment with
+`idapro` installed when needed; `ghydra doctor` reports `idalib` readiness even
+when no live server is running).
+
+Additional composite tools from `ida-pro-mcp` (such as `analyze_function` or
+`trace_data_flow`) are directly callable via `ghydra ida call`:
+
+```bash
+ghydra ida call analyze_function --arg addr=main --arg include_asm=false
+ghydra ida call trace_data_flow --arg addr=0x140001010 --arg max_depth=3
+```
 
 ## Optional MCP Tool Group
 

@@ -1139,6 +1139,49 @@ class Phase3DiskExportTests(unittest.TestCase):
         })
         self.assertIn("IDA Cross-References (0x140001010)", xrefs_out)
 
+    def test_mcp_batch_export_funcs_and_fallback(self):
+        state = _FakeIDAState()
+        with _ServerFixture(state) as srv, tempfile.TemporaryDirectory() as tmp:
+            client = ida_helper.Client(port=srv.port)
+            batch_payload = {
+                "data": {
+                    "format": "json",
+                    "functions": [
+                        {
+                            "addr": "0x140001100",
+                            "name": "ida_custom_fn",
+                            "code": "int ida_custom_fn(void) { return 42; }",
+                            "asm": "ida_custom_fn (.text @ 0x140001100):\n140001100  ret",
+                        },
+                        {
+                            "addr": "0x140001000",
+                            "name": "sub_140001000",
+                            "code": "void sub_140001000(void) {}",
+                            "asm": "sub_140001000 (.text @ 0x140001000):\n140001000  nop",
+                        },
+                    ],
+                }
+            }
+            with mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": tmp}, clear=False), \
+                    mock.patch.object(client, "export_funcs", return_value=batch_payload) as m_batch, \
+                    mock.patch.object(client, "decompile", side_effect=AssertionError("should not decompile per-fn")):
+                exp = ida_helper.export_database(client, backend="mcp", max_functions=10, include_disasm=True)
+            self.assertEqual(1, m_batch.call_count)
+            self.assertEqual(2, exp["functions"])
+            self.assertEqual(0, exp["failed"])
+            c_read = ida_helper.read_export(exp["dir"], "ida_custom_fn", artifact="c")
+            self.assertIn("return 42", c_read["text"])
+            asm_read = ida_helper.read_export(exp["dir"], "ida_custom_fn", artifact="asm")
+            self.assertIn("140001100  ret", asm_read["text"])
+
+            # Fallback to per-function decompile/disasm if export_funcs fails.
+            with mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": tmp}, clear=False), \
+                    mock.patch.object(client, "export_funcs", side_effect=ida_helper.IDAError("unsupported")):
+                exp2 = ida_helper.export_database(client, backend="mcp", max_functions=10, include_disasm=True, force=True)
+            self.assertEqual(2, exp2["functions"])
+            c_fallback = ida_helper.read_export(exp2["dir"], "ida_custom_fn", artifact="c")
+            self.assertIn("return 0", c_fallback["text"])
+
 
 if __name__ == "__main__":
     unittest.main()

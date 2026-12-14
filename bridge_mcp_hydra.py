@@ -12200,6 +12200,15 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
     pages = _ida_unwrap_list(fn_res.get("data"))
     fn_items = _ida_unwrap_list(pages[0] if pages else fn_res.get("data"))
     wanted_set = set(wanted)
+    selected = [
+        fn for fn in fn_items
+        if isinstance(fn, dict)
+        and (
+            not wanted_set
+            or str(fn.get("name") or fn.get("addr") or "") in wanted_set
+            or str(fn.get("addr") or "") in wanted_set
+        )
+    ]
     os.makedirs(dest, exist_ok=True)
     marker = os.path.join(dest, ".streaming")
     with open(marker, "w", encoding="utf-8") as handle:
@@ -12207,50 +12216,86 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
     records = []
     failed = 0
     seen_slugs = set()
+    batch_map: Dict[str, dict] = {}
+    batch_addrs = [str(fn.get("addr") or "") for fn in selected if fn.get("addr")]
+    for idx in range(0, len(batch_addrs), 20):
+        chunk = batch_addrs[idx:idx + 20]
+        try:
+            bres = _ida_call_tool(
+                endpoint, "export_funcs", {"addrs": chunk, "format": "json"},
+                allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+                fetch_full=True, timeout=120.0,
+            )
+        except _IdaFailure:
+            break
+        bdata = bres.get("data") if isinstance(bres.get("data"), dict) else {}
+        for entry in (bdata.get("functions") or []):
+            if isinstance(entry, dict) and entry.get("addr"):
+                batch_map[str(entry["addr"]).lower()] = entry
     try:
-        for fn in fn_items:
+        for fn in selected:
             addr = str(fn.get("addr") or "")
             name = str(fn.get("name") or addr)
-            if wanted_set and name not in wanted_set and addr not in wanted_set:
-                continue
             slug = _ida_safe_slug(name, addr)
             if slug in seen_slugs:
                 slug = f"{slug}_{len(records)}"
             seen_slugs.add(slug)
+            batched = batch_map.get(addr.lower())
             file_c = f"{slug}.c"
-            try:
-                dec = _ida_call_tool(
-                    endpoint, "decompile",
-                    {"addr": addr, "include_addresses": True, "max_lines": 500, "offset": 0},
-                    allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
-                    fetch_full=True,
-                )
-                code = str((dec.get("data") or {}).get("code") or "") if isinstance(dec.get("data"), dict) else ""
+            if batched is not None and not batched.get("error"):
+                code = str(batched.get("code") or "")
                 if code:
                     with open(os.path.join(dest, file_c), "w", encoding="utf-8") as ch:
                         ch.write(code + ("\n" if not code.endswith("\n") else ""))
                 else:
                     file_c = None
                     failed += 1
-            except _IdaFailure:
-                file_c = None
-                failed += 1
-            file_asm = None
-            if include_disasm:
+            else:
                 try:
-                    dis = _ida_call_tool(
-                        endpoint, "disasm",
-                        {"addr": addr, "max_instructions": 200, "offset": 0},
+                    dec = _ida_call_tool(
+                        endpoint, "decompile",
+                        {"addr": addr, "include_addresses": True, "max_lines": 500, "offset": 0},
                         allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
                         fetch_full=True,
                     )
-                    lines = _ida_format_disasm_lines(dis.get("data") if isinstance(dis.get("data"), dict) else {})
-                    if lines:
+                    code = str((dec.get("data") or {}).get("code") or "") if isinstance(dec.get("data"), dict) else ""
+                    if code:
+                        with open(os.path.join(dest, file_c), "w", encoding="utf-8") as ch:
+                            ch.write(code + ("\n" if not code.endswith("\n") else ""))
+                    else:
+                        file_c = None
+                        failed += 1
+                except _IdaFailure:
+                    file_c = None
+                    failed += 1
+            file_asm = None
+            if include_disasm:
+                if batched is not None and not batched.get("error") and batched.get("asm"):
+                    raw_asm = batched.get("asm")
+                    if isinstance(raw_asm, str):
+                        asm_text = raw_asm if raw_asm.endswith("\n") else raw_asm + "\n"
+                    else:
+                        lines = _ida_format_disasm_lines(raw_asm if isinstance(raw_asm, dict) else {"lines": raw_asm})
+                        asm_text = ("\n".join(lines) + "\n") if lines else ""
+                    if asm_text:
                         file_asm = f"{slug}.asm"
                         with open(os.path.join(dest, file_asm), "w", encoding="utf-8") as ah:
-                            ah.write("\n".join(lines) + "\n")
-                except _IdaFailure:
-                    file_asm = None
+                            ah.write(asm_text)
+                else:
+                    try:
+                        dis = _ida_call_tool(
+                            endpoint, "disasm",
+                            {"addr": addr, "max_instructions": 200, "offset": 0},
+                            allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+                            fetch_full=True,
+                        )
+                        lines = _ida_format_disasm_lines(dis.get("data") if isinstance(dis.get("data"), dict) else {})
+                        if lines:
+                            file_asm = f"{slug}.asm"
+                            with open(os.path.join(dest, file_asm), "w", encoding="utf-8") as ah:
+                                ah.write("\n".join(lines) + "\n")
+                    except _IdaFailure:
+                        file_asm = None
             records.append({
                 "addr": addr, "name": name, "slug": slug,
                 "file_c": file_c, "file_asm": file_asm,

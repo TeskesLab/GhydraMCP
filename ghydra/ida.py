@@ -11,6 +11,7 @@ MD5/path identity and imagebase deltas.
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import ipaddress
 import json
 import os
@@ -220,6 +221,47 @@ def validate_endpoint_url(url: str, *, allow_remote: bool = False, allow_unsafe:
         query = parsed.query
 
     return urlunparse((parsed.scheme, parsed.netloc, path, "", query, ""))
+
+
+def check_idalib_available() -> Dict[str, Any]:
+    """Check offline ``idapro`` availability for ``--backend idalib``."""
+    py_exe = os.environ.get(ENV_IDALIB_PYTHON, "").strip() or sys.executable
+    try:
+        same_python = os.path.abspath(py_exe) == os.path.abspath(sys.executable)
+    except OSError:
+        same_python = False
+
+    if same_python:
+        try:
+            avail = importlib.util.find_spec("idapro") is not None
+        except Exception:  # noqa: BLE001
+            avail = False
+        return {
+            "available": avail,
+            "python": py_exe,
+            "detail": "idapro installed" if avail else "idapro module not found",
+        }
+
+    if not os.path.isfile(py_exe):
+        return {
+            "available": False,
+            "python": py_exe,
+            "detail": f"interpreter not found: {py_exe}",
+        }
+    try:
+        proc = subprocess.run(
+            [py_exe, "-c", "import importlib.util, sys; sys.exit(0 if importlib.util.find_spec('idapro') else 1)"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+            check=False,
+        )
+        avail = proc.returncode == 0
+        detail = "idapro installed" if avail else "idapro module not found"
+    except (OSError, subprocess.SubprocessError) as exc:
+        avail = False
+        detail = str(exc)
+    return {"available": avail, "python": py_exe, "detail": detail}
 
 
 def resolve_config(section: Optional[dict] = None) -> Dict[str, Any]:
@@ -1934,50 +1976,90 @@ def export_database(
     fn_page = fn_res.get("data") if isinstance(fn_res.get("data"), dict) else {}
     fn_items = fn_page.get("data") if isinstance(fn_page.get("data"), list) else []
 
+    selected = [
+        fn for fn in fn_items
+        if isinstance(fn, dict)
+        and (
+            not wanted_set
+            or str(fn.get("name") or fn.get("addr") or "") in wanted_set
+            or str(fn.get("addr") or "") in wanted_set
+        )
+    ]
+
     dest.mkdir(parents=True, exist_ok=True)
     marker = dest / ".streaming"
     marker.write_text("streaming\n", encoding="utf-8")
     records: List[Dict[str, Any]] = []
     failed = 0
     seen_slugs: set[str] = set()
+    batch_map: Dict[str, Dict[str, Any]] = {}
+    batch_addrs = [str(fn.get("addr") or "") for fn in selected if fn.get("addr")]
+    for idx in range(0, len(batch_addrs), 20):
+        chunk = batch_addrs[idx:idx + 20]
+        try:
+            res = client.export_funcs(chunk, fmt="json", fetch_full=True)
+        except IDAError:
+            break
+        payload = res.get("data") if isinstance(res.get("data"), dict) else {}
+        entries = payload.get("functions") if isinstance(payload.get("functions"), list) else []
+        for entry in entries:
+            if isinstance(entry, dict) and entry.get("addr"):
+                batch_map[str(entry["addr"]).lower()] = entry
+
     try:
-        for fn in fn_items:
-            if not isinstance(fn, dict):
-                continue
+        for fn in selected:
             addr = str(fn.get("addr") or "")
             name = str(fn.get("name") or addr)
-            if wanted_set and name not in wanted_set and addr not in wanted_set:
-                continue
             slug = safe_function_slug(name, addr)
             if slug in seen_slugs:
                 slug = f"{slug}_{re.sub(r'[^0-9a-fA-F]+', '', addr) or len(records)}"
             seen_slugs.add(slug)
 
+            batched = batch_map.get(addr.lower())
             file_c: Optional[str] = f"{slug}.c"
-            try:
-                dec = client.decompile(addr, fetch_full=True)
-                dec_data = dec.get("data") if isinstance(dec.get("data"), dict) else {}
-                code = str(dec_data.get("code") or "")
+            if batched is not None and not batched.get("error"):
+                code = str(batched.get("code") or "")
                 if code:
                     (dest / file_c).write_text(code + ("\n" if not code.endswith("\n") else ""), encoding="utf-8")
                 else:
                     file_c = None
                     failed += 1
-            except IDAError:
-                file_c = None
-                failed += 1
+            else:
+                try:
+                    dec = client.decompile(addr, fetch_full=True)
+                    dec_data = dec.get("data") if isinstance(dec.get("data"), dict) else {}
+                    code = str(dec_data.get("code") or "")
+                    if code:
+                        (dest / file_c).write_text(code + ("\n" if not code.endswith("\n") else ""), encoding="utf-8")
+                    else:
+                        file_c = None
+                        failed += 1
+                except IDAError:
+                    file_c = None
+                    failed += 1
 
             file_asm: Optional[str] = None
             if include_disasm:
-                try:
-                    dis = client.disasm(addr, fetch_full=True)
-                    dis_data = dis.get("data") if isinstance(dis.get("data"), dict) else {}
-                    lines = format_disasm_lines(dis_data)
-                    if lines:
+                if batched is not None and not batched.get("error") and batched.get("asm"):
+                    raw_asm = batched.get("asm")
+                    if isinstance(raw_asm, str):
+                        asm_text = raw_asm if raw_asm.endswith("\n") else raw_asm + "\n"
+                    else:
+                        lines = format_disasm_lines(raw_asm if isinstance(raw_asm, dict) else {"lines": raw_asm})
+                        asm_text = ("\n".join(lines) + "\n") if lines else ""
+                    if asm_text:
                         file_asm = f"{slug}.asm"
-                        (dest / file_asm).write_text("\n".join(lines) + "\n", encoding="utf-8")
-                except IDAError:
-                    file_asm = None
+                        (dest / file_asm).write_text(asm_text, encoding="utf-8")
+                else:
+                    try:
+                        dis = client.disasm(addr, fetch_full=True)
+                        dis_data = dis.get("data") if isinstance(dis.get("data"), dict) else {}
+                        lines = format_disasm_lines(dis_data)
+                        if lines:
+                            file_asm = f"{slug}.asm"
+                            (dest / file_asm).write_text("\n".join(lines) + "\n", encoding="utf-8")
+                    except IDAError:
+                        file_asm = None
 
             records.append({
                 "addr": addr,

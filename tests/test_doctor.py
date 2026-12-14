@@ -222,6 +222,18 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(1, len(report.failures))
         self.assertEqual(1, len(report.warnings))
 
+    def test_check_ida_reports_offline_idalib_readiness(self):
+        with mock.patch("ghydra.ida.resolve_config", return_value={"enabled": True, "allow_remote": False, "allow_unsafe": False}), \
+                mock.patch("ghydra.ida.discover_instances", return_value=[]):
+            with mock.patch("ghydra.ida.check_idalib_available", return_value={"available": True, "python": "/opt/ida/python3", "detail": "idapro installed"}):
+                chk_ok = doctor.check_ida(GhidraConfig())
+                self.assertEqual(doctor.STATUS_OK, chk_ok.status)
+                self.assertIn("offline idalib backend ready", chk_ok.detail)
+
+            with mock.patch("ghydra.ida.check_idalib_available", return_value={"available": False, "python": "/opt/ida/python3", "detail": "idapro module not found"}):
+                chk_warn = doctor.check_ida(GhidraConfig())
+                self.assertEqual(doctor.STATUS_WARN, chk_warn.status)
+
 
 if __name__ == "__main__":
     unittest.main()
