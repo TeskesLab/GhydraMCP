@@ -675,6 +675,8 @@ def export_covers(
     include_disasm: bool = False,
 ) -> bool:
     """Return True if an existing complete export satisfies *functions*, *max_functions*, and *include_disasm*."""
+    if state.get("c_complete") is False:
+        return False
     if include_disasm and not bool(state.get("include_disasm", False)):
         return False
 

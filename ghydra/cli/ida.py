@@ -73,8 +73,9 @@ def _attach_overflow(
     always_truncated: bool = False,
 ) -> Dict[str, Any]:
     out = dict(payload) if isinstance(payload, dict) else {"value": payload}
-    if always_truncated or res.get("truncated"):
-        out["truncated"] = bool(res.get("truncated"))
+    truncated = bool(res.get("truncated")) or bool(out.get("truncated"))
+    if always_truncated or truncated:
+        out["truncated"] = truncated
     if res.get("download_url"):
         out["download_url"] = res["download_url"]
     return out

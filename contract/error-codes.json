@@ -70,7 +70,7 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:18417`"
+      "origin": "`bridge_mcp_hydra.py:18494`"
     },
     {
       "code": "BSIM_APPLY_TOKEN",
@@ -98,7 +98,7 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:18351`"
+      "origin": "`bridge_mcp_hydra.py:18428`"
     },
     {
       "code": "BSIM_CREATE_FAILED",
@@ -266,7 +266,7 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:18367`"
+      "origin": "`bridge_mcp_hydra.py:18444`"
     },
     {
       "code": "BSIM_RENAME_FAILED",
@@ -427,14 +427,14 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:16354`"
+      "origin": "`bridge_mcp_hydra.py:16431`"
     },
     {
       "code": "EVIDENCE_IO",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:16459`"
+      "origin": "`bridge_mcp_hydra.py:16536`"
     },
     {
       "code": "EVIDENCE_NO_FILE",
@@ -455,28 +455,28 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:18004`"
+      "origin": "`bridge_mcp_hydra.py:18081`"
     },
     {
       "code": "FLEET_MISSING_TARGET",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:18011`"
+      "origin": "`bridge_mcp_hydra.py:18088`"
     },
     {
       "code": "FLEET_UNKNOWN_KIND",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:17952`"
+      "origin": "`bridge_mcp_hydra.py:18029`"
     },
     {
       "code": "FUNCTION_NOT_FOUND",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:6823`"
+      "origin": "`bridge_mcp_hydra.py:6825`"
     },
     {
       "code": "HEADLESS_ALREADY_RUNNING",
@@ -497,35 +497,35 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:15837`"
+      "origin": "`bridge_mcp_hydra.py:15914`"
     },
     {
       "code": "HEADLESS_BINARY_CHANGED",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:15926`"
+      "origin": "`bridge_mcp_hydra.py:16003`"
     },
     {
       "code": "HEADLESS_DIED",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:15908`"
+      "origin": "`bridge_mcp_hydra.py:15985`"
     },
     {
       "code": "HEADLESS_INVALID_ARGUMENT",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:15776`"
+      "origin": "`bridge_mcp_hydra.py:15853`"
     },
     {
       "code": "HEADLESS_LAUNCH",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:15857`"
+      "origin": "`bridge_mcp_hydra.py:15934`"
     },
     {
       "code": "HEADLESS_LIMITATION",
@@ -539,21 +539,21 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:15809`"
+      "origin": "`bridge_mcp_hydra.py:15886`"
     },
     {
       "code": "HEADLESS_NO_GHIDRA",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:15816`"
+      "origin": "`bridge_mcp_hydra.py:15893`"
     },
     {
       "code": "HEADLESS_NO_JDK",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:15822`"
+      "origin": "`bridge_mcp_hydra.py:15899`"
     },
     {
       "code": "HEADLESS_NO_LAUNCHER",
@@ -574,140 +574,140 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:16054`"
+      "origin": "`bridge_mcp_hydra.py:16131`"
     },
     {
       "code": "HEADLESS_PORT_IN_USE",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:15826`"
+      "origin": "`bridge_mcp_hydra.py:15903`"
     },
     {
       "code": "HEADLESS_PROVENANCE",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:15846`"
+      "origin": "`bridge_mcp_hydra.py:15923`"
     },
     {
       "code": "HEADLESS_RAW_PROJECT_MISMATCH",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:15860`"
+      "origin": "`bridge_mcp_hydra.py:15937`"
     },
     {
       "code": "HEADLESS_STOP_REFUSED",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:16064`"
+      "origin": "`bridge_mcp_hydra.py:16141`"
     },
     {
       "code": "HEADLESS_TIMEOUT",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:15943`"
+      "origin": "`bridge_mcp_hydra.py:16020`"
     },
     {
       "code": "IDA_AMBIGUOUS_INSTANCE",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:1485`"
+      "origin": "`ghydra/ida.py:1508`"
     },
     {
       "code": "IDA_BUSY",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:13626`"
+      "origin": "`bridge_mcp_hydra.py:13698`"
     },
     {
       "code": "IDA_DISABLED",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:12077`"
+      "origin": "`bridge_mcp_hydra.py:12084`"
     },
     {
       "code": "IDA_ERROR",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:12347`"
+      "origin": "`bridge_mcp_hydra.py:12354`"
     },
     {
       "code": "IDA_IDB_LOCKED",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:2399`"
+      "origin": "`ghydra/ida.py:2473`"
     },
     {
       "code": "IDA_MISSING",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:182`"
+      "origin": "`ghydra/ida.py:183`"
     },
     {
       "code": "IDA_NOT_FOUND",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:13591`"
+      "origin": "`bridge_mcp_hydra.py:13663`"
     },
     {
       "code": "IDA_NOT_SAME_BINARY",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:1492`"
+      "origin": "`ghydra/ida.py:1515`"
     },
     {
       "code": "IDA_NO_HEXRAYS",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:64`"
+      "origin": "`ghydra/ida.py:65`"
     },
     {
       "code": "IDA_REMOTE_REFUSED",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:198`"
+      "origin": "`ghydra/ida.py:199`"
     },
     {
       "code": "IDA_TIMEOUT",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:604`"
+      "origin": "`ghydra/ida.py:605`"
     },
     {
       "code": "IDA_TRUNCATED",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:680`"
+      "origin": "`ghydra/ida.py:682`"
     },
     {
       "code": "IDA_UNCERTAIN",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:619`"
+      "origin": "`ghydra/ida.py:620`"
     },
     {
       "code": "IDA_UNSAFE_REFUSED",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:207`"
+      "origin": "`ghydra/ida.py:208`"
     },
     {
       "code": "INCOMPATIBLE_GHIDRA_BUILD",
@@ -721,7 +721,7 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:7339`"
+      "origin": "`bridge_mcp_hydra.py:7341`"
     },
     {
       "code": "INTERNAL_ERROR",
@@ -735,21 +735,21 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:8493`"
+      "origin": "`bridge_mcp_hydra.py:8495`"
     },
     {
       "code": "INVALID_DIMENSIONS",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:14971`"
+      "origin": "`bridge_mcp_hydra.py:15048`"
     },
     {
       "code": "INVALID_HEX",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:8503`"
+      "origin": "`bridge_mcp_hydra.py:8505`"
     },
     {
       "code": "INVALID_JSON",
@@ -763,28 +763,28 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:9599`"
+      "origin": "`bridge_mcp_hydra.py:9601`"
     },
     {
       "code": "INVALID_RESPONSE",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:6666`"
+      "origin": "`bridge_mcp_hydra.py:6668`"
     },
     {
       "code": "INVALID_TARGETS",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:7710`"
+      "origin": "`bridge_mcp_hydra.py:7712`"
     },
     {
       "code": "KUNA_BAD_ARTIFACT",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:10283`"
+      "origin": "`bridge_mcp_hydra.py:10285`"
     },
     {
       "code": "KUNA_DISABLED",
@@ -805,14 +805,14 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:10054`"
+      "origin": "`bridge_mcp_hydra.py:10056`"
     },
     {
       "code": "KUNA_LAUNCH",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:10112`"
+      "origin": "`bridge_mcp_hydra.py:10114`"
     },
     {
       "code": "KUNA_MISSING",
@@ -826,7 +826,7 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:10216`"
+      "origin": "`bridge_mcp_hydra.py:10218`"
     },
     {
       "code": "KUNA_NO_FILE",
@@ -840,14 +840,14 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:10308`"
+      "origin": "`bridge_mcp_hydra.py:10310`"
     },
     {
       "code": "KUNA_NO_INDEX",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:10259`"
+      "origin": "`bridge_mcp_hydra.py:10261`"
     },
     {
       "code": "KUNA_NO_JSON",
@@ -903,14 +903,14 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:6804`"
+      "origin": "`bridge_mcp_hydra.py:6806`"
     },
     {
       "code": "MISSION_IO",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:17591`"
+      "origin": "`bridge_mcp_hydra.py:17668`"
     },
     {
       "code": "NON_JSON_RESPONSE",
@@ -1022,21 +1022,21 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:17057`"
+      "origin": "`bridge_mcp_hydra.py:17134`"
     },
     {
       "code": "RUNBOOK_BAD_STEPS",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:17023`"
+      "origin": "`bridge_mcp_hydra.py:17100`"
     },
     {
       "code": "RUNBOOK_IO",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:17030`"
+      "origin": "`bridge_mcp_hydra.py:17107`"
     },
     {
       "code": "SAVE_FAILED",
@@ -1057,7 +1057,7 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:16591`"
+      "origin": "`bridge_mcp_hydra.py:16668`"
     },
     {
       "code": "SESSION_BAD_NAME",
@@ -1071,14 +1071,14 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:16050`"
+      "origin": "`bridge_mcp_hydra.py:16127`"
     },
     {
       "code": "SESSION_NO_SUCH",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:16681`"
+      "origin": "`bridge_mcp_hydra.py:16758`"
     },
     {
       "code": "SHUTDOWN_DISABLED",
@@ -1148,28 +1148,28 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:16720`"
+      "origin": "`bridge_mcp_hydra.py:16797`"
     },
     {
       "code": "TOOL_GROUP_CORE",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:18931`"
+      "origin": "`bridge_mcp_hydra.py:19008`"
     },
     {
       "code": "TOOL_GROUP_UNAVAILABLE",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:18781`"
+      "origin": "`bridge_mcp_hydra.py:18858`"
     },
     {
       "code": "TOOL_GROUP_UNKNOWN",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:18773`"
+      "origin": "`bridge_mcp_hydra.py:18850`"
     },
     {
       "code": "TRANSACTION_FAILED",
@@ -1183,14 +1183,14 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:15272`"
+      "origin": "`bridge_mcp_hydra.py:15349`"
     },
     {
       "code": "TRIAGE_NO_FILE",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:15266`"
+      "origin": "`bridge_mcp_hydra.py:15343`"
     },
     {
       "code": "UNEXPECTED_ERROR",
@@ -1218,7 +1218,7 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:11432`"
+      "origin": "`bridge_mcp_hydra.py:11434`"
     },
     {
       "code": "X64DBG_DISABLED",
@@ -1232,7 +1232,7 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`bridge_mcp_hydra.py:11472`"
+      "origin": "`bridge_mcp_hydra.py:11474`"
     },
     {
       "code": "X64DBG_MISSING",

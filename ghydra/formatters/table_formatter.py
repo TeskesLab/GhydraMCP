@@ -2184,9 +2184,13 @@ class TableFormatter(BaseFormatter):
             return self._capture("\n".join(lines))
 
         if kind == "sync":
-            mode_tag = "[green]applied[/green]" if payload.get("applied") else "[yellow]dry-run preview[/yellow]"
             summary = payload.get("summary") or {}
             results = payload.get("results") or {}
+            failed_cnt = int(results.get("failed", 0) or 0)
+            if payload.get("applied"):
+                mode_tag = "[red]applied with failures[/red]" if failed_cnt else "[green]applied[/green]"
+            else:
+                mode_tag = "[yellow]dry-run preview[/yellow]"
             lines = [
                 f"[cyan]IDA sync ({escape(str(payload.get('direction', '?')))}):[/cyan] {mode_tag}",
                 f"  Matched functions: {summary.get('matched_functions', 0)}  "
@@ -2218,6 +2222,8 @@ class TableFormatter(BaseFormatter):
                                 break
                     if shown_fails >= 20:
                         break
+                if results.get("truncated"):
+                    lines.append("  [yellow]truncated; mutation output limit reached[/yellow]")
             renames = payload.get("renames") or []
             if not renames:
                 return self._capture("\n".join(lines))
@@ -2273,7 +2279,7 @@ class TableFormatter(BaseFormatter):
                 table.add_column("Name", style="green", overflow="fold")
                 table.add_column("C", style="dim", overflow="fold")
                 table.add_column("ASM", style="dim", overflow="fold")
-                for rec in records[:100]:
+                for rec in records:
                     table.add_row(
                         escape(str(rec.get("addr", "?"))),
                         escape(str(rec.get("name", "?"))),

@@ -2440,7 +2440,7 @@ def _core_raw_import_arguments(options):
 # <<< end generated from ghydra/core/raw_import.py
 
 
-# >>> generated from ghydra/core/ida_sync.py (2bdaf47db44ba760) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/ida_sync.py (ae9582708d6657cf) — edit the core, then run scripts/gen_core.py
 _CORE_IDA_SYNC_DIRECTIONS = ('ghidra-to-ida', 'ida-to-ghidra')
 
 _CORE_IDA_MAX_EXPORT_STEM_LEN = 120
@@ -2763,6 +2763,8 @@ def _core_ida_next_disasm_offset(payload, current_offset):
 
 def _core_ida_export_covers(state, functions, *, max_functions=None, include_disasm=False):
     """Return True if an existing complete export satisfies *functions*, *max_functions*, and *include_disasm*."""
+    if state.get('c_complete') is False:
+        return False
     if include_disasm and (not bool(state.get('include_disasm', False))):
         return False
     wanted = [str(f).strip() for f in functions or [] if str(f).strip()]
@@ -11882,7 +11884,12 @@ def _ida_call_tool(endpoint: str, tool_name: str, args: Optional[dict] = None,
         t_parsed = urlparse(target)
         if not allow_remote and not _ida_is_loopback(t_parsed.hostname):
             raise _IdaFailure("Refusing non-loopback overflow download.", "IDA_REMOTE_REFUSED")
-        if not t_parsed.path.startswith("/output/"):
+        if (t_parsed.scheme, t_parsed.netloc) != (base.scheme, base.netloc):
+            raise _IdaFailure("Unexpected cross-origin overflow download URL.", "IDA_TRUNCATED")
+        import posixpath
+
+        raw_path = t_parsed.path or ""
+        if ".." in raw_path.split("/") or not posixpath.normpath(raw_path).startswith("/output/"):
             raise _IdaFailure("Unexpected overflow download path.", "IDA_TRUNCATED")
         try:
             resp = requests.get(target, timeout=_IDA_READ_TIMEOUT)
@@ -12421,7 +12428,13 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
         ida_res = _ida_call_tool(
             endpoint, "list_funcs", {"queries": {"offset": 0, "count": int(max_functions), "filter": ""}},
             allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+            fetch_full=True,
         )
+        if ida_res.get("truncated"):
+            raise _IdaFailure(
+                "IDA function listing was truncated and could not be fetched in full.",
+                "IDA_TRUNCATED",
+            )
         ida_pages = _ida_unwrap_list(ida_res.get("data"))
         ida_funcs = _ida_unwrap_list(ida_pages[0] if ida_pages else ida_res.get("data"))
         pairs = _core_ida_matched_pairs(ghidra_funcs, ida_funcs, g_base, i_base)
@@ -12618,27 +12631,36 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
             for op in plan["renames"]:
                 r = safe_patch(ghidra_port, f"functions/{op['target_addr']}", {"name": op["new_name"]})
                 ok = isinstance(r, dict) and r.get("success", True)
-                rename_outcomes.append({"addr": op["target_addr"], "name": op["new_name"], "ok": ok})
+                out_item = {"addr": op["target_addr"], "name": op["new_name"], "ok": ok}
                 if ok:
                     applied_renames += 1
                 else:
+                    err_msg = (r.get("error") or r.get("message")) if isinstance(r, dict) else None
+                    out_item["error"] = str(err_msg or "rejected")
                     failed += 1
+                rename_outcomes.append(out_item)
             for op in plan["comments"]:
                 r = safe_patch(ghidra_port, f"functions/{op['target_addr']}", {"comment": op["comment"]})
                 ok = isinstance(r, dict) and r.get("success", True)
-                comment_outcomes.append({"addr": op["target_addr"], "ok": ok})
+                out_item = {"addr": op["target_addr"], "ok": ok}
                 if ok:
                     applied_comments += 1
                 else:
+                    err_msg = (r.get("error") or r.get("message")) if isinstance(r, dict) else None
+                    out_item["error"] = str(err_msg or "rejected")
                     failed += 1
+                comment_outcomes.append(out_item)
             for op in (plan.get("signatures") or []):
                 r = safe_patch(ghidra_port, f"functions/{op['target_addr']}", {"signature": op["signature"]})
                 ok = isinstance(r, dict) and r.get("success", True)
-                signature_outcomes.append({"addr": op["target_addr"], "signature": op["signature"], "ok": ok})
+                out_item = {"addr": op["target_addr"], "signature": op["signature"], "ok": ok}
                 if ok:
                     applied_signatures += 1
                 else:
+                    err_msg = (r.get("error") or r.get("message")) if isinstance(r, dict) else None
+                    out_item["error"] = str(err_msg or "rejected")
                     failed += 1
+                signature_outcomes.append(out_item)
         result["applied"] = True
         result["dry_run"] = False
         result["results"] = {
@@ -12776,10 +12798,22 @@ def _ida_export_state(directory: str) -> Optional[dict]:
         and os.path.isfile(os.path.join(directory, str(r["file_asm"])))
         for r in records
     )
+    all_c_written = bool(records) and all(
+        isinstance(r, dict)
+        and bool(r.get("file_c"))
+        and not bool(r.get("c_truncated"))
+        and os.path.isfile(os.path.join(directory, str(r["file_c"])))
+        for r in records
+    )
     include_disasm = (
         bool(meta.get("include_disasm")) and all_asm_written
         if "include_disasm" in meta
         else all_asm_written
+    )
+    c_complete = (
+        bool(meta.get("c_complete")) and all_c_written
+        if "c_complete" in meta
+        else all_c_written
     )
     return {
         "dir": directory,
@@ -12794,6 +12828,7 @@ def _ida_export_state(directory: str) -> Optional[dict]:
         "max_functions": max_fns,
         "total_functions": meta.get("total_functions"),
         "complete": complete,
+        "c_complete": c_complete,
         "include_disasm": include_disasm,
         "names": [str(r.get("name") or r.get("addr") or "") for r in records],
         "addrs": [str(r.get("addr") or "") for r in records if isinstance(r, dict) and r.get("addr")],
@@ -13314,6 +13349,7 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
             name = str(fn.get("name") or addr)
             slug = _core_ida_allocate_unique_slug(name, addr, seen_slugs)
             fn_failed = False
+            c_truncated = False
             batched = batch_map.get(addr.lower())
             file_c = f"{slug}.c"
             if batched is not None and not batched.get("error"):
@@ -13326,19 +13362,36 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                     fn_failed = True
             else:
                 try:
-                    dec = _ida_call_tool(
-                        endpoint, "decompile",
-                        {"addr": addr, "include_addresses": True, "max_lines": 500, "offset": 0},
-                        allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
-                        fetch_full=True,
-                    )
-                    dec_data = dec.get("data") if isinstance(dec.get("data"), dict) else {}
-                    if dec.get("truncated") or dec_data.get("truncated"):
-                        raise _IdaFailure(
-                            f"IDA decompile output for {addr} was truncated and could not be fetched in full.",
-                            "IDA_TRUNCATED",
+                    c_chunks = []
+                    c_offset = 0
+                    for _cp in range(50):
+                        dec = _ida_call_tool(
+                            endpoint, "decompile",
+                            {"addr": addr, "include_addresses": True, "max_lines": 5000, "offset": c_offset},
+                            allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+                            fetch_full=True,
                         )
-                    code = str(dec_data.get("code") or "")
+                        if dec.get("truncated"):
+                            raise _IdaFailure(
+                                f"IDA decompile output for {addr} was truncated and could not be fetched in full.",
+                                "IDA_TRUNCATED",
+                            )
+                        dec_data = dec.get("data") if isinstance(dec.get("data"), dict) else {}
+                        nxt_c = _core_ida_next_disasm_offset(dec_data, c_offset)
+                        if c_offset == 0 and dec_data.get("truncated") and nxt_c is None:
+                            raise _IdaFailure(
+                                f"IDA decompile output for {addr} was truncated and could not be fetched in full.",
+                                "IDA_TRUNCATED",
+                            )
+                        c_piece = str(dec_data.get("code") or "")
+                        if c_piece:
+                            c_chunks.append(c_piece)
+                        if nxt_c is None:
+                            break
+                        c_offset = nxt_c
+                    else:
+                        c_truncated = True
+                    code = "\n".join(c_chunks)
                     if code:
                         with open(os.path.join(dest, file_c), "w", encoding="utf-8") as ch:
                             ch.write(code + ("\n" if not code.endswith("\n") else ""))
@@ -13350,6 +13403,8 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                         raise
                     file_c = None
                     fn_failed = True
+            if c_truncated:
+                fn_failed = True
             file_asm = None
             asm_truncated = False
             if include_disasm:
@@ -13406,6 +13461,8 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                 "addr": addr, "name": name, "slug": slug,
                 "file_c": file_c, "file_asm": file_asm,
             }
+            if c_truncated:
+                rec["c_truncated"] = True
             if asm_truncated:
                 rec["asm_truncated"] = True
             records.append(rec)
@@ -13413,6 +13470,12 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
             bool(r.get("file_asm"))
             and not bool(r.get("asm_truncated"))
             and os.path.isfile(os.path.join(dest, str(r["file_asm"])))
+            for r in records
+        )
+        actual_c = bool(records) and all(
+            bool(r.get("file_c"))
+            and not bool(r.get("c_truncated"))
+            and os.path.isfile(os.path.join(dest, str(r["file_c"])))
             for r in records
         )
         with open(os.path.join(dest, "index.jsonl"), "w", encoding="utf-8") as ih:
@@ -13431,6 +13494,7 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
             "max_functions": int(max_functions),
             "total_functions": total_functions,
             "complete": complete,
+            "c_complete": actual_c,
             "include_disasm": actual_disasm,
         }
         try:
@@ -13481,6 +13545,7 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
             1
             for r in records
             if not r.get("file_c")
+            or bool(r.get("c_truncated"))
             or (
                 include_disasm
                 and (not r.get("file_asm") or bool(r.get("asm_truncated")))
@@ -13490,6 +13555,12 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
             bool(r.get("file_asm"))
             and not bool(r.get("asm_truncated"))
             and os.path.isfile(os.path.join(dest, str(r["file_asm"])))
+            for r in records
+        )
+        actual_c = bool(records) and all(
+            bool(r.get("file_c"))
+            and not bool(r.get("c_truncated"))
+            and os.path.isfile(os.path.join(dest, str(r["file_c"])))
             for r in records
         )
         md5 = ""
@@ -13531,6 +13602,7 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
             "max_functions": int(max_functions),
             "total_functions": total_functions,
             "complete": complete,
+            "c_complete": actual_c,
             "include_disasm": actual_disasm,
         }
         try:
@@ -13754,15 +13826,16 @@ def ida_export_read(directory_or_digest: str, function: str | None = None,
         filename = match.get("file_c" if art == "c" else "file_asm")
         if not filename:
             return _ida_error(f"Artifact {art!r} missing for {wanted!r}.", code="IDA_NOT_FOUND")
-        text, truncated = _ida_safe_export_read(directory, str(filename), limit)
-        return {
-            "success": True,
-            "result": {
-                "digest": os.path.basename(directory), "artifact": art,
-                "function": match.get("name"), "addr": match.get("addr"),
-                "truncated": truncated, "text": text,
-            },
+        text, byte_truncated = _ida_safe_export_read(directory, str(filename), limit)
+        source_truncated = bool(match.get("asm_truncated")) if art == "asm" else bool(match.get("c_truncated"))
+        res_doc = {
+            "digest": os.path.basename(directory), "artifact": art,
+            "function": match.get("name"), "addr": match.get("addr"),
+            "truncated": bool(byte_truncated or source_truncated), "text": text,
         }
+        if source_truncated:
+            res_doc["asm_truncated" if art == "asm" else "c_truncated"] = True
+        return {"success": True, "result": res_doc}
     except _IdaFailure as exc:
         return _ida_error(str(exc), code=exc.code)
 
@@ -13820,6 +13893,10 @@ def _ida_resource_function(digest: str, function: str, artifact: str) -> str:
         if not rel:
             raise ValueError(f"No {artifact} file for {name!r}")
         text, _ = _ida_safe_export_read(directory, str(rel), 0)
+        if artifact == "asm" and match.get("asm_truncated"):
+            text = "; WARNING: disassembly truncated at export pagination limit (partial function)\n" + text
+        elif artifact == "c" and match.get("c_truncated"):
+            text = "/* WARNING: decompilation truncated at export line limit (partial function) */\n" + text
         return text
     except _IdaFailure as exc:
         raise ValueError(str(exc)) from None

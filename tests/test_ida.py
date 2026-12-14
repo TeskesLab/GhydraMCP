@@ -3198,6 +3198,239 @@ class CodexReviewRegressionTests(unittest.TestCase):
             self.assertIs(ida_helper.export_state(tampered_dir)["include_disasm"], False)
             self.assertIs(bridge._ida_export_state(str(tampered_dir))["include_disasm"], False)
 
+    def test_round12_c_coverage_asm_truncation_read_and_proactive_hardening(self):
+        import time
+        from ghydra.formatters.table_formatter import TableFormatter
+
+        state = _FakeIDAState()
+        state.functions_list = [{"addr": "0x140001000", "name": "main", "size": "0x10"}]
+        runner = CliRunner()
+
+        with _ServerFixture(state) as srv, tempfile.TemporaryDirectory() as tmp:
+            # 1. C-artifact coverage: transient decompile failure with succeeding disasm must NOT be reused.
+            cli_c_dir = os.path.join(tmp, "cli-c-fail")
+            client = ida_helper.Client(port=srv.port)
+            decomp_should_fail = [True]
+
+            def _flaky_decompile(addr, *, include_addresses=True, max_lines=500, offset=0, fetch_full=False):
+                if decomp_should_fail[0]:
+                    raise ida_helper.IDAError("busy", code="IDA_BUSY")
+                return {"data": {"addr": addr, "code": "int main(void) { return 42; }", "truncated": False}}
+
+            with mock.patch.object(client, "export_funcs", side_effect=ida_helper.IDAError("busy", code="IDA_BUSY")), \
+                    mock.patch.object(client, "decompile", side_effect=_flaky_decompile):
+                c1 = ida_helper.export_database(client, output=cli_c_dir, include_disasm=True)
+                self.assertFalse(c1["reused"])
+                self.assertEqual(1, c1["failed"])
+                self.assertIs(c1["c_complete"], False)
+                self.assertTrue(c1["include_disasm"])
+                self.assertFalse(ida_sync_core.export_covers(c1, None, max_functions=500, include_disasm=False))
+
+                # Retry after decompile recovers must re-export rather than reuse broken C bundle.
+                decomp_should_fail[0] = False
+                c2 = ida_helper.export_database(client, output=cli_c_dir, include_disasm=True)
+                self.assertFalse(c2["reused"])
+                self.assertEqual(0, c2["failed"])
+                self.assertIs(c2["c_complete"], True)
+                self.assertIn("return 42", ida_helper.read_export(cli_c_dir, "main", artifact="c")["text"])
+
+                c3 = ida_helper.export_database(client, output=cli_c_dir, include_disasm=True)
+                self.assertTrue(c3["reused"])
+
+            # Same C-artifact coverage check on bridge `ida_export_start`.
+            orig_call = bridge._ida_call_tool
+            bridge_decomp_fail = [True]
+
+            def _bridge_c_tool(endpoint, tool_name, args=None, **kwargs):
+                if tool_name == "export_funcs":
+                    raise bridge._IdaFailure("busy", "IDA_BUSY")
+                if tool_name == "decompile":
+                    if bridge_decomp_fail[0]:
+                        raise bridge._IdaFailure("busy", "IDA_BUSY")
+                    return {"data": {"addr": "0x140001000", "code": "int main(void) { return 77; }", "truncated": False}}
+                return orig_call(endpoint, tool_name, args, **kwargs)
+
+            bstate = os.path.join(tmp, "bstate-c")
+            with mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": bstate, "GHYDRA_IDA": "1"}, clear=False), \
+                    mock.patch.object(bridge, "_ida_call_tool", side_effect=_bridge_c_tool):
+                b1 = bridge.ida_export_start.__wrapped__(include_disasm=True, ida_port=srv.port)
+                self.assertTrue(b1["success"], b1)
+                deadline = time.time() + 5.0
+                st1 = b1
+                while st1["result"]["status"] == "running" and time.time() < deadline:
+                    time.sleep(0.05)
+                    st1 = bridge.ida_export_status.__wrapped__(job_id=b1["result"]["id"])
+                b_dir = st1["result"]["dir"]
+                self.assertEqual(1, st1["result"]["failed"])
+                self.assertIs(bridge._ida_export_state(b_dir)["c_complete"], False)
+
+                bridge_decomp_fail[0] = False
+                b2 = bridge.ida_export_start.__wrapped__(include_disasm=True, ida_port=srv.port)
+                self.assertFalse(b2["result"]["reused"])
+                deadline = time.time() + 5.0
+                st2 = b2
+                while st2["result"]["status"] == "running" and time.time() < deadline:
+                    time.sleep(0.05)
+                    st2 = bridge.ida_export_status.__wrapped__(job_id=b2["result"]["id"])
+                self.assertEqual(0, st2["result"]["failed"])
+                self.assertIs(bridge._ida_export_state(b_dir)["c_complete"], True)
+
+                b3 = bridge.ida_export_start.__wrapped__(include_disasm=True, ida_port=srv.port)
+                self.assertTrue(b3["result"]["reused"])
+
+            # Tampered/legacy meta missing file_c must yield c_complete=False.
+            tampered_c = Path(tmp, "tampered-c")
+            tampered_c.mkdir(parents=True, exist_ok=True)
+            (tampered_c / "fn.asm").write_text("0x1: ret\n", encoding="utf-8")
+            (tampered_c / "index.jsonl").write_text(
+                json.dumps({"addr": "0x1", "name": "fn", "slug": "fn", "file_c": None, "file_asm": "fn.asm"}) + "\n",
+                encoding="utf-8",
+            )
+            (tampered_c / ".ghydra.json").write_text(
+                json.dumps({"binary": "x", "c_complete": True, "include_disasm": True, "complete": True}),
+                encoding="utf-8",
+            )
+            self.assertIs(ida_helper.export_state(tampered_c)["c_complete"], False)
+            self.assertIs(bridge._ida_export_state(str(tampered_c))["c_complete"], False)
+
+            # 2. Preserve recorded `asm_truncated` / `c_truncated` when reading artifacts or MCP resources.
+            trunc_dir = Path(tmp, "trunc-read")
+            trunc_dir.mkdir(parents=True, exist_ok=True)
+            (trunc_dir / "main.c").write_text("// page0\n", encoding="utf-8")
+            (trunc_dir / "main.asm").write_text("0x140001000: ret\n", encoding="utf-8")
+            (trunc_dir / "index.jsonl").write_text(
+                json.dumps({
+                    "addr": "0x140001000", "name": "main", "slug": "main",
+                    "file_c": "main.c", "file_asm": "main.asm",
+                    "c_truncated": True, "asm_truncated": True,
+                }) + "\n",
+                encoding="utf-8",
+            )
+            (trunc_dir / ".ghydra.json").write_text(
+                json.dumps({"binary": "x", "complete": True, "c_complete": False, "include_disasm": False}),
+                encoding="utf-8",
+            )
+            cli_asm_read = ida_helper.read_export(trunc_dir, "main", artifact="asm", max_bytes=40000)
+            self.assertIs(cli_asm_read["truncated"], True)
+            self.assertIs(cli_asm_read["asm_truncated"], True)
+            cli_c_read = ida_helper.read_export(trunc_dir, "main", artifact="c", max_bytes=40000)
+            self.assertIs(cli_c_read["truncated"], True)
+            self.assertIs(cli_c_read["c_truncated"], True)
+
+            with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False):
+                b_asm_read = bridge.ida_export_read.__wrapped__(str(trunc_dir), function="main", artifact="asm", max_bytes=40000)
+                self.assertTrue(b_asm_read["success"], b_asm_read)
+                self.assertIs(b_asm_read["result"]["truncated"], True)
+                self.assertIs(b_asm_read["result"]["asm_truncated"], True)
+                self.assertIn("[truncated]", bridge.format_ida_result(b_asm_read))
+
+                with mock.patch.object(bridge, "_ida_export_dir_for", return_value=str(trunc_dir)):
+                    res_asm_text = bridge.ida_export_asm_resource("0123456789ab", "main")
+                    res_c_text = bridge.ida_export_c_resource("0123456789ab", "main")
+                self.assertIn("WARNING: disassembly truncated", res_asm_text)
+                self.assertIn("WARNING: decompilation truncated", res_c_text)
+
+            # 3. Proactive: multi-page decompile fallback pagination in CLI & bridge exporters.
+            dec_pages = {
+                0: {"addr": "0x140001000", "code": "int main(void) {", "truncated": True, "cursor": {"next": 1}},
+                1: {"addr": "0x140001000", "code": "  return 0;\n}", "truncated": True, "cursor": {"done": True}},
+            }
+            cli_dec_dir = os.path.join(tmp, "cli-paged-dec")
+            with mock.patch.object(client, "export_funcs", side_effect=ida_helper.IDAError("unavail")), \
+                    mock.patch.object(client, "decompile", side_effect=lambda a, **kw: {"data": dec_pages[kw.get("offset", 0)], "truncated": False}):
+                p_exp = ida_helper.export_database(client, output=cli_dec_dir, include_disasm=False)
+            self.assertEqual(0, p_exp["failed"])
+            full_c = ida_helper.read_export(cli_dec_dir, "main", artifact="c")["text"]
+            self.assertIn("int main(void) {", full_c)
+            self.assertIn("return 0;", full_c)
+
+            b_dec_dir = os.path.join(tmp, "bridge-paged-dec")
+            with mock.patch.object(
+                bridge, "_ida_call_tool",
+                side_effect=lambda ep, tn, args=None, **kw: (
+                    (_ for _ in ()).throw(bridge._IdaFailure("unavail", "IDA_ERROR"))
+                    if tn == "export_funcs"
+                    else (
+                        {"data": dec_pages[(args or {}).get("offset", 0)], "truncated": False}
+                        if tn == "decompile"
+                        else orig_call(ep, tn, args, **kw)
+                    )
+                ),
+            ):
+                bc, bf = bridge._ida_run_mcp_export(
+                    f"http://127.0.0.1:{srv.port}/mcp",
+                    {"allow_remote": False, "allow_unsafe": False},
+                    b_dec_dir, "sample.exe", state.md5, [], 10, False,
+                )
+            self.assertEqual((1, 0), (bc, bf))
+            b_full_c = Path(b_dec_dir, "main.c").read_text(encoding="utf-8")
+            self.assertIn("int main(void) {", b_full_c)
+            self.assertIn("return 0;", b_full_c)
+
+            # 4. Proactive: payload-level truncated=True preserved on decompile, same-origin download check,
+            #    sync list_funcs fetch_full + IDA_TRUNCATED, ida-to-ghidra error propagation, and TableFormatter.
+            class _PayloadTruncClient:
+                def decompile(self, target, **kw):
+                    return {"data": {"addr": "0x1", "code": "// long...", "truncated": True}, "truncated": False}
+
+            with mock.patch("ghydra.cli.ida._client", return_value=(_PayloadTruncClient(), {})):
+                rj = runner.invoke(cli, ["--json", "ida", "decompile", "0x1"])
+                self.assertEqual(0, rj.exit_code, rj.output)
+                self.assertIs(json.loads(rj.output)["data"]["truncated"], True)
+
+            with self.assertRaises(ida_helper.IDAError) as xo:
+                client.download_output("http://127.0.0.1:8192/output/other.json")
+            self.assertEqual("IDA_TRUNCATED", xo.exception.code)
+            with self.assertRaises(ida_helper.IDAError) as pt:
+                client.download_output("/output/../etc/passwd")
+            self.assertEqual("IDA_TRUNCATED", pt.exception.code)
+
+            with mock.patch.object(
+                bridge, "_ida_post",
+                return_value={
+                    "content": [{"type": "text", "text": '{"data": []}'}],
+                    "_meta": {"ida_mcp": {"output_truncated": True, "download_url": f"http://127.0.0.1:{srv.port + 1}/output/x.json"}},
+                },
+            ):
+                with self.assertRaises(bridge._IdaFailure) as bxo:
+                    bridge._ida_call_tool(f"http://127.0.0.1:{srv.port}/mcp", "list_funcs", {}, fetch_full=True)
+                self.assertEqual("IDA_TRUNCATED", bxo.exception.code)
+
+            # Truncated list_funcs in sync raises IDA_TRUNCATED rather than syncing a partial list.
+            with mock.patch.object(client, "functions", return_value={"data": {"data": []}, "truncated": True}):
+                class _DummyGhidra:
+                    def get(self, ep, params=None):
+                        if ep == "program":
+                            return {"success": True, "result": {"executablePath": state.input_path, "executableMD5": state.md5, "imageBase": "10000000"}}
+                        return {"success": True, "result": []}
+
+                with self.assertRaises(ida_helper.IDAError) as st_exc:
+                    ida_helper.sync_annotations(_DummyGhidra(), client, direction="ghidra-to-ida")
+                self.assertEqual("IDA_TRUNCATED", st_exc.exception.code)
+
+            # TableFormatter renders sync failures tag + full >100 export index rows.
+            tf = TableFormatter(use_colors=False)
+            sync_txt = tf.format_ida({
+                "kind": "sync",
+                "data": {
+                    "direction": "ida-to-ghidra", "applied": True,
+                    "summary": {"matched_functions": 1, "renames": 1, "comments": 0, "signatures": 0, "conflicts": 0},
+                    "results": {
+                        "renames": [{"addr": "0x1000", "ok": False, "error": "ghidra locked"}],
+                        "comments": [], "signatures": [],
+                        "applied_renames": 0, "applied_comments": 0, "applied_signatures": 0,
+                        "failed": 1, "truncated": True,
+                    },
+                },
+            })
+            self.assertIn("applied with failures", sync_txt)
+            self.assertIn("ghidra locked", sync_txt)
+            self.assertIn("truncated; mutation output limit reached", sync_txt)
+
+            idx_rows = [{"addr": f"0x{i:x}", "name": f"fn_{i}", "file_c": f"fn_{i}.c", "file_asm": None} for i in range(130)]
+            idx_txt = tf.format_ida({"kind": "export_read", "data": {"artifact": "index", "records": idx_rows}})
+            self.assertIn("fn_129", idx_txt)
+
 
 if __name__ == "__main__":
     unittest.main()
