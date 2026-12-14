@@ -56,6 +56,7 @@ class _FakeIDAState:
         self.calls: list[dict] = []
         self.drop_first_for: set[str] = set()
         self.overflow_payload = {"items": ["full-data"], "count": 1}
+        self.list_funcs_response = None
         self.functions_list = [
             {"addr": "0x140001000", "name": "sub_140001000", "size": "0x40"},
             {"addr": "0x140001100", "name": "ida_custom_fn", "size": "0x20"},
@@ -179,6 +180,9 @@ def _make_handler(state: _FakeIDAState):
                 return
 
             if tool == "list_funcs":
+                if state.list_funcs_response is not None:
+                    self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": state.list_funcs_response})
+                    return
                 payload = [{"data": list(state.functions_list), "next_offset": None, "total": len(state.functions_list)}]
                 self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": {"result": payload}, "isError": False}})
                 return
@@ -2088,6 +2092,133 @@ class CodexReviewRegressionTests(unittest.TestCase):
                 self.assertIn("return 3", bridge.ida_export_c_resource(digest, "bar"))
                 with self.assertRaises(ValueError):
                     bridge.ida_export_c_resource(digest, "FOO")
+
+    def test_round5_complete_list_pages_bounded_stems_and_ipv6_urls(self):
+        # 1. Fetch overflow list_funcs pages via fetch_full=True, or fail closed on unresolved truncation.
+        state = _FakeIDAState(module="trunc.exe", md5="55" * 16)
+        state.functions_list = [
+            {"addr": "0x140001000", "name": "fn_one", "size": "0x10"},
+            {"addr": "0x140001020", "name": "fn_two", "size": "0x10"},
+            {"addr": "0x140001040", "name": "fn_three", "size": "0x10"},
+        ]
+        state.list_funcs_response = {
+            "structuredContent": {"result": [{"data": [state.functions_list[0]], "next_offset": None, "total": 3}]},
+            "isError": False,
+            "_meta": {"ida_mcp": {"output_truncated": True, "total_chars": 80000, "download_url": "/output/full-123.json"}},
+        }
+        state.overflow_payload = {"result": [{"data": list(state.functions_list), "next_offset": None, "total": 3}]}
+
+        with _ServerFixture(state) as srv, tempfile.TemporaryDirectory() as tmp:
+            cli_out = os.path.join(tmp, "cli-trunc")
+            client = ida_helper.Client(port=srv.port)
+            res = ida_helper.export_database(client, output=cli_out, max_functions=3, include_disasm=False)
+            self.assertEqual(3, res["functions"])
+            self.assertEqual(3, len(ida_helper.index_records(cli_out)))
+
+            b_out = os.path.join(tmp, "bridge-trunc")
+            b_cnt, _ = bridge._ida_run_mcp_export(
+                f"http://127.0.0.1:{srv.port}/mcp",
+                {"allow_remote": False, "allow_unsafe": False},
+                b_out, state.input_path, state.md5, [], 3, False,
+            )
+            self.assertEqual(3, b_cnt)
+            self.assertEqual(3, len(bridge._ida_index_records(b_out)))
+
+            # Unresolved truncation (no download_url) must raise IDA_TRUNCATED rather than caching 1/3 functions.
+            state.list_funcs_response = {
+                "structuredContent": {"result": [{"data": [state.functions_list[0]], "next_offset": None, "total": 3}]},
+                "isError": False,
+                "_meta": {"ida_mcp": {"output_truncated": True, "total_chars": 80000}},
+            }
+            cli_bad = os.path.join(tmp, "cli-trunc-bad")
+            with self.assertRaises(ida_helper.IDAError) as cli_exc:
+                ida_helper.export_database(client, output=cli_bad, max_functions=3, include_disasm=False)
+            self.assertEqual("IDA_TRUNCATED", cli_exc.exception.code)
+            self.assertIsNone(ida_helper.export_state(cli_bad))
+
+            b_bad = os.path.join(tmp, "bridge-trunc-bad")
+            with self.assertRaises(bridge._IdaFailure) as b_exc:
+                bridge._ida_run_mcp_export(
+                    f"http://127.0.0.1:{srv.port}/mcp",
+                    {"allow_remote": False, "allow_unsafe": False},
+                    b_bad, state.input_path, state.md5, [], 3, False,
+                )
+            self.assertEqual("IDA_TRUNCATED", b_exc.exception.code)
+
+        # 2. Export filename stems for 303-char symbols are bounded cleanly while retaining original names.
+        long_a = "Z" * 303
+        long_b = ("Z" * 302) + "Y"
+        long_state = _FakeIDAState(module="long.exe", md5="66" * 16)
+        long_state.functions_list = [
+            {"addr": "0x1", "name": long_a, "size": "0x10"},
+            {"addr": "0x2", "name": long_a, "size": "0x10"},
+            {"addr": "0x3", "name": long_b, "size": "0x10"},
+        ]
+        self.assertIn("max_stem = 120", ida_sync_core.IDALIB_EXPORT_SCRIPT)
+        self.assertIn("hashlib.sha256", ida_sync_core.IDALIB_EXPORT_SCRIPT)
+
+        with _ServerFixture(long_state) as srv_l, tempfile.TemporaryDirectory() as tmp:
+            cli_long = os.path.join(tmp, "cli-long")
+            cli_l = ida_helper.Client(port=srv_l.port)
+            res_l = ida_helper.export_database(cli_l, output=cli_long, include_disasm=True)
+            self.assertEqual(3, res_l["functions"])
+            c_recs = ida_helper.index_records(cli_long)
+            self.assertEqual(3, len({r["file_c"] for r in c_recs}))
+            self.assertEqual(3, len({r["file_asm"] for r in c_recs}))
+            for rec in c_recs:
+                self.assertLessEqual(len(rec["slug"]), ida_sync_core.MAX_EXPORT_STEM_LEN)
+                self.assertLessEqual(len(rec["file_c"]), ida_sync_core.MAX_EXPORT_STEM_LEN + 2)
+                self.assertLessEqual(len(rec["file_asm"]), ida_sync_core.MAX_EXPORT_STEM_LEN + 4)
+                self.assertTrue((Path(cli_long) / rec["file_c"]).is_file())
+                self.assertTrue((Path(cli_long) / rec["file_asm"]).is_file())
+            self.assertEqual(long_b, c_recs[2]["name"])
+            self.assertIn("return 0", ida_helper.read_export(cli_long, long_b, artifact="c")["text"])
+
+            b_long = os.path.join(tmp, "bridge-long")
+            b_cnt_l, _ = bridge._ida_run_mcp_export(
+                f"http://127.0.0.1:{srv_l.port}/mcp",
+                {"allow_remote": False, "allow_unsafe": False},
+                b_long, long_state.input_path, long_state.md5, [], 10, True,
+            )
+            self.assertEqual(3, b_cnt_l)
+            b_recs = bridge._ida_index_records(b_long)
+            self.assertEqual(3, len({r["file_c"] for r in b_recs}))
+            for rec in b_recs:
+                self.assertLessEqual(len(rec["slug"]), ida_sync_core.MAX_EXPORT_STEM_LEN)
+                self.assertTrue((Path(b_long) / rec["file_c"]).is_file())
+                self.assertTrue((Path(b_long) / rec["file_asm"]).is_file())
+            self.assertEqual(long_b, b_recs[2]["name"])
+
+        # 3. IPv6 host literals are bracketed whenever building endpoint URLs.
+        self.assertEqual("http://[::1]:13337/mcp", ida_helper.Client(host="::1", port=13337).endpoint)
+        self.assertEqual("http://[::1]:13337/mcp", ida_helper.Client(host="::", port=13337).endpoint)
+        self.assertEqual("http://[::1]:13337/mcp", ida_helper.Client(host="[::1]", port=13337).endpoint)
+        cfg_entry, cfg_reason = mcpconfig.ida_entry({"enabled": True, "host": "::1", "port": 13337})
+        self.assertIsNone(cfg_reason)
+        self.assertEqual({"type": "http", "url": "http://[::1]:13337/mcp"}, cfg_entry)
+
+        with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1", "GHYDRA_IDA_HOST": "::1"}, clear=False), \
+                mock.patch.object(bridge, "KUNA_CONFIG_FILE", "/nonexistent-config.json"):
+            ep, _ = bridge._ida_select_endpoint(ida_port=13337)
+            self.assertEqual("http://[::1]:13337/mcp", ep)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "instance_1.json").write_text(
+                json.dumps({"host": "::", "port": 13337, "binary": "/bins/ipv6.exe"}),
+                encoding="utf-8",
+            )
+            seen_urls = []
+
+            def _fake_health(ep, tool_name, args=None, **kwargs):
+                seen_urls.append(ep)
+                return {"data": {"status": "ok"}}
+
+            with mock.patch.dict(os.environ, {"GHYDRA_IDA_INSTANCES_DIR": tmp}, clear=False), \
+                    mock.patch.object(bridge, "_ida_call_tool", side_effect=_fake_health):
+                found = bridge._ida_discover_instances()
+            self.assertEqual(["http://[::1]:13337/mcp"], seen_urls)
+            self.assertEqual(1, len(found))
+            self.assertEqual("http://[::1]:13337/mcp", found[0]["endpoint"])
 
 
 if __name__ == "__main__":

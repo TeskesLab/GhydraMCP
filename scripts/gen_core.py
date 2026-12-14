@@ -163,6 +163,7 @@ CORE_RENAMES = {
     },
     "ghydra/core/ida_sync.py": {
         "SYNC_DIRECTIONS": "_CORE_IDA_SYNC_DIRECTIONS",
+        "MAX_EXPORT_STEM_LEN": "_CORE_IDA_MAX_EXPORT_STEM_LEN",
         "_GENERIC_NAME_RE": "_CORE_IDA_GENERIC_NAME_RE",
         "_PATH_DRIVE_RE": "_CORE_IDA_PATH_DRIVE_RE",
         "IDALIB_EXPORT_SCRIPT": "_CORE_IDALIB_EXPORT_SCRIPT",
@@ -171,6 +172,7 @@ CORE_RENAMES = {
         "allocate_unique_slug": "_core_ida_allocate_unique_slug",
         "parse_ea": "_core_ida_parse_ea",
         "normalize_binary_path": "_core_ida_normalize_binary_path",
+        "format_endpoint_url": "_core_ida_format_endpoint_url",
         "verify_binary_identity": "_core_ida_verify_binary_identity",
         "render_export_readme": "_core_ida_render_export_readme",
         "tally_ida_mutations": "_core_ida_tally_ida_mutations",

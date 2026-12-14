@@ -5,7 +5,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 
 ## Interface
 <details>
-<summary>Expand interface (68 items)</summary>
+<summary>Expand interface (70 items)</summary>
 
 - [ghydra/core/bsim_compare.py:BSimComparisonError] Exception (ValueError subclass) with `.code` (default 'BSIM_COMPARISON_INVALID')
 - [ghydra/core/bsim_compare.py:compare_match] compare_match(selection, target, reference) -> Dict[str, Any] non-mutating BSim comparison report
@@ -38,12 +38,14 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/hints.py:HINT_PATTERNS] Dict mapping 'source', 'sink', 'address', 'function' to regex patterns
 - [ghydra/core/hints.py:parse_goal] parse_goal(goal: Any) -> Dict[str, str]
 - [ghydra/core/ida_sync.py:SYNC_DIRECTIONS] Tuple of supported bidirectional IDA/Ghidra sync directions ('ghidra-to-ida', 'ida-to-ghidra')
+- [ghydra/core/ida_sync.py:MAX_EXPORT_STEM_LEN] Constant MAX_EXPORT_STEM_LEN = 120 bounding exported .c/.asm filename stems
 - [ghydra/core/ida_sync.py:IDALIB_EXPORT_SCRIPT] Standalone idalib worker script embedded in the bridge by gen_core.py
 - [ghydra/core/ida_sync.py:is_generic_name] is_generic_name(name: Any) -> bool detecting placeholder FUN_/sub_/LAB_/loc_/j_sub_/nullsub_ symbols
-- [ghydra/core/ida_sync.py:safe_function_slug] safe_function_slug(name: str, addr: str = "") -> str sanitizing function names into safe filename stems
-- [ghydra/core/ida_sync.py:allocate_unique_slug] allocate_unique_slug(name: str, addr: str, seen_slugs: set) -> str allocating case-insensitively unique stems
+- [ghydra/core/ida_sync.py:safe_function_slug] safe_function_slug(name: str, addr: str = "", max_len: int = MAX_EXPORT_STEM_LEN) -> str sanitizing and bounding filename stems
+- [ghydra/core/ida_sync.py:allocate_unique_slug] allocate_unique_slug(name: str, addr: str, seen_slugs: set, max_len: int = MAX_EXPORT_STEM_LEN) -> str allocating case-insensitively unique bounded stems
 - [ghydra/core/ida_sync.py:parse_ea] parse_ea(value: Any) -> Optional[int]
 - [ghydra/core/ida_sync.py:normalize_binary_path] normalize_binary_path(path: Any) -> str cross-platform executable path normalizer
+- [ghydra/core/ida_sync.py:format_endpoint_url] format_endpoint_url(host: str, port: int, *, scheme: str = "http", path: str = "/mcp") -> str building URLs with bracketed IPv6 literals
 - [ghydra/core/ida_sync.py:verify_binary_identity] verify_binary_identity(ghidra_info, ida_metadata, ida_health=None) -> Dict[str, Any] validates MD5/SHA-256 or full normalized paths
 - [ghydra/core/ida_sync.py:render_export_readme] render_export_readme(source_binary, md5, backend, records, failed) -> str formats export README markdown
 - [ghydra/core/ida_sync.py:tally_ida_mutations] tally_ida_mutations(kind, payload, expected) -> Tuple[List[Dict[str, Any]], int, int] counts per-item applied/failed IDA edits

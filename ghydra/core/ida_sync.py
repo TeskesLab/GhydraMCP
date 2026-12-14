@@ -6,10 +6,13 @@ Contains zero I/O or global state so ``scripts/gen_core.py`` can splice it into
 
 from __future__ import annotations
 
+import hashlib
 import re
 from typing import Any, Dict, List, Optional, Tuple
 
 SYNC_DIRECTIONS = ("ghidra-to-ida", "ida-to-ghidra")
+
+MAX_EXPORT_STEM_LEN = 120
 
 _GENERIC_NAME_RE = re.compile(
     r"^(?:FUN_|sub_|LAB_|loc_|j_sub_|nullsub_)[0-9a-fA-F]+$",
@@ -19,7 +22,7 @@ _GENERIC_NAME_RE = re.compile(
 _PATH_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 IDALIB_EXPORT_SCRIPT = r'''
-import json, os, sys
+import hashlib, json, os, sys
 target, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]
 wanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]
 wanted_set = set(wanted)
@@ -65,13 +68,27 @@ try:
         addr_hex = hex(ea)
         if wanted_lower and name not in wanted_set and name.lower() not in wanted_lower and addr_hex.lower() not in wanted_lower:
             continue
-        base_slug = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-") or f"fn_{ea:x}"
+        max_stem = 120
+        cleaned = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-")
+        if not cleaned or cleaned in (".", ".."):
+            cleaned = f"fn_{ea:x}"
+        if len(cleaned) > max_stem:
+            digest8 = hashlib.sha256(name.encode("utf-8", errors="replace")).hexdigest()[:8]
+            prefix = cleaned[:max_stem - 9].rstrip("._-") or "fn"
+            cleaned = f"{prefix}_{digest8}"
+        base_slug = cleaned
+
+        def _with_suffix(stem, suffix):
+            room = max(1, max_stem - len(suffix))
+            head = stem[:room].rstrip("._-") or "fn"
+            return f"{head}{suffix}"
+
         slug = base_slug
         if slug.lower() in seen_slugs:
-            slug = f"{base_slug}_{ea:x}"
+            slug = _with_suffix(base_slug, f"_{ea:x}")
             suffix_idx = 1
             while slug.lower() in seen_slugs:
-                slug = f"{base_slug}_{suffix_idx}"
+                slug = _with_suffix(base_slug, f"_{suffix_idx}")
                 suffix_idx += 1
         seen_slugs.add(slug.lower())
         c_file = f"{slug}.c"
@@ -126,26 +143,41 @@ def is_generic_name(name: Any) -> bool:
     return bool(_GENERIC_NAME_RE.match(text))
 
 
-def safe_function_slug(name: str, addr: str = "") -> str:
-    """Sanitize a function name into a safe single-segment filename stem."""
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "").strip()).strip("._-")
+def safe_function_slug(name: str, addr: str = "", max_len: int = MAX_EXPORT_STEM_LEN) -> str:
+    """Sanitize and bound a function name into a safe single-segment filename stem."""
+    limit = max(16, int(max_len))
+    raw_name = str(name or "").strip()
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", raw_name).strip("._-")
     if not cleaned or cleaned in (".", ".."):
         addr_clean = re.sub(r"[^A-Za-z0-9_]+", "_", str(addr or "0").strip()) or "0"
-        return f"fn_{addr_clean}"
+        cleaned = f"fn_{addr_clean}"
+    if len(cleaned) > limit:
+        digest8 = hashlib.sha256((raw_name or cleaned).encode("utf-8", errors="replace")).hexdigest()[:8]
+        prefix = cleaned[:limit - 9].rstrip("._-") or "fn"
+        cleaned = f"{prefix}_{digest8}"
     return cleaned
 
 
-def allocate_unique_slug(name: str, addr: str, seen_slugs: set) -> str:
-    """Allocate a case-insensitively unique filename stem and record it in *seen_slugs*."""
-    base = safe_function_slug(name, addr)
+def allocate_unique_slug(
+    name: str, addr: str, seen_slugs: set, max_len: int = MAX_EXPORT_STEM_LEN
+) -> str:
+    """Allocate a case-insensitively unique, length-bounded filename stem and record it."""
+    limit = max(16, int(max_len))
+    base = safe_function_slug(name, addr, max_len=limit)
+
+    def _with_suffix(stem: str, suffix: str) -> str:
+        room = max(1, limit - len(suffix))
+        head = stem[:room].rstrip("._-") or "fn"
+        return f"{head}{suffix}"
+
     candidate = base
     if candidate.lower() in seen_slugs:
-        addr_suffix = re.sub(r"[^0-9a-fA-F]+", "", str(addr or ""))
+        addr_suffix = re.sub(r"[^0-9a-fA-F]+", "", str(addr or ""))[:24]
         if addr_suffix:
-            candidate = f"{base}_{addr_suffix}"
+            candidate = _with_suffix(base, f"_{addr_suffix}")
         counter = 1
         while candidate.lower() in seen_slugs:
-            candidate = f"{base}_{counter}"
+            candidate = _with_suffix(base, f"_{counter}")
             counter += 1
     seen_slugs.add(candidate.lower())
     return candidate
@@ -189,6 +221,15 @@ def normalize_binary_path(path: Any) -> str:
         body = body.rstrip("/")
     normalized = prefix + body
     return normalized.lower() if windows else normalized
+
+
+def format_endpoint_url(host: str, port: int, *, scheme: str = "http", path: str = "/mcp") -> str:
+    """Build a canonical URL from *host* and *port*, bracketing bare IPv6 literals."""
+    cleaned = str(host or "").strip()
+    if cleaned.startswith("[") and cleaned.endswith("]"):
+        cleaned = cleaned[1:-1]
+    authority_host = f"[{cleaned}]" if ":" in cleaned else cleaned
+    return f"{scheme}://{authority_host}:{int(port)}{path}"
 
 
 def verify_binary_identity(

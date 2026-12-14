@@ -2440,14 +2440,16 @@ def _core_raw_import_arguments(options):
 # <<< end generated from ghydra/core/raw_import.py
 
 
-# >>> generated from ghydra/core/ida_sync.py (c55d11807b3bc4ee) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/ida_sync.py (6b9f8f09a060da1a) — edit the core, then run scripts/gen_core.py
 _CORE_IDA_SYNC_DIRECTIONS = ('ghidra-to-ida', 'ida-to-ghidra')
+
+_CORE_IDA_MAX_EXPORT_STEM_LEN = 120
 
 _CORE_IDA_GENERIC_NAME_RE = re.compile('^(?:FUN_|sub_|LAB_|loc_|j_sub_|nullsub_)[0-9a-fA-F]+$', re.IGNORECASE)
 
 _CORE_IDA_PATH_DRIVE_RE = re.compile('^[A-Za-z]:')
 
-_CORE_IDALIB_EXPORT_SCRIPT = '\nimport json, os, sys\ntarget, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]\nwanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]\nwanted_set = set(wanted)\nwanted_lower = {w.lower() for w in wanted}\nmax_count = int(max_fns)\nwant_asm = include_disasm == "1"\ntry:\n    import idapro\nexcept ImportError as exc:\n    sys.stderr.write("MISSING_IDAPRO: " + str(exc) + "\\n")\n    sys.exit(12)\n\nrc = idapro.open_database(target, run_auto_analysis=True)\nif rc:\n    sys.stderr.write(f"OPEN_FAILED ({rc}): {target}\\n")\n    sys.exit(13)\n\ntry:\n    import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt\n    idaapi.auto_wait()\n    has_hexrays = bool(ida_hexrays.init_hexrays_plugin())\n    md5_hex = ""\n    try:\n        raw_md5 = ida_nalt.retrieve_input_file_md5()\n        if isinstance(raw_md5, (bytes, bytearray)):\n            md5_hex = raw_md5.hex().lower()\n        else:\n            md5_hex = str(raw_md5 or "").strip().lower()\n        if md5_hex:\n            with open(os.path.join(out_dir, ".idalib_md5"), "w", encoding="utf-8") as mf:\n                mf.write(md5_hex)\n    except Exception:\n        pass\n    all_eas = list(idautils.Functions())\n    total_functions = len(all_eas)\n    records = []\n    failed = 0\n    seen_slugs = set()\n    for ea in all_eas:\n        if max_count >= 0 and len(records) >= max_count:\n            break\n        name = ida_funcs.get_func_name(ea) or hex(ea)\n        addr_hex = hex(ea)\n        if wanted_lower and name not in wanted_set and name.lower() not in wanted_lower and addr_hex.lower() not in wanted_lower:\n            continue\n        base_slug = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-") or f"fn_{ea:x}"\n        slug = base_slug\n        if slug.lower() in seen_slugs:\n            slug = f"{base_slug}_{ea:x}"\n            suffix_idx = 1\n            while slug.lower() in seen_slugs:\n                slug = f"{base_slug}_{suffix_idx}"\n                suffix_idx += 1\n        seen_slugs.add(slug.lower())\n        c_file = f"{slug}.c"\n        asm_file = f"{slug}.asm"\n        c_ok = False\n        if has_hexrays:\n            try:\n                cfunc = ida_hexrays.decompile(ea)\n                if cfunc:\n                    with open(os.path.join(out_dir, c_file), "w", encoding="utf-8") as fh:\n                        fh.write(str(cfunc) + "\\n")\n                    c_ok = True\n            except Exception:\n                c_ok = False\n        if not c_ok:\n            failed += 1\n        asm_ok = False\n        if want_asm:\n            lines = []\n            for item_ea in idautils.FuncItems(ea):\n                dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")\n                lines.append(f"{hex(item_ea)}: {dis}")\n            with open(os.path.join(out_dir, asm_file), "w", encoding="utf-8") as fh:\n                fh.write("\\n".join(lines) + "\\n")\n            asm_ok = True\n        records.append({\n            "addr": addr_hex,\n            "name": name,\n            "slug": slug,\n            "file_c": c_file if c_ok else None,\n            "file_asm": asm_file if asm_ok else None,\n        })\n    with open(os.path.join(out_dir, "index.jsonl"), "w", encoding="utf-8") as ih:\n        for rec in records:\n            ih.write(json.dumps(rec) + "\\n")\n    complete = (not wanted_lower) and (len(records) >= total_functions)\n    try:\n        with open(os.path.join(out_dir, ".idalib_meta.json"), "w", encoding="utf-8") as mf:\n            json.dump({"md5": md5_hex, "total_functions": total_functions, "complete": complete}, mf)\n    except Exception:\n        pass\nfinally:\n    idapro.close_database(save=False)\n'
+_CORE_IDALIB_EXPORT_SCRIPT = '\nimport hashlib, json, os, sys\ntarget, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]\nwanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]\nwanted_set = set(wanted)\nwanted_lower = {w.lower() for w in wanted}\nmax_count = int(max_fns)\nwant_asm = include_disasm == "1"\ntry:\n    import idapro\nexcept ImportError as exc:\n    sys.stderr.write("MISSING_IDAPRO: " + str(exc) + "\\n")\n    sys.exit(12)\n\nrc = idapro.open_database(target, run_auto_analysis=True)\nif rc:\n    sys.stderr.write(f"OPEN_FAILED ({rc}): {target}\\n")\n    sys.exit(13)\n\ntry:\n    import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt\n    idaapi.auto_wait()\n    has_hexrays = bool(ida_hexrays.init_hexrays_plugin())\n    md5_hex = ""\n    try:\n        raw_md5 = ida_nalt.retrieve_input_file_md5()\n        if isinstance(raw_md5, (bytes, bytearray)):\n            md5_hex = raw_md5.hex().lower()\n        else:\n            md5_hex = str(raw_md5 or "").strip().lower()\n        if md5_hex:\n            with open(os.path.join(out_dir, ".idalib_md5"), "w", encoding="utf-8") as mf:\n                mf.write(md5_hex)\n    except Exception:\n        pass\n    all_eas = list(idautils.Functions())\n    total_functions = len(all_eas)\n    records = []\n    failed = 0\n    seen_slugs = set()\n    for ea in all_eas:\n        if max_count >= 0 and len(records) >= max_count:\n            break\n        name = ida_funcs.get_func_name(ea) or hex(ea)\n        addr_hex = hex(ea)\n        if wanted_lower and name not in wanted_set and name.lower() not in wanted_lower and addr_hex.lower() not in wanted_lower:\n            continue\n        max_stem = 120\n        cleaned = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-")\n        if not cleaned or cleaned in (".", ".."):\n            cleaned = f"fn_{ea:x}"\n        if len(cleaned) > max_stem:\n            digest8 = hashlib.sha256(name.encode("utf-8", errors="replace")).hexdigest()[:8]\n            prefix = cleaned[:max_stem - 9].rstrip("._-") or "fn"\n            cleaned = f"{prefix}_{digest8}"\n        base_slug = cleaned\n\n        def _with_suffix(stem, suffix):\n            room = max(1, max_stem - len(suffix))\n            head = stem[:room].rstrip("._-") or "fn"\n            return f"{head}{suffix}"\n\n        slug = base_slug\n        if slug.lower() in seen_slugs:\n            slug = _with_suffix(base_slug, f"_{ea:x}")\n            suffix_idx = 1\n            while slug.lower() in seen_slugs:\n                slug = _with_suffix(base_slug, f"_{suffix_idx}")\n                suffix_idx += 1\n        seen_slugs.add(slug.lower())\n        c_file = f"{slug}.c"\n        asm_file = f"{slug}.asm"\n        c_ok = False\n        if has_hexrays:\n            try:\n                cfunc = ida_hexrays.decompile(ea)\n                if cfunc:\n                    with open(os.path.join(out_dir, c_file), "w", encoding="utf-8") as fh:\n                        fh.write(str(cfunc) + "\\n")\n                    c_ok = True\n            except Exception:\n                c_ok = False\n        if not c_ok:\n            failed += 1\n        asm_ok = False\n        if want_asm:\n            lines = []\n            for item_ea in idautils.FuncItems(ea):\n                dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")\n                lines.append(f"{hex(item_ea)}: {dis}")\n            with open(os.path.join(out_dir, asm_file), "w", encoding="utf-8") as fh:\n                fh.write("\\n".join(lines) + "\\n")\n            asm_ok = True\n        records.append({\n            "addr": addr_hex,\n            "name": name,\n            "slug": slug,\n            "file_c": c_file if c_ok else None,\n            "file_asm": asm_file if asm_ok else None,\n        })\n    with open(os.path.join(out_dir, "index.jsonl"), "w", encoding="utf-8") as ih:\n        for rec in records:\n            ih.write(json.dumps(rec) + "\\n")\n    complete = (not wanted_lower) and (len(records) >= total_functions)\n    try:\n        with open(os.path.join(out_dir, ".idalib_meta.json"), "w", encoding="utf-8") as mf:\n            json.dump({"md5": md5_hex, "total_functions": total_functions, "complete": complete}, mf)\n    except Exception:\n        pass\nfinally:\n    idapro.close_database(save=False)\n'
 
 def _core_ida_is_generic_name(name):
     """Return True if *name* is empty or an auto-generated placeholder name."""
@@ -2456,25 +2458,37 @@ def _core_ida_is_generic_name(name):
         return True
     return bool(_CORE_IDA_GENERIC_NAME_RE.match(text))
 
-def _core_ida_safe_function_slug(name, addr=''):
-    """Sanitize a function name into a safe single-segment filename stem."""
-    cleaned = re.sub('[^A-Za-z0-9._-]+', '_', str(name or '').strip()).strip('._-')
+def _core_ida_safe_function_slug(name, addr='', max_len=_CORE_IDA_MAX_EXPORT_STEM_LEN):
+    """Sanitize and bound a function name into a safe single-segment filename stem."""
+    limit = max(16, int(max_len))
+    raw_name = str(name or '').strip()
+    cleaned = re.sub('[^A-Za-z0-9._-]+', '_', raw_name).strip('._-')
     if not cleaned or cleaned in ('.', '..'):
         addr_clean = re.sub('[^A-Za-z0-9_]+', '_', str(addr or '0').strip()) or '0'
-        return f'fn_{addr_clean}'
+        cleaned = f'fn_{addr_clean}'
+    if len(cleaned) > limit:
+        digest8 = hashlib.sha256((raw_name or cleaned).encode('utf-8', errors='replace')).hexdigest()[:8]
+        prefix = cleaned[:limit - 9].rstrip('._-') or 'fn'
+        cleaned = f'{prefix}_{digest8}'
     return cleaned
 
-def _core_ida_allocate_unique_slug(name, addr, seen_slugs):
-    """Allocate a case-insensitively unique filename stem and record it in *seen_slugs*."""
-    base = _core_ida_safe_function_slug(name, addr)
+def _core_ida_allocate_unique_slug(name, addr, seen_slugs, max_len=_CORE_IDA_MAX_EXPORT_STEM_LEN):
+    """Allocate a case-insensitively unique, length-bounded filename stem and record it."""
+    limit = max(16, int(max_len))
+    base = _core_ida_safe_function_slug(name, addr, max_len=limit)
+
+    def _with_suffix(stem, suffix):
+        room = max(1, limit - len(suffix))
+        head = stem[:room].rstrip('._-') or 'fn'
+        return f'{head}{suffix}'
     candidate = base
     if candidate.lower() in seen_slugs:
-        addr_suffix = re.sub('[^0-9a-fA-F]+', '', str(addr or ''))
+        addr_suffix = re.sub('[^0-9a-fA-F]+', '', str(addr or ''))[:24]
         if addr_suffix:
-            candidate = f'{base}_{addr_suffix}'
+            candidate = _with_suffix(base, f'_{addr_suffix}')
         counter = 1
         while candidate.lower() in seen_slugs:
-            candidate = f'{base}_{counter}'
+            candidate = _with_suffix(base, f'_{counter}')
             counter += 1
     seen_slugs.add(candidate.lower())
     return candidate
@@ -2516,6 +2530,14 @@ def _core_ida_normalize_binary_path(path):
         body = body.rstrip('/')
     normalized = prefix + body
     return normalized.lower() if windows else normalized
+
+def _core_ida_format_endpoint_url(host, port, *, scheme='http', path='/mcp'):
+    """Build a canonical URL from *host* and *port*, bracketing bare IPv6 literals."""
+    cleaned = str(host or '').strip()
+    if cleaned.startswith('[') and cleaned.endswith(']'):
+        cleaned = cleaned[1:-1]
+    authority_host = f'[{cleaned}]' if ':' in cleaned else cleaned
+    return f'{scheme}://{authority_host}:{int(port)}{path}'
 
 def _core_ida_verify_binary_identity(ghidra_info, ida_metadata, ida_health=None):
     """Verify binary identity between Ghidra and IDA by hashes or full normalized path."""
@@ -11718,7 +11740,7 @@ def _ida_discover_instances(*, allow_remote: bool = False) -> list:
         host = _ida_connectable_host(raw.get("host"))
         if not allow_remote and not _ida_is_loopback(host):
             continue
-        endpoint = _ida_validate_url(f"http://{host}:{int(raw['port'])}/mcp", allow_remote=allow_remote)
+        endpoint = _ida_validate_url(_core_ida_format_endpoint_url(host, int(raw["port"])), allow_remote=allow_remote)
         try:
             health = _ida_call_tool(endpoint, "server_health", {}, allow_remote=allow_remote).get("data") or {}
             found.append({"host": host, "port": int(raw["port"]), "endpoint": endpoint, "health": health, "binary": raw.get("binary", "")})
@@ -11742,7 +11764,7 @@ def _ida_select_endpoint(ida_port: int | None = None, ida_url: str = "") -> tupl
         return _ida_validate_url(eff_url, allow_remote=allow_remote, allow_unsafe=allow_unsafe), settings
     if eff_port:
         host = _ida_connectable_host(settings["host"])
-        return _ida_validate_url(f"http://{host}:{eff_port}/mcp", allow_remote=allow_remote, allow_unsafe=allow_unsafe), settings
+        return _ida_validate_url(_core_ida_format_endpoint_url(host, eff_port), allow_remote=allow_remote, allow_unsafe=allow_unsafe), settings
     instances = _ida_discover_instances(allow_remote=allow_remote)
     if not instances:
         raise _IdaFailure("No running ida-pro-mcp instances found; pass ida_port or ida_url.", "IDA_MISSING")
@@ -12654,9 +12676,27 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
             endpoint, "list_funcs",
             {"queries": {"offset": offset, "count": page_count, "filter": ""}},
             allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+            fetch_full=True,
         )
-        pages = _ida_unwrap_list(fn_res.get("data"))
-        fn_page = pages[0] if pages else (fn_res.get("data") if isinstance(fn_res.get("data"), dict) else {})
+        if fn_res.get("truncated"):
+            raise _IdaFailure(
+                "IDA list_funcs page was truncated and full listing could not be fetched.",
+                "IDA_TRUNCATED",
+            )
+        raw_data = fn_res.get("data")
+        if isinstance(raw_data, list) and raw_data and isinstance(raw_data[0], dict):
+            fn_page = raw_data[0]
+        elif (
+            isinstance(raw_data, dict)
+            and isinstance(raw_data.get("result"), list)
+            and raw_data["result"]
+            and isinstance(raw_data["result"][0], dict)
+        ):
+            fn_page = raw_data["result"][0]
+        elif isinstance(raw_data, dict):
+            fn_page = raw_data
+        else:
+            fn_page = {}
         fn_items = _ida_unwrap_list(fn_page)
         if total_functions is None and isinstance(fn_page, dict) and isinstance(fn_page.get("total"), int):
             total_functions = int(fn_page["total"])

@@ -544,7 +544,7 @@ class Client:
         else:
             self.host = connectable_host(host)
             self.port = int(port or DEFAULT_PORT)
-            raw = f"http://{self.host}:{self.port}/mcp"
+            raw = core_ida_sync.format_endpoint_url(self.host, self.port)
             self.endpoint = validate_endpoint_url(
                 raw,
                 allow_remote=self.allow_remote,
@@ -2056,7 +2056,12 @@ def _collect_mcp_export_functions(
         if limit == 0:
             break
         page_count = max(limit, 500) if wanted_set else min(max(limit - len(selected), 1), 1000)
-        fn_res = client.functions(offset=offset, count=page_count)
+        fn_res = client.functions(offset=offset, count=page_count, fetch_full=True)
+        if fn_res.get("truncated"):
+            raise IDAError(
+                "IDA list_funcs page was truncated and full listing could not be fetched.",
+                code="IDA_TRUNCATED",
+            )
         fn_page = fn_res.get("data") if isinstance(fn_res.get("data"), dict) else {}
         fn_items = fn_page.get("data") if isinstance(fn_page.get("data"), list) else []
         if total_functions is None and isinstance(fn_page.get("total"), int):

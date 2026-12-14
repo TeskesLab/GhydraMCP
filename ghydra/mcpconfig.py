@@ -122,9 +122,9 @@ def ida_entry(settings: Optional[dict] = None) -> Tuple[Optional[Dict[str, Any]]
             'the IDA integration is disabled: enable it with GHYDRA_IDA=1 or '
             '"ida": {"enabled": true} in ~/.ghydra/config.json'
         )
-    raw_url = resolved.get("url") or (
-        f"http://{ida_helper.connectable_host(resolved.get('host'))}:"
-        f"{int(resolved.get('port') or ida_helper.DEFAULT_PORT)}/mcp"
+    raw_url = resolved.get("url") or ida_helper.core_ida_sync.format_endpoint_url(
+        ida_helper.connectable_host(resolved.get("host")),
+        int(resolved.get("port") or ida_helper.DEFAULT_PORT),
     )
     try:
         endpoint = ida_helper.validate_endpoint_url(
