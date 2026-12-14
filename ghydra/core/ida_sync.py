@@ -57,9 +57,10 @@ def plan_sync(
     ida_base: Any,
     *,
     include_comments: bool = True,
+    include_signatures: bool = False,
     overwrite_named: bool = False,
 ) -> Dict[str, Any]:
-    """Build a non-mutating RVA-aligned rename and comment sync plan."""
+    """Build a non-mutating RVA-aligned rename, comment, and signature sync plan."""
     if direction not in SYNC_DIRECTIONS:
         raise ValueError(
             f"Unsupported sync direction {direction!r}; expected one of {SYNC_DIRECTIONS}."
@@ -90,6 +91,7 @@ def plan_sync(
     shared_rvas = sorted(set(g_by_rva) & set(i_by_rva))
     renames: List[Dict[str, Any]] = []
     comments: List[Dict[str, Any]] = []
+    signatures: List[Dict[str, Any]] = []
     conflicts: List[Dict[str, Any]] = []
 
     for rva in shared_rvas:
@@ -102,14 +104,18 @@ def plan_sync(
         i_name = str(i_fn.get("name") or "").strip()
         g_cmt = str(g_fn.get("comment") or g_fn.get("plateComment") or "").strip()
         i_cmt = str(i_fn.get("comment") or "").strip()
+        g_sig = str(g_fn.get("signature") or "").strip()
+        i_sig = str(i_fn.get("signature") or i_fn.get("type") or "").strip()
 
         if direction == "ghidra-to-ida":
             src_name, dst_name = g_name, i_name
             src_cmt, dst_cmt = g_cmt, i_cmt
+            src_sig, dst_sig = g_sig, i_sig
             src_addr, dst_addr = ghidra_addr, ida_addr
         else:
             src_name, dst_name = i_name, g_name
             src_cmt, dst_cmt = i_cmt, g_cmt
+            src_sig, dst_sig = i_sig, g_sig
             src_addr, dst_addr = ida_addr, ghidra_addr
 
         if not is_generic_name(src_name) and src_name != dst_name:
@@ -149,6 +155,24 @@ def plan_sync(
                     "ida_comment": i_cmt,
                 })
 
+        if include_signatures and src_sig and src_sig != dst_sig:
+            if overwrite_named or not dst_sig:
+                signatures.append({
+                    "rva": hex(rva),
+                    "source_addr": src_addr,
+                    "target_addr": dst_addr,
+                    "signature": src_sig,
+                })
+            else:
+                conflicts.append({
+                    "kind": "signature",
+                    "rva": hex(rva),
+                    "ghidra_addr": ghidra_addr,
+                    "ida_addr": ida_addr,
+                    "ghidra_signature": g_sig,
+                    "ida_signature": i_sig,
+                })
+
     return {
         "direction": direction,
         "ghidra_image_base": hex(g_base),
@@ -157,11 +181,13 @@ def plan_sync(
         "matched_functions": len(shared_rvas),
         "renames": renames,
         "comments": comments,
+        "signatures": signatures,
         "conflicts": conflicts,
         "summary": {
             "matched_functions": len(shared_rvas),
             "renames": len(renames),
             "comments": len(comments),
+            "signatures": len(signatures),
             "conflicts": len(conflicts),
         },
     }

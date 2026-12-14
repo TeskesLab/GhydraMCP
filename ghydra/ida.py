@@ -951,6 +951,10 @@ class Client:
         """Set disassembly and decompiler comments via ``set_comments``."""
         return self.call_tool("set_comments", {"items": list(items)})
 
+    def set_types(self, edits: List[Dict[str, Any]]) -> Dict[str, Any]:
+        """Apply function/global/local C type prototypes via ``set_type``."""
+        return self.call_tool("set_type", {"edits": list(edits)})
+
     def _resolve_target_address(self, target: str) -> str:
         """Resolve a symbol name to its IDA address when needed."""
         text = str(target or "").strip()
@@ -994,10 +998,11 @@ def sync_annotations(
     direction: str = "ghidra-to-ida",
     apply: bool = False,
     include_comments: bool = True,
+    include_signatures: bool = False,
     overwrite_named: bool = False,
     max_functions: int = 1000,
 ) -> Dict[str, Any]:
-    """Compute and optionally apply RVA-aligned function names and comments."""
+    """Compute and optionally apply RVA-aligned function names, comments, and signatures."""
     if direction not in core_ida_sync.SYNC_DIRECTIONS:
         raise IDAError(
             f"Unsupported sync direction {direction!r}; expected one of {core_ida_sync.SYNC_DIRECTIONS}.",
@@ -1025,6 +1030,7 @@ def sync_annotations(
         corr["ghidra_image_base"],
         corr["ida_image_base"],
         include_comments=include_comments,
+        include_signatures=include_signatures,
         overwrite_named=overwrite_named,
     )
 
@@ -1036,16 +1042,20 @@ def sync_annotations(
         out["results"] = {
             "renames": [],
             "comments": [],
+            "signatures": [],
             "applied_renames": 0,
             "applied_comments": 0,
+            "applied_signatures": 0,
             "failed": 0,
         }
         return out
 
     rename_outcomes: List[Dict[str, Any]] = []
     comment_outcomes: List[Dict[str, Any]] = []
+    signature_outcomes: List[Dict[str, Any]] = []
     applied_renames = 0
     applied_comments = 0
+    applied_signatures = 0
     failed = 0
 
     if direction == "ghidra-to-ida":
@@ -1089,6 +1099,22 @@ def sync_annotations(
                         applied_comments += 1
             else:
                 applied_comments += len(batch)
+        if plan.get("signatures"):
+            edits = [
+                {"kind": "function", "addr": op["target_addr"], "signature": op["signature"]}
+                for op in plan["signatures"]
+            ]
+            res = ida_client.set_types(edits)
+            entries = _unwrap_list_result(res.get("data"))
+            if entries:
+                for entry in entries:
+                    signature_outcomes.append(entry)
+                    if entry.get("error") or entry.get("ok") is False:
+                        failed += 1
+                    else:
+                        applied_signatures += 1
+            else:
+                applied_signatures += len(edits)
     else:
         from .client.exceptions import GhidraError
 
@@ -1116,14 +1142,28 @@ def sync_annotations(
             except GhidraError as exc:
                 comment_outcomes.append({"addr": op["target_addr"], "ok": False, "error": str(exc)})
                 failed += 1
+        for op in plan.get("signatures") or []:
+            try:
+                resp = ghidra_client.patch(f"functions/{op['target_addr']}", {"signature": op["signature"]})
+                ok = bool(resp.get("success", True)) if isinstance(resp, dict) else True
+                signature_outcomes.append({"addr": op["target_addr"], "signature": op["signature"], "ok": ok})
+                if ok:
+                    applied_signatures += 1
+                else:
+                    failed += 1
+            except GhidraError as exc:
+                signature_outcomes.append({"addr": op["target_addr"], "ok": False, "error": str(exc)})
+                failed += 1
 
     out["applied"] = True
     out["dry_run"] = False
     out["results"] = {
         "renames": rename_outcomes,
         "comments": comment_outcomes,
+        "signatures": signature_outcomes,
         "applied_renames": applied_renames,
         "applied_comments": applied_comments,
+        "applied_signatures": applied_signatures,
         "failed": failed,
     }
     return out

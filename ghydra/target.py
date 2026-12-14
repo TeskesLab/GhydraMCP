@@ -82,6 +82,8 @@ class TargetDescriptor:
     module_base: Optional[int] = None
     module_size: Optional[int] = None
     module_path: str = ""
+    md5: str = ""
+    peer_md5: str = ""
     session: Dict[str, Any] = field(default_factory=dict)
     source: Dict[str, Any] = field(default_factory=dict)
 
@@ -110,23 +112,61 @@ class TargetDescriptor:
             module_base=module_base,
             module_size=_as_int(module.get("size")),
             module_path=str(module.get("path") or ""),
+            md5=str(program.get("executableMD5") or program.get("md5") or ""),
+            peer_md5=str(module.get("md5") or ""),
+            session=dict(session or {}),
+            source=dict(source or {}),
+        )
+
+    @classmethod
+    def from_program_and_ida(cls, program: Dict[str, Any],
+                             ida_metadata: Dict[str, Any],
+                             ida_health: Optional[Dict[str, Any]] = None,
+                             session: Optional[Dict[str, Any]] = None,
+                             source: Optional[Dict[str, Any]] = None):
+        """Build one from Ghidra ``/program`` and IDA Pro MCP metadata/health."""
+        program = program or {}
+        ida_metadata = ida_metadata or {}
+        ida_health = ida_health or {}
+        image_base = _ghidra_int(program.get("imageBase"))
+        if image_base is None:
+            image_base = _ghidra_int(program.get("image_base"))
+        ida_base = _as_int(ida_metadata.get("base"))
+        if ida_base is None:
+            ida_base = _as_int(ida_health.get("imagebase"))
+        return cls(
+            binary=str(program.get("executablePath") or program.get("path") or program.get("name") or ""),
+            arch=str(program.get("language") or program.get("architecture") or ""),
+            image_base=image_base or 0,
+            module_base=ida_base,
+            module_size=_as_int(ida_metadata.get("size")),
+            module_path=str(ida_metadata.get("path") or ida_health.get("input_path") or ""),
+            md5=str(program.get("executableMD5") or program.get("md5") or ""),
+            peer_md5=str(ida_metadata.get("md5") or ""),
             session=dict(session or {}),
             source=dict(source or {}),
         )
 
     # ------------------------------------------------------------------ identity
     def same_binary(self) -> bool:
-        """True when both sides name the same file by the same path.
-
-        A matching *file name* in another directory is not enough: it is a copy, a
-        symlink or a rebuild, and the addresses of one do not describe the other.
-        """
+        """True when both sides agree on MD5 or normalized full path."""
+        g_md5 = self.md5.strip().lower()
+        p_md5 = self.peer_md5.strip().lower()
+        if g_md5 and p_md5:
+            return g_md5 == p_md5
         left = normalize_path(self.binary)
         right = normalize_path(self.module_path)
         return bool(left) and left == right
 
     def identity(self) -> Dict[str, Any]:
-        """What the two paths say about each other, with the reason."""
+        """What the two sides say about binary identity, with the reason."""
+        g_md5 = self.md5.strip().lower()
+        p_md5 = self.peer_md5.strip().lower()
+        if g_md5 and p_md5:
+            if g_md5 == p_md5:
+                return {"same_binary": True, "match": "md5", "reason": None}
+            return {"same_binary": False, "match": "different",
+                    "reason": "the two sides report different binary MD5 digests"}
         left = normalize_path(self.binary)
         right = normalize_path(self.module_path)
         if not left:
@@ -173,7 +213,7 @@ class TargetDescriptor:
     # ------------------------------------------------------------------ the wire
     def as_dict(self) -> Dict[str, Any]:
         """The shape the schema describes; addresses as hex strings."""
-        return {
+        payload = {
             "contract_version": CONTRACT_VERSION,
             "schema": SCHEMA_NAME,
             "binary": self.binary,
@@ -190,6 +230,11 @@ class TargetDescriptor:
             "identity": self.identity(),
             "correlatable": self.correlatable(),
         }
+        if self.md5:
+            payload["md5"] = self.md5.lower()
+        if self.peer_md5:
+            payload["peer_md5"] = self.peer_md5.lower()
+        return payload
 
     # -------------------------------------------------------------- the problems
     def problems(self) -> List[str]:

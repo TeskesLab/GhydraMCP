@@ -2155,12 +2155,14 @@ class TableFormatter(BaseFormatter):
                 f"  Matched functions: {summary.get('matched_functions', 0)}  "
                 f"Renames: {summary.get('renames', 0)}  "
                 f"Comments: {summary.get('comments', 0)}  "
+                f"Signatures: {summary.get('signatures', 0)}  "
                 f"Conflicts: {summary.get('conflicts', 0)}",
             ]
             if payload.get("applied"):
                 lines.append(
                     f"  Applied: {results.get('applied_renames', 0)} rename(s), "
                     f"{results.get('applied_comments', 0)} comment(s), "
+                    f"{results.get('applied_signatures', 0)} signature(s), "
                     f"{results.get('failed', 0)} failed"
                 )
             renames = payload.get("renames") or []

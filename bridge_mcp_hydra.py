@@ -2437,7 +2437,7 @@ def _core_raw_import_arguments(options):
 # <<< end generated from ghydra/core/raw_import.py
 
 
-# >>> generated from ghydra/core/ida_sync.py (1bddaf0dc35a5f22) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/ida_sync.py (381cd7746ccf4b63) — edit the core, then run scripts/gen_core.py
 _CORE_IDA_SYNC_DIRECTIONS = ('ghidra-to-ida', 'ida-to-ghidra')
 
 _CORE_IDA_GENERIC_NAME_RE = re.compile('^(?:FUN_|sub_|LAB_|loc_|j_sub_|nullsub_)[0-9a-fA-F]+$', re.IGNORECASE)
@@ -2472,8 +2472,8 @@ def _core_ida_parse_ea(value):
         except ValueError:
             return None
 
-def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base, ida_base, *, include_comments=True, overwrite_named=False):
-    """Build a non-mutating RVA-aligned rename and comment sync plan."""
+def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base, ida_base, *, include_comments=True, include_signatures=False, overwrite_named=False):
+    """Build a non-mutating RVA-aligned rename, comment, and signature sync plan."""
     if direction not in _CORE_IDA_SYNC_DIRECTIONS:
         raise ValueError(f'Unsupported sync direction {direction!r}; expected one of {_CORE_IDA_SYNC_DIRECTIONS}.')
     g_base = _core_ida_parse_ea(ghidra_base)
@@ -2499,6 +2499,7 @@ def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base,
     shared_rvas = sorted(set(g_by_rva) & set(i_by_rva))
     renames: List[Dict[str, Any]] = []
     comments: List[Dict[str, Any]] = []
+    signatures: List[Dict[str, Any]] = []
     conflicts: List[Dict[str, Any]] = []
     for rva in shared_rvas:
         g_fn = g_by_rva[rva]
@@ -2509,13 +2510,17 @@ def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base,
         i_name = str(i_fn.get('name') or '').strip()
         g_cmt = str(g_fn.get('comment') or g_fn.get('plateComment') or '').strip()
         i_cmt = str(i_fn.get('comment') or '').strip()
+        g_sig = str(g_fn.get('signature') or '').strip()
+        i_sig = str(i_fn.get('signature') or i_fn.get('type') or '').strip()
         if direction == 'ghidra-to-ida':
             src_name, dst_name = (g_name, i_name)
             src_cmt, dst_cmt = (g_cmt, i_cmt)
+            src_sig, dst_sig = (g_sig, i_sig)
             src_addr, dst_addr = (ghidra_addr, ida_addr)
         else:
             src_name, dst_name = (i_name, g_name)
             src_cmt, dst_cmt = (i_cmt, g_cmt)
+            src_sig, dst_sig = (i_sig, g_sig)
             src_addr, dst_addr = (ida_addr, ghidra_addr)
         if not _core_ida_is_generic_name(src_name) and src_name != dst_name:
             if overwrite_named or _core_ida_is_generic_name(dst_name):
@@ -2527,7 +2532,12 @@ def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base,
                 comments.append({'rva': hex(rva), 'source_addr': src_addr, 'target_addr': dst_addr, 'comment': src_cmt})
             else:
                 conflicts.append({'kind': 'comment', 'rva': hex(rva), 'ghidra_addr': ghidra_addr, 'ida_addr': ida_addr, 'ghidra_comment': g_cmt, 'ida_comment': i_cmt})
-    return {'direction': direction, 'ghidra_image_base': hex(g_base), 'ida_image_base': hex(i_base), 'delta': hex(g_base - i_base), 'matched_functions': len(shared_rvas), 'renames': renames, 'comments': comments, 'conflicts': conflicts, 'summary': {'matched_functions': len(shared_rvas), 'renames': len(renames), 'comments': len(comments), 'conflicts': len(conflicts)}}
+        if include_signatures and src_sig and (src_sig != dst_sig):
+            if overwrite_named or not dst_sig:
+                signatures.append({'rva': hex(rva), 'source_addr': src_addr, 'target_addr': dst_addr, 'signature': src_sig})
+            else:
+                conflicts.append({'kind': 'signature', 'rva': hex(rva), 'ghidra_addr': ghidra_addr, 'ida_addr': ida_addr, 'ghidra_signature': g_sig, 'ida_signature': i_sig})
+    return {'direction': direction, 'ghidra_image_base': hex(g_base), 'ida_image_base': hex(i_base), 'delta': hex(g_base - i_base), 'matched_functions': len(shared_rvas), 'renames': renames, 'comments': comments, 'signatures': signatures, 'conflicts': conflicts, 'summary': {'matched_functions': len(shared_rvas), 'renames': len(renames), 'comments': len(comments), 'signatures': len(signatures), 'conflicts': len(conflicts)}}
 # <<< end generated from ghydra/core/ida_sync.py
 
 
@@ -4309,6 +4319,7 @@ def format_ida_result(response: dict, **kwargs) -> str:
             f"  matched: {summary.get('matched_functions', 0)}, "
             f"renames: {summary.get('renames', 0)}, "
             f"comments: {summary.get('comments', 0)}, "
+            f"signatures: {summary.get('signatures', 0)}, "
             f"conflicts: {summary.get('conflicts', 0)}",
         ]
         for op in (result.get("renames") or [])[:20]:
@@ -11568,15 +11579,17 @@ def ida_xrefs(target: str, direction: str = "both", xref_type: str = "any",
 @mcp.tool()
 @text_output
 def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
-             include_comments: bool = True, overwrite_named: bool = False,
-             max_functions: int = 1000, port: int | None = None,
-             ida_port: int | None = None, ida_url: str = "") -> dict:
-    """Diff or sync function names and comments between Ghidra and IDA Pro.
+             include_comments: bool = True, include_signatures: bool = False,
+             overwrite_named: bool = False, max_functions: int = 1000,
+             port: int | None = None, ida_port: int | None = None,
+             ida_url: str = "") -> dict:
+    """Diff or sync function names, comments, and signatures between Ghidra and IDA Pro.
 
     Args:
         direction: Sync direction ('ghidra-to-ida' or 'ida-to-ghidra')
         apply: Apply planned edits instead of returning a dry-run preview (default: False)
         include_comments: Include function comments in the sync plan (default: True)
+        include_signatures: Include C function prototypes in the sync plan (default: False)
         overwrite_named: Overwrite non-generic names/comments on the destination (default: False)
         max_functions: Maximum functions to fetch from each side (default: 1000)
         port: Specific Ghidra instance port (optional)
@@ -11584,7 +11597,7 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
         ida_url: Optional explicit ida-pro-mcp /mcp URL
 
     Returns:
-        dict: Sync summary, planned/applied renames, comments, and conflicts
+        dict: Sync summary, planned/applied renames, comments, signatures, and conflicts
     """
     try:
         if direction not in _CORE_IDA_SYNC_DIRECTIONS:
@@ -11612,17 +11625,23 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
         ida_funcs = _ida_unwrap_list(ida_pages[0] if ida_pages else ida_res.get("data"))
         plan = _core_ida_plan_sync(
             direction, ghidra_funcs, ida_funcs, g_base, i_base,
-            include_comments=bool(include_comments), overwrite_named=bool(overwrite_named),
+            include_comments=bool(include_comments),
+            include_signatures=bool(include_signatures),
+            overwrite_named=bool(overwrite_named),
         )
         result = dict(plan)
         if not apply:
             result["applied"] = False
             result["dry_run"] = True
-            result["results"] = {"renames": [], "comments": [], "applied_renames": 0, "applied_comments": 0, "failed": 0}
+            result["results"] = {
+                "renames": [], "comments": [], "signatures": [],
+                "applied_renames": 0, "applied_comments": 0, "applied_signatures": 0, "failed": 0,
+            }
             return {"success": True, "result": result}
 
         applied_renames = 0
         applied_comments = 0
+        applied_signatures = 0
         failed = 0
         if direction == "ghidra-to-ida":
             if plan["renames"]:
@@ -11639,6 +11658,13 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                     allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
                 )
                 applied_comments = len(plan["comments"])
+            if plan.get("signatures"):
+                _ida_call_tool(
+                    endpoint, "set_type",
+                    {"edits": [{"kind": "function", "addr": op["target_addr"], "signature": op["signature"]} for op in plan["signatures"]]},
+                    allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+                )
+                applied_signatures = len(plan["signatures"])
         else:
             for op in plan["renames"]:
                 r = safe_patch(ghidra_port, f"functions/{op['target_addr']}", {"name": op["new_name"]})
@@ -11652,9 +11678,20 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                     applied_comments += 1
                 else:
                     failed += 1
+            for op in (plan.get("signatures") or []):
+                r = safe_patch(ghidra_port, f"functions/{op['target_addr']}", {"signature": op["signature"]})
+                if isinstance(r, dict) and r.get("success", True):
+                    applied_signatures += 1
+                else:
+                    failed += 1
         result["applied"] = True
         result["dry_run"] = False
-        result["results"] = {"applied_renames": applied_renames, "applied_comments": applied_comments, "failed": failed}
+        result["results"] = {
+            "applied_renames": applied_renames,
+            "applied_comments": applied_comments,
+            "applied_signatures": applied_signatures,
+            "failed": failed,
+        }
         return {"success": True, "result": result}
     except _IdaFailure as exc:
         return _ida_error(str(exc), code=exc.code)

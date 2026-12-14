@@ -234,7 +234,7 @@ route at all.
 | `ida_functions` | local | List functions in the open IDA database with pagination and filtering. | `offset` int, `count` int, `filter_pattern` text, `ida_port` int, `ida_url` text | ghydra ida functions |
 | `ida_status` | local | Inspect health and IDB metadata of an opt-in ida-pro-mcp server. | `ida_port` int, `ida_url` text | ghydra ida status |
 | `ida_survey` | local | Run IDA Pro's single-call binary triage via survey_binary. | `detail_level` text, `fetch_full` flag, `ida_port` int, `ida_url` text | ghydra ida survey |
-| `ida_sync` | composed (4 calls) | Diff or sync function names and comments between Ghidra and IDA Pro. | `direction` text, `apply` flag, `include_comments` flag, `overwrite_named` flag, `max_functions` int, `ida_port` int, `ida_url` text | ghydra ida sync |
+| `ida_sync` | composed (5 calls) | Diff or sync function names, comments, and signatures between Ghidra and IDA Pro. | `direction` text, `apply` flag, `include_comments` flag, `include_signatures` flag, `overwrite_named` flag, `max_functions` int, `ida_port` int, `ida_url` text | ghydra ida sync |
 | `ida_xrefs` | local | Query IDA cross-references to and/or from a symbol or address. | `target`* text, `direction` text, `xref_type` text, `limit` int, `offset` int, `ida_port` int, `ida_url` text | ghydra ida xrefs |
 
 ## Runbooks

@@ -137,7 +137,7 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 | `ghydra ida status` | Show IDA Pro MCP server health and active IDB metadata. |
 | `ghydra ida strings` | Search strings cached in the open IDA database. |
 | `ghydra ida survey` | Run IDA's single-call binary triage (survey_binary). |
-| `ghydra ida sync` | Diff or sync function names and comments between Ghidra and IDA Pro. |
+| `ghydra ida sync` | Diff or sync function names, comments, and signatures between Ghidra and IDA Pro. |
 | `ghydra ida xrefs` | Query IDA cross-references for TARGET (address or symbol name). |
 | `ghydra inspect` | Say what TARGET is, and what it needs. |
 | `ghydra inspect-address` | Say what is at ADDRESS, in one call. |

@@ -1138,6 +1138,7 @@
         "ida_port",
         "ida_url",
         "include_comments",
+        "include_signatures",
         "max_functions",
         "overwrite_named",
         "port"

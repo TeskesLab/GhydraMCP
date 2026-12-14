@@ -1,7 +1,7 @@
 # Documentation
 
-Where to read what. This project has three surfaces (REST, MCP, CLI) and two
-local integrations (Kuna, x64dbg), so the documentation is split by **what you
+Where to read what. This project has three surfaces (REST, MCP, CLI) and local
+integrations (Kuna, x64dbg, IDA Pro), so the documentation is split by **what you
 are trying to do**, not by where the code lives.
 
 > **New here?** [Installation and building](GHYDRA_INSTALLATION.md) gets the
@@ -32,6 +32,7 @@ are trying to do**, not by where the code lives.
 | run without a window | [GHYDRA_HEADLESS.md](GHYDRA_HEADLESS.md) | headless runs and the report |
 | use Kuna | [GHYDRA_KUNA.md](GHYDRA_KUNA.md) | the decompiler integration, and its costs |
 | use x64dbg | [GHYDRA_X64DBG.md](GHYDRA_X64DBG.md) | the debugger integration, the address model |
+| use IDA Pro | [GHYDRA_IDA.md](GHYDRA_IDA.md) | the external ida-pro-mcp client, RVA/MD5 sync, `--with-ida` reports |
 | contribute code | [AGENTS.md](../AGENTS.md) · [CONTRIBUTING.md](../CONTRIBUTING.md) · [ARCHITECTURE.md](ARCHITECTURE.md) | conventions, workflow, internals |
 | look up a verified rough edge | [GHYDRA_INTERNALS.md](GHYDRA_INTERNALS.md) | known drift, the REA gaps, the composed calls |
 | run or add tests | [TESTING.md](TESTING.md) | the 23 suites and what each proves |

@@ -32,11 +32,13 @@ sys.path.insert(0, ROOT)
 import bridge_mcp_hydra as bridge  # noqa: E402
 from ghydra import doctor  # noqa: E402
 from ghydra import ida as ida_helper  # noqa: E402
+from ghydra import mcpconfig  # noqa: E402
 from ghydra import report as report_module  # noqa: E402
 from ghydra.cli.main import cli  # noqa: E402
 from ghydra.config.config_manager import ConfigManager  # noqa: E402
 from ghydra.config.defaults import GhidraConfig  # noqa: E402
 from ghydra.core import ida_sync as ida_sync_core  # noqa: E402
+from ghydra.target import TargetDescriptor  # noqa: E402
 
 
 class _FakeIDAState:
@@ -60,6 +62,7 @@ class _FakeIDAState:
         ]
         self.renames_applied: list[dict] = []
         self.comments_applied: list[dict] = []
+        self.types_applied: list[dict] = []
 
 
 def _make_handler(state: _FakeIDAState):
@@ -204,6 +207,17 @@ def _make_handler(state: _FakeIDAState):
                     state.comments_applied.append(dict(it))
                     out_cmts.append({"addr": it.get("addr")})
                 self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": {"result": out_cmts}, "isError": False}})
+                return
+
+            if tool == "set_type":
+                edits = args.get("edits") or []
+                if isinstance(edits, dict):
+                    edits = [edits]
+                out_types = []
+                for ed in edits:
+                    state.types_applied.append(dict(ed))
+                    out_types.append({"edit": ed, "kind": ed.get("kind", "function"), "ok": True})
+                self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": {"result": out_types}, "isError": False}})
                 return
 
             if tool == "lookup_funcs":
@@ -707,6 +721,83 @@ class Phase2SyncReportAndBridgeTests(unittest.TestCase):
             bridge.mcp._tool_manager._tools.update(original_tools)
             bridge._tool_stash.clear()
             bridge._loaded_groups = original_groups
+
+    def test_signature_sync_target_descriptor_md5_and_mcp_config(self):
+        state = _FakeIDAState()
+
+        class _SigGhidraClient:
+            def __init__(self):
+                self.patched = []
+
+            def get(self, endpoint, params=None):
+                if endpoint == "program":
+                    return {"success": True, "result": {
+                        "name": "sample.exe", "executablePath": "/bins/sample.exe",
+                        "executableMD5": state.md5, "imageBase": "0x10000000",
+                    }}
+                if endpoint == "functions":
+                    return {"success": True, "result": [
+                        {
+                            "address": "0x10001000", "name": "decrypt_payload",
+                            "signature": "int decrypt_payload(char *buf, int len)",
+                        },
+                    ]}
+                return {"success": False}
+
+            def patch(self, endpoint, data):
+                self.patched.append((endpoint, dict(data)))
+                return {"success": True}
+
+        with _ServerFixture(state) as srv:
+            g_client = _SigGhidraClient()
+            i_client = ida_helper.Client(port=srv.port)
+            res = ida_helper.sync_annotations(
+                g_client, i_client, direction="ghidra-to-ida",
+                apply=True, include_signatures=True,
+            )
+            self.assertEqual(1, res["results"]["applied_signatures"])
+            self.assertEqual(
+                "int decrypt_payload(char *buf, int len)",
+                state.types_applied[0]["signature"],
+            )
+
+        # TargetDescriptor with MD5 + schema validation (CONTRACT_VERSION == 1)
+        from tests.test_contract import validate, load_json  # noqa: E402
+        schema = load_json("target-descriptor.schema.json")
+        desc = TargetDescriptor.from_program_and_ida(
+            {"executablePath": "/a/sample.exe", "imageBase": "10000000",
+             "executableMD5": "aa" * 16, "language": "x86:LE:64:default"},
+            {"path": "/other/dir/sample.exe", "base": "0x140000000", "md5": "AA" * 16},
+        )
+        self.assertTrue(desc.same_binary())
+        self.assertTrue(desc.correlatable())
+        self.assertEqual("md5", desc.identity()["match"])
+        self.assertEqual([], validate(desc.as_dict(), schema, "descriptor"))
+
+        bad_desc = TargetDescriptor.from_program_and_ida(
+            {"executablePath": "/a/sample.exe", "imageBase": "10000000", "executableMD5": "aa" * 16},
+            {"path": "/a/sample.exe", "base": "0x140000000", "md5": "cc" * 16},
+        )
+        self.assertFalse(bad_desc.same_binary())
+        self.assertFalse(bad_desc.correlatable())
+
+        # mcpconfig.ida_entry and CLI --with-ida
+        off_entry, reason = mcpconfig.ida_entry({"enabled": False})
+        self.assertIsNone(off_entry)
+        self.assertIn("IDA", reason)
+
+        doc = mcpconfig.build(
+            include_debugger=False, include_ida=True,
+            ida_settings={"enabled": True, "host": "127.0.0.1", "port": 13337},
+        )
+        self.assertEqual("http://127.0.0.1:13337/mcp", doc["mcpServers"]["ida-pro-mcp"]["url"])
+
+        cli_res = CliRunner().invoke(
+            cli, ["mcp-config", "--no-x64dbg", "--with-ida"],
+            env={"GHYDRA_IDA": "1"},
+        )
+        self.assertEqual(0, cli_res.exit_code, cli_res.output)
+        self.assertIn("ida-pro-mcp", cli_res.output)
 
 
 if __name__ == "__main__":

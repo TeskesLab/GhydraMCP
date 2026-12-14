@@ -28,13 +28,15 @@ from ..utils import rich_echo
               help="Write the configuration here instead of printing it")
 @click.option('--no-x64dbg', is_flag=True, default=False,
               help="Leave the debugger out, even when its token is known")
+@click.option('--with-ida', is_flag=True, default=False,
+              help="Include the external ida-pro-mcp HTTP server when enabled")
 @click.option('--gateway', is_flag=True, default=False,
               help="Register the single gateway server (both sides, one entry) "
                    "instead of the two servers separately")
 @click.option('--show-secrets', is_flag=True, default=False,
               help="Print the debugger token instead of masking it")
 @click.pass_context
-def mcp_config(ctx, groups, host, output, no_x64dbg, gateway, show_secrets):
+def mcp_config(ctx, groups, host, output, no_x64dbg, with_ida, gateway, show_secrets):
     """Build the combined MCP client configuration.
 
     One file that registers both servers: the Ghidra bridge over stdio, and the
@@ -68,8 +70,11 @@ def mcp_config(ctx, groups, host, output, no_x64dbg, gateway, show_secrets):
         # section has to reach the builder or the answer is always "token unknown".
         config = (ctx.obj or {}).get("config")
         settings = config.x64dbg_section() if config is not None else None
+        ida_settings = config.ida_section() if config is not None else None
         document = mcpconfig.build(groups=selected, host=host,
                                    include_debugger=not no_x64dbg,
+                                   include_ida=with_ida,
+                                   ida_settings=ida_settings,
                                    gateway=gateway, settings=settings)
     except Exception as exc:  # noqa: BLE001 - the reason is the message
         rich_echo(f"error: {exc}", err=True)

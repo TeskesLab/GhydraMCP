@@ -385,7 +385,8 @@ def ida_correlate(
     help="Direction to propagate function names and comments.",
 )
 @click.option("--apply", is_flag=True, help="Apply changes (default is dry-run preview).")
-@click.option("--no-comments", is_flag=True, help="Sync function names only.")
+@click.option("--no-comments", is_flag=True, help="Omit function comments from sync.")
+@click.option("--with-signatures", is_flag=True, help="Also sync C function signatures/prototypes.")
 @click.option(
     "--overwrite-named",
     is_flag=True,
@@ -398,13 +399,14 @@ def ida_sync(
     direction: str,
     apply: bool,
     no_comments: bool,
+    with_signatures: bool,
     overwrite_named: bool,
     max_functions: int,
     ida_host: str,
     ida_port: int,
     ida_url: str,
 ):
-    """Diff or sync function names and comments between Ghidra and IDA Pro."""
+    """Diff or sync function names, comments, and signatures between Ghidra and IDA Pro."""
     try:
         ghidra_info = _ghidra_program_info(ctx)
         client, _ = _client(
@@ -422,6 +424,7 @@ def ida_sync(
             direction=direction,
             apply=effective_apply,
             include_comments=not no_comments,
+            include_signatures=with_signatures,
             overwrite_named=overwrite_named,
             max_functions=max_functions,
         )
