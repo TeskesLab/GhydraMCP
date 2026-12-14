@@ -1979,6 +1979,25 @@ class TableFormatter(BaseFormatter):
                 return f"[yellow]truncated{dl}; re-run with --full[/yellow]"
             return None
 
+        def _next_cursor():
+            cursor = payload.get("cursor")
+            cancelled = isinstance(cursor, dict) and bool(cursor.get("cancelled"))
+            nxt = None
+            if isinstance(cursor, dict) and not cursor.get("done"):
+                nxt = cursor.get("next")
+            if nxt is None and payload.get("next_offset") is not None:
+                nxt = payload.get("next_offset")
+            return nxt, cancelled
+
+        def _continuation_banners() -> list[str]:
+            nxt, cancelled = _next_cursor()
+            out_banners: list[str] = []
+            if nxt is not None:
+                out_banners.append(f"[dim]Next offset: {nxt} (re-run with --offset {nxt})[/dim]")
+            if cancelled:
+                out_banners.append("[yellow]query cancelled early before completion[/yellow]")
+            return out_banners
+
         if kind == "instances":
             instances = payload.get("instances") or []
             if not instances:
@@ -2054,6 +2073,8 @@ class TableFormatter(BaseFormatter):
             items = payload.get("data") or []
             if not items:
                 out = self._capture("[yellow]No IDA functions matched[/yellow]")
+                for c_banner in _continuation_banners():
+                    out += "\n" + self._capture(c_banner)
                 if (banner := _overflow_banner()):
                     out += "\n" + self._capture(banner)
                 return out
@@ -2072,8 +2093,8 @@ class TableFormatter(BaseFormatter):
                     str(fn.get("size", "")),
                 )
             out = self._capture(table)
-            if payload.get("next_offset") is not None:
-                out += "\n" + self._capture(f"[dim]Next offset: {payload['next_offset']}[/dim]")
+            for c_banner in _continuation_banners():
+                out += "\n" + self._capture(c_banner)
             if (banner := _overflow_banner()):
                 out += "\n" + self._capture(banner)
             return out
@@ -2081,13 +2102,18 @@ class TableFormatter(BaseFormatter):
         if kind == "decompile":
             addr = payload.get("addr", "?")
             lines_meta = payload.get("lines")
+            nxt, cancelled = _next_cursor()
             header = f"[cyan]Hex-Rays decompilation:[/cyan] {escape(str(addr))}"
             if lines_meta is not None:
                 header += f"  [dim]({lines_meta} lines)[/dim]"
             if payload.get("truncated"):
                 header += "  [yellow](truncated)[/yellow]"
+            elif nxt is not None or cancelled:
+                header += "  [yellow](partial)[/yellow]"
             code = str(payload.get("code") or "")
             out = self._capture(header)
+            for c_banner in _continuation_banners():
+                out += "\n" + self._capture(c_banner)
             if (banner := _overflow_banner()):
                 out += "\n" + self._capture(banner)
             if code:
@@ -2099,14 +2125,19 @@ class TableFormatter(BaseFormatter):
             addr = payload.get("addr", "?")
             asm_obj = payload.get("asm") if isinstance(payload.get("asm"), dict) else {}
             name = payload.get("name") or asm_obj.get("name") or ""
+            nxt, cancelled = _next_cursor()
             header = f"[cyan]IDA disassembly:[/cyan] {escape(str(addr))}"
             if name:
                 header += f" ({escape(str(name))})"
             if payload.get("truncated"):
                 header += "  [yellow](truncated)[/yellow]"
+            elif nxt is not None or cancelled:
+                header += "  [yellow](partial)[/yellow]"
             lines = ida_helper.format_disasm_lines(payload)
             body = "\n".join(escape(line) for line in lines) if lines else escape(json.dumps(payload, indent=2))
             out = self._capture(header) + "\n" + self._capture(body)
+            for c_banner in _continuation_banners():
+                out += "\n" + self._capture(c_banner)
             if (banner := _overflow_banner()):
                 out += "\n" + self._capture(banner)
             return out
@@ -2116,6 +2147,8 @@ class TableFormatter(BaseFormatter):
             target = payload.get("addr") or payload.get("resolved_addr") or payload.get("target") or "?"
             if not items:
                 out = self._capture(f"[yellow]No xrefs for {escape(str(target))}[/yellow]")
+                for c_banner in _continuation_banners():
+                    out += "\n" + self._capture(c_banner)
                 if (banner := _overflow_banner()):
                     out += "\n" + self._capture(banner)
                 return out
@@ -2134,6 +2167,8 @@ class TableFormatter(BaseFormatter):
                     escape(str(fn_label or "")),
                 )
             out = self._capture(table)
+            for c_banner in _continuation_banners():
+                out += "\n" + self._capture(c_banner)
             if (banner := _overflow_banner()):
                 out += "\n" + self._capture(banner)
             return out
@@ -2142,6 +2177,8 @@ class TableFormatter(BaseFormatter):
             matches = payload.get("matches") or []
             if not matches:
                 out = self._capture("[yellow]No matching IDA strings[/yellow]")
+                for c_banner in _continuation_banners():
+                    out += "\n" + self._capture(c_banner)
                 if (banner := _overflow_banner()):
                     out += "\n" + self._capture(banner)
                 return out
@@ -2154,6 +2191,8 @@ class TableFormatter(BaseFormatter):
                     escape(str(match.get("string", ""))),
                 )
             out = self._capture(table)
+            for c_banner in _continuation_banners():
+                out += "\n" + self._capture(c_banner)
             if (banner := _overflow_banner()):
                 out += "\n" + self._capture(banner)
             return out

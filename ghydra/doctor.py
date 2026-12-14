@@ -395,10 +395,14 @@ def check_ida(config: GhidraConfig) -> Check:
         )
     if len(reachable) == 1:
         inst = reachable[0]
+        endpoint = inst.get("endpoint") or ida_helper.core_ida_sync.format_endpoint_url(
+            ida_helper.connectable_host(inst.get("host")),
+            int(inst.get("port") or ida_helper.DEFAULT_PORT),
+        )
         return Check(
             "ida", STATUS_OK,
             f"serving {inst.get('binary') or 'IDB'} ({inst.get('backend', 'gui')}) "
-            f"at {inst.get('host')}:{inst.get('port')}",
+            f"at {endpoint}",
         )
     ports = ", ".join(str(inst.get("port")) for inst in reachable)
     return Check(

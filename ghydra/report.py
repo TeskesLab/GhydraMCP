@@ -209,14 +209,16 @@ def collect_ida(ghidra: Dict[str, Any], request: ReportRequest) -> Dict[str, Any
         health = client.health(require_idle=False)
         metadata = client.metadata()
         correlation = ida_helper.correlate_target(program, metadata, health)
-        fn_res = client.functions(offset=0, count=request.max_functions)
+        fn_res = client.functions(offset=0, count=request.max_functions, fetch_full=True)
     except ida_helper.IDAError as exc:
         return {"enabled": False, "errors": [f"ida ({exc.code}): {exc}"], "functions": []}
 
     fn_page = fn_res.get("data") if isinstance(fn_res.get("data"), dict) else {}
     fn_list = fn_page.get("data") if isinstance(fn_page.get("data"), list) else []
     total = fn_page.get("total", len(fn_list))
-    return {
+    fn_next = fn_page.get("next_offset")
+    fn_trunc = bool(fn_res.get("truncated")) or (fn_next is not None)
+    out_ida: Dict[str, Any] = {
         "enabled": True,
         "errors": [],
         "endpoint": client.endpoint,
@@ -225,8 +227,14 @@ def collect_ida(ghidra: Dict[str, Any], request: ReportRequest) -> Dict[str, Any
         "correlation": correlation,
         "functions": fn_list,
         "function_total": total,
+        "functions_truncated": fn_trunc,
         "_client": client,
     }
+    if fn_next is not None:
+        out_ida["functions_next_offset"] = fn_next
+    if fn_trunc and fn_res.get("download_url"):
+        out_ida["functions_download_url"] = fn_res["download_url"]
+    return out_ida
 
 
 def collect_ida_code(ida_data: Dict[str, Any], chosen: List[Dict[str, Any]],
@@ -247,19 +255,73 @@ def collect_ida_code(ida_data: Dict[str, Any], chosen: List[Dict[str, Any]],
             continue
         try:
             ida_addr = ida_helper.ghidra_to_ida_address(f"0x{g_hex}", g_base, i_base)
-            res = client.decompile(ida_addr)
         except ida_helper.IDAError:
             continue
-        payload = res.get("data") if isinstance(res.get("data"), dict) else {}
-        code = payload.get("code") or ""
-        if not code:
+        chunks: List[str] = []
+        offset = 0
+        truncated = False
+        download_url: Optional[str] = None
+        next_offset: Any = None
+        total_lines: Any = None
+        first_failed = False
+        for _page in range(50):
+            try:
+                res = client.decompile(
+                    ida_addr,
+                    include_addresses=True,
+                    max_lines=5000,
+                    offset=offset,
+                    fetch_full=True,
+                )
+            except ida_helper.IDAError:
+                if not chunks:
+                    first_failed = True
+                else:
+                    truncated = True
+                break
+            payload = res.get("data") if isinstance(res.get("data"), dict) else {}
+            if total_lines is None and payload.get("total_lines") is not None:
+                total_lines = payload.get("total_lines")
+            chunk = str(payload.get("code") or "")
+            nxt = ida_helper.core_ida_sync.next_disasm_offset(payload, offset)
+            if res.get("truncated"):
+                if chunk:
+                    chunks.append(chunk)
+                truncated = True
+                download_url = res.get("download_url")
+                next_offset = nxt
+                break
+            if chunk:
+                chunks.append(chunk)
+            if nxt is not None:
+                next_offset = nxt
+                offset = nxt
+                continue
+            if offset == 0 and payload.get("truncated"):
+                truncated = True
+                next_offset = None
+                break
+            next_offset = None
+            break
+        else:
+            truncated = True
+
+        if first_failed or not chunks:
             continue
-        out.append({
+        rec: Dict[str, Any] = {
             "address": g_hex,
             "ida_address": ida_addr,
             "name": item.get("name", ""),
-            "code": str(code),
-        })
+            "code": "\n".join(chunks),
+            "truncated": truncated,
+        }
+        if download_url:
+            rec["download_url"] = download_url
+        if next_offset is not None:
+            rec["next_offset"] = next_offset
+        if total_lines is not None:
+            rec["total_lines"] = total_lines
+        out.append(rec)
     return out
 
 
@@ -976,6 +1038,14 @@ def render_markdown(report: Dict[str, Any]) -> str:
                     ["Image base delta", corr.get("delta", "0x0")],
                 ],
             ))
+            if ida_data.get("functions_truncated"):
+                extra = []
+                if ida_data.get("functions_next_offset") is not None:
+                    extra.append(f"next_offset={ida_data['functions_next_offset']}")
+                if ida_data.get("functions_download_url"):
+                    extra.append(f"download={ida_data['functions_download_url']}")
+                suffix = f" ({', '.join(extra)})" if extra else ""
+                out.append(f"_IDA function listing was truncated{suffix}; comparison covers only the fetched subset._\n")
         else:
             out.append("_IDA Pro was not attached._\n")
             for error in (ida_data.get("errors") or []):
@@ -1004,6 +1074,14 @@ def render_markdown(report: Dict[str, Any]) -> str:
                     f"### {item.get('name') or item.get('address')} "
                     f"(`{item.get('address')}` / IDA `{item.get('ida_address')}`)\n"
                 )
+                if item.get("truncated"):
+                    details = []
+                    if item.get("next_offset") is not None:
+                        details.append(f"next_offset={item['next_offset']}")
+                    if item.get("download_url"):
+                        details.append(f"download={item['download_url']}")
+                    detail_suffix = f" ({', '.join(details)})" if details else ""
+                    out.append(f"> **Warning:** Hex-Rays decompilation is truncated (partial output){detail_suffix}.\n")
                 out.append("```c")
                 out.append(str(item.get("code", "")).rstrip())
                 out.append("```\n")

@@ -3431,6 +3431,187 @@ class CodexReviewRegressionTests(unittest.TestCase):
             idx_txt = tf.format_ida({"kind": "export_read", "data": {"artifact": "index", "records": idx_rows}})
             self.assertIn("fn_129", idx_txt)
 
+    def test_round13_report_truncation_and_cursor_continuations(self):
+        from ghydra import report as report_mod
+        from ghydra.formatters.table_formatter import TableFormatter
+
+        # 1. report.collect_ida & report.collect_ida_code & report.render_markdown handle pagination & truncation.
+        class _PagedReportClient:
+            endpoint = "http://127.0.0.1:13337/mcp"
+
+            def __init__(self, *, unresolved_trunc=False):
+                self.unresolved_trunc = unresolved_trunc
+                self.seen = []
+
+            def health(self, require_idle=False):
+                return {"status": "ok", "hexrays_ready": True, "input_path": "sample.exe", "imagebase": "0x140000000"}
+
+            def metadata(self):
+                return {"module": "sample.exe", "path": "sample.exe", "md5": "11" * 16, "base": "0x140000000"}
+
+            def functions(self, *, offset=0, count=100, filter_pattern="", fetch_full=False):
+                self.seen.append(("functions", offset, count, fetch_full))
+                return {
+                    "data": {"data": [{"addr": "0x140001000", "name": "main", "size": "0x20"}], "next_offset": 1, "total": 5},
+                    "truncated": self.unresolved_trunc,
+                    "download_url": "/output/fns-r13.json" if self.unresolved_trunc else None,
+                }
+
+            def decompile(self, target, *, include_addresses=True, max_lines=500, offset=0, fetch_full=False):
+                self.seen.append(("decompile", target, max_lines, offset, fetch_full))
+                if self.unresolved_trunc:
+                    return {
+                        "data": {"addr": target, "code": "// preview only", "truncated": True, "cursor": {"next": 500}, "total_lines": 1200},
+                        "truncated": True,
+                        "download_url": "/output/dec-r13.json",
+                    }
+                if offset == 0:
+                    return {
+                        "data": {"addr": target, "code": "int main(void) {", "truncated": True, "cursor": {"next": 1}, "total_lines": 2},
+                        "truncated": False,
+                    }
+                return {
+                    "data": {"addr": target, "code": "  return 0;\n}", "truncated": True, "cursor": {"done": True}, "total_lines": 2},
+                    "truncated": False,
+                }
+
+        ghidra_payload = {
+            "program": {"name": "sample.exe", "executablePath": "sample.exe", "executableMD5": "11" * 16, "imageBase": "10000000"},
+            "functions": [{"address": "10001000", "name": "main"}],
+            "segments": [],
+            "imports": [],
+            "strings": [],
+        }
+        chosen = [{"address": "10001000", "name": "main", "kuna_size": 0, "signature": ""}]
+        req = report_mod.ReportRequest(binary="sample.exe", with_ida=True, ida_config={"enabled": True})
+
+        paged_client = _PagedReportClient(unresolved_trunc=False)
+        with mock.patch("ghydra.ida.resolve_client", return_value=(paged_client, {"enabled": True})):
+            ida_data = report_mod.collect_ida(ghidra_payload, req)
+        self.assertTrue(ida_data["enabled"])
+        self.assertIs(ida_data["functions_truncated"], True)
+        self.assertEqual(1, ida_data["functions_next_offset"])
+        self.assertIn(("functions", 0, req.max_functions, True), paged_client.seen)
+
+        full_recs = report_mod.collect_ida_code(ida_data, chosen, limit=5)
+        self.assertEqual(1, len(full_recs))
+        self.assertIs(full_recs[0]["truncated"], False)
+        self.assertIn("int main(void) {", full_recs[0]["code"])
+        self.assertIn("return 0;", full_recs[0]["code"])
+        self.assertIn(("decompile", "0x140001000", 5000, 0, True), paged_client.seen)
+        self.assertIn(("decompile", "0x140001000", 5000, 1, True), paged_client.seen)
+
+        trunc_client = _PagedReportClient(unresolved_trunc=True)
+        with mock.patch("ghydra.ida.resolve_client", return_value=(trunc_client, {"enabled": True})):
+            trunc_ida = report_mod.collect_ida(ghidra_payload, req)
+        trunc_recs = report_mod.collect_ida_code(trunc_ida, chosen, limit=5)
+        self.assertEqual(1, len(trunc_recs))
+        self.assertIs(trunc_recs[0]["truncated"], True)
+        self.assertEqual("/output/dec-r13.json", trunc_recs[0]["download_url"])
+        self.assertEqual(500, trunc_recs[0]["next_offset"])
+        self.assertEqual(1200, trunc_recs[0]["total_lines"])
+
+        md = report_mod.render_markdown({
+            "binary": "sample.exe",
+            "ghidra": ghidra_payload,
+            "kuna": {"enabled": False, "errors": []},
+            "comparison": {},
+            "functions": chosen,
+            "decompiled": [],
+            "kuna_code": [],
+            "ida": {k: v for k, v in trunc_ida.items() if k != "_client"},
+            "ida_code": trunc_recs,
+            "ida_comparison": {},
+            "annotations": {"annotations": []},
+        })
+        self.assertIn("IDA function listing was truncated", md)
+        self.assertIn("Hex-Rays decompilation is truncated", md)
+        self.assertIn("/output/dec-r13.json", md)
+        self.assertIn("next_offset=500", md)
+
+        # 2. Cursor continuations render in bridge `_render_tool_output`, `format_ida_result`, and `TableFormatter`.
+        dis_txt = bridge._render_tool_output(
+            {"success": True, "result": {
+                "addr": "0x140001000",
+                "asm": {"name": "main", "lines": [{"addr": "140001000", "instruction": "push rbp"}]},
+                "cursor": {"next": 200},
+            }},
+            "ida_disasm",
+            {"ida_port": 13337},
+        )
+        self.assertIn("(partial", dis_txt)
+        self.assertIn("Next offset: 200", dis_txt)
+        self.assertIn('Next: ida_disasm(target="0x140001000", offset=200, ida_port=13337)', dis_txt)
+
+        dec_txt = bridge._render_tool_output(
+            {"success": True, "result": {
+                "addr": "0x140001000",
+                "code": "int main(void) {",
+                "cursor": {"next": 500},
+            }},
+            "ida_decompile",
+            {},
+        )
+        self.assertIn("(partial)", dec_txt)
+        self.assertIn("Next offset: 500", dec_txt)
+        self.assertIn('Next: ida_decompile(target="0x140001000", offset=500)', dec_txt)
+
+        str_txt = bridge._render_tool_output(
+            {"success": True, "result": {
+                "matches": [{"addr": "0x1", "string": "hi"}],
+                "cursor": {"next": 100, "cancelled": True},
+            }},
+            "ida_strings",
+            {"pattern": "hi"},
+        )
+        self.assertIn("Next offset: 100", str_txt)
+        self.assertIn("query cancelled early", str_txt)
+        self.assertIn('Next: ida_strings(pattern="hi", offset=100)', str_txt)
+
+        str_empty_txt = bridge._render_tool_output(
+            {"success": True, "result": {"matches": [], "cursor": {"next": 50, "cancelled": True}}},
+            "ida_strings",
+            {},
+        )
+        self.assertIn("No matching IDA strings.", str_empty_txt)
+        self.assertIn("Next offset: 50", str_empty_txt)
+        self.assertIn('Next: ida_strings(offset=50)', str_empty_txt)
+
+        xr_txt = bridge._render_tool_output(
+            {"success": True, "result": {
+                "target": "0x140001000",
+                "xrefs": [{"direction": "to", "type": "code", "addr": "0x2"}],
+                "next_offset": 50,
+            }},
+            "ida_xrefs",
+            {},
+        )
+        self.assertIn("Next offset: 50", xr_txt)
+        self.assertIn('Next: ida_xrefs(target="0x140001000", offset=50)', xr_txt)
+
+        fn_txt = bridge._render_tool_output(
+            {"success": True, "result": {
+                "data": [{"addr": "0x1", "name": "f0", "size": "0x10"}],
+                "next_offset": 200,
+            }},
+            "ida_functions",
+            {"filter_pattern": "f0"},
+        )
+        self.assertIn("Next offset: 200", fn_txt)
+        self.assertIn('Next: ida_functions(offset=200, filter_pattern="f0")', fn_txt)
+
+        tf = TableFormatter(use_colors=False)
+        for kind, payload, needle in (
+            ("disasm", {"addr": "0x1", "asm": {"lines": [{"addr": "1", "instruction": "ret"}]}, "cursor": {"next": 200}}, "--offset 200"),
+            ("decompile", {"addr": "0x1", "code": "void f(){}", "cursor": {"next": 500}}, "--offset 500"),
+            ("strings", {"matches": [{"addr": "0x2", "string": "s"}], "cursor": {"next": 100}}, "--offset 100"),
+            ("xrefs", {"target": "0x1", "xrefs": [{"direction": "to", "type": "code", "addr": "0x3"}], "next_offset": 50}, "--offset 50"),
+            ("functions", {"data": [{"addr": "0x1", "name": "f0", "size": "4"}], "next_offset": 200}, "--offset 200"),
+        ):
+            out_tbl = tf.format_ida({"kind": kind, "data": payload})
+            self.assertIn("Next offset:", out_tbl, f"{kind}: {out_tbl}")
+            self.assertIn(needle, out_tbl, f"{kind}: {out_tbl}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -4725,25 +4725,72 @@ def format_ida_result(response: dict, **kwargs) -> str:
     if not isinstance(result, dict):
         return str(result)
 
+    def _overflow_line() -> Optional[str]:
+        if result.get("truncated"):
+            dl = f" ({result.get('download_url')})" if result.get("download_url") else ""
+            return f"  [truncated{dl}; re-run with fetch_full=True]"
+        return None
+
+    def _next_cursor() -> tuple[Any, bool]:
+        cursor = result.get("cursor")
+        cancelled = isinstance(cursor, dict) and bool(cursor.get("cancelled"))
+        nxt = None
+        if isinstance(cursor, dict) and not cursor.get("done"):
+            nxt = cursor.get("next")
+        if nxt is None and result.get("next_offset") is not None:
+            nxt = result.get("next_offset")
+        return nxt, cancelled
+
+    def _next_call(tool_name: str, **call_args: Any) -> str:
+        params: Dict[str, Any] = {k: v for k, v in call_args.items() if v is not None}
+        if kwargs.get("ida_port") is not None:
+            params["ida_port"] = kwargs["ida_port"]
+        if kwargs.get("ida_url"):
+            params["ida_url"] = kwargs["ida_url"]
+        arg_text = ", ".join(f"{k}={json.dumps(v)}" for k, v in params.items())
+        return f"Next: {tool_name}({arg_text})"
+
     if "code" in result and "addr" in result:
+        nxt, cancelled = _next_cursor()
         header = f"Hex-Rays decompilation: {result.get('addr')}"
         if result.get("truncated"):
             header += " (truncated)"
             if result.get("download_url"):
                 header += f" [download: {result.get('download_url')}]"
-        return f"{header}\n\n{result.get('code') or ''}"
+        elif nxt is not None or cancelled:
+            header += " (partial)"
+        parts = [f"{header}\n\n{result.get('code') or ''}"]
+        if nxt is not None:
+            parts.append(f"Next offset: {nxt}")
+            parts.append(_next_call("ida_decompile", target=result.get("addr"), offset=nxt))
+        if cancelled:
+            parts.append("  [query cancelled early before completion]")
+        if (note := _overflow_line()):
+            parts.append(note)
+        return "\n".join(parts)
 
     if ("lines" in result or "asm" in result) and "addr" in result:
         asm_obj = result.get("asm") if isinstance(result.get("asm"), dict) else {}
         fn_name = result.get("name") or asm_obj.get("name") or ""
         lines = _ida_format_disasm_lines(result)
-        if lines:
+        nxt, cancelled = _next_cursor()
+        if lines or nxt is not None or result.get("truncated") or cancelled:
             header = f"IDA disassembly: {result.get('addr')} ({fn_name})"
             if result.get("truncated"):
                 header += " (truncated)"
                 if result.get("download_url"):
                     header += f" [download: {result.get('download_url')}]"
-            return header + "\n\n" + "\n".join(lines)
+            elif nxt is not None or cancelled:
+                header += " (partial; more instructions available)"
+            out_lines = [header, "", *lines]
+            if nxt is not None:
+                out_lines.append(f"Next offset: {nxt}")
+                out_lines.append(_next_call("ida_disasm", target=result.get("addr"), offset=nxt))
+            if cancelled:
+                out_lines.append("  [query cancelled early before completion]")
+            if (note := _overflow_line()):
+                out_lines.append(note)
+            return "\n".join(out_lines)
 
     if "renames" in result and "matched_functions" in result:
         summary = result.get("summary") or {}
@@ -4840,12 +4887,6 @@ def format_ida_result(response: dict, **kwargs) -> str:
             )
         return "\n".join(lines)
 
-    def _overflow_line() -> Optional[str]:
-        if result.get("truncated"):
-            dl = f" ({result.get('download_url')})" if result.get("download_url") else ""
-            return f"  [truncated{dl}; re-run with fetch_full=True]"
-        return None
-
     if "metadata" in result and "statistics" in result:
         meta = result.get("metadata") or {}
         stats = result.get("statistics") or {}
@@ -4877,52 +4918,69 @@ def format_ida_result(response: dict, **kwargs) -> str:
 
     if "matches" in result and isinstance(result.get("matches"), list):
         matches = result.get("matches") or []
+        nxt, cancelled = _next_cursor()
+        pat = kwargs.get("pattern") or result.get("query") or None
         if not matches:
-            note = _overflow_line()
-            return f"No matching IDA strings.\n{note}" if note else "No matching IDA strings."
-        lines = [f"IDA strings ({len(matches)}):"]
-        for m in matches:
-            if isinstance(m, dict):
-                lines.append(f"  {m.get('addr', '?')}: {m.get('string', '')}")
+            out_lines = ["No matching IDA strings."]
+        else:
+            out_lines = [f"IDA strings ({len(matches)}):"]
+            for m in matches:
+                if isinstance(m, dict):
+                    out_lines.append(f"  {m.get('addr', '?')}: {m.get('string', '')}")
+        if nxt is not None:
+            out_lines.append(f"Next offset: {nxt}")
+            out_lines.append(_next_call("ida_strings", pattern=pat, offset=nxt))
+        if cancelled:
+            out_lines.append("  [query cancelled early before completion]")
         if (note := _overflow_line()):
-            lines.append(note)
-        return "\n".join(lines)
+            out_lines.append(note)
+        return "\n".join(out_lines)
 
     if ("xrefs" in result or "data" in result) and ("resolved_addr" in result or "target" in result):
         items = result.get("xrefs") or result.get("data") or []
         target = result.get("addr") or result.get("resolved_addr") or result.get("target") or "?"
+        nxt, cancelled = _next_cursor()
         if not items:
-            note = _overflow_line()
-            base = f"No IDA cross-references for {target}."
-            return f"{base}\n{note}" if note else base
-        lines = [f"IDA cross-references for {target} ({len(items)}):"]
-        for xr in items:
-            if isinstance(xr, dict):
-                fn = xr.get("fn") or {}
-                fn_name = fn.get("name") if isinstance(fn, dict) else ""
-                addr = xr.get("addr") or xr.get("from") or "?"
-                extra = f" in {fn_name}" if fn_name else ""
-                lines.append(f"  [{xr.get('direction', 'to')}/{xr.get('type', '?')}] {addr}{extra}")
+            out_lines = [f"No IDA cross-references for {target}."]
+        else:
+            out_lines = [f"IDA cross-references for {target} ({len(items)}):"]
+            for xr in items:
+                if isinstance(xr, dict):
+                    fn = xr.get("fn") or {}
+                    fn_name = fn.get("name") if isinstance(fn, dict) else ""
+                    addr = xr.get("addr") or xr.get("from") or "?"
+                    extra = f" in {fn_name}" if fn_name else ""
+                    out_lines.append(f"  [{xr.get('direction', 'to')}/{xr.get('type', '?')}] {addr}{extra}")
+        if nxt is not None:
+            out_lines.append(f"Next offset: {nxt}")
+            out_lines.append(_next_call("ida_xrefs", target=target, offset=nxt))
+        if cancelled:
+            out_lines.append("  [query cancelled early before completion]")
         if (note := _overflow_line()):
-            lines.append(note)
-        return "\n".join(lines)
+            out_lines.append(note)
+        return "\n".join(out_lines)
 
     if "data" in result and isinstance(result.get("data"), list) and (
         not result["data"] or (isinstance(result["data"][0], dict) and "addr" in result["data"][0] and "name" in result["data"][0])
     ):
         items = result.get("data") or []
+        nxt, cancelled = _next_cursor()
+        flt = kwargs.get("filter_pattern") or None
         if not items:
-            note = _overflow_line()
-            return f"No IDA functions matched.\n{note}" if note else "No IDA functions matched."
-        lines = [f"IDA functions ({len(items)}):"]
-        for fn in items:
-            if isinstance(fn, dict):
-                lines.append(f"  {fn.get('addr', '?')}  {fn.get('name', '?')}  ({fn.get('size', '')})")
-        if result.get("next_offset") is not None:
-            lines.append(f"Next offset: {result['next_offset']}")
+            out_lines = ["No IDA functions matched."]
+        else:
+            out_lines = [f"IDA functions ({len(items)}):"]
+            for fn in items:
+                if isinstance(fn, dict):
+                    out_lines.append(f"  {fn.get('addr', '?')}  {fn.get('name', '?')}  ({fn.get('size', '')})")
+        if nxt is not None:
+            out_lines.append(f"Next offset: {nxt}")
+            out_lines.append(_next_call("ida_functions", offset=nxt, filter_pattern=flt))
+        if cancelled:
+            out_lines.append("  [query cancelled early before completion]")
         if (note := _overflow_line()):
-            lines.append(note)
-        return "\n".join(lines)
+            out_lines.append(note)
+        return "\n".join(out_lines)
 
     return json.dumps(result, indent=2, default=str)
 
