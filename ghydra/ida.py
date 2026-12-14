@@ -1764,10 +1764,17 @@ def export_state(directory: Path | str) -> Optional[Dict[str, Any]]:
     filtered = bool(meta.get("filtered"))
     max_fns = meta.get("max_functions")
     complete = bool(meta.get("complete")) if "complete" in meta else (not filtered and max_fns is None)
+    all_asm_written = bool(records) and all(
+        isinstance(r, dict)
+        and bool(r.get("file_asm"))
+        and not bool(r.get("asm_truncated"))
+        and (dest / str(r["file_asm"])).is_file()
+        for r in records
+    )
     include_disasm = (
-        bool(meta.get("include_disasm"))
+        bool(meta.get("include_disasm")) and all_asm_written
         if "include_disasm" in meta
-        else any(bool(r.get("file_asm")) for r in records)
+        else all_asm_written
     )
     return {
         "dir": str(dest),
@@ -2392,7 +2399,21 @@ def export_database(
                     raise IDAError(f"IDB appears locked by another IDA instance: {stderr}", code="IDA_IDB_LOCKED")
                 raise IDAError(f"idalib export failed (exit {proc.returncode}): {stderr or proc.stdout}", code="IDA_ERROR")
             records = index_records(dest)
-            failed = sum(1 for r in records if not r.get("file_c"))
+            failed = sum(
+                1
+                for r in records
+                if not r.get("file_c")
+                or (
+                    include_disasm
+                    and (not r.get("file_asm") or bool(r.get("asm_truncated")))
+                )
+            )
+            actual_disasm = bool(include_disasm) and bool(records) and all(
+                bool(r.get("file_asm"))
+                and not bool(r.get("asm_truncated"))
+                and (dest / str(r["file_asm"])).is_file()
+                for r in records
+            )
             md5 = ""
             total_functions: Optional[int] = None
             complete = (not wanted) and (len(records) < int(max_functions))
@@ -2428,7 +2449,7 @@ def export_database(
                 max_functions=int(max_functions),
                 total_functions=total_functions,
                 complete=complete,
-                include_disasm=bool(include_disasm),
+                include_disasm=actual_disasm,
             )
         finally:
             _release_export_marker(marker, claim_token)
@@ -2492,6 +2513,7 @@ def export_database(
             name = str(fn.get("name") or addr)
             slug = core_ida_sync.allocate_unique_slug(name, addr, seen_slugs)
 
+            fn_failed = False
             batched = batch_map.get(addr.lower())
             file_c: Optional[str] = f"{slug}.c"
             if batched is not None and not batched.get("error"):
@@ -2500,7 +2522,7 @@ def export_database(
                     (dest / file_c).write_text(code + ("\n" if not code.endswith("\n") else ""), encoding="utf-8")
                 else:
                     file_c = None
-                    failed += 1
+                    fn_failed = True
             else:
                 try:
                     dec = client.decompile(addr, fetch_full=True)
@@ -2515,12 +2537,12 @@ def export_database(
                         (dest / file_c).write_text(code + ("\n" if not code.endswith("\n") else ""), encoding="utf-8")
                     else:
                         file_c = None
-                        failed += 1
+                        fn_failed = True
                 except IDAError as exc:
                     if exc.code == "IDA_TRUNCATED":
                         raise
                     file_c = None
-                    failed += 1
+                    fn_failed = True
 
             file_asm: Optional[str] = None
             asm_truncated = False
@@ -2545,6 +2567,11 @@ def export_database(
                         if exc.code == "IDA_TRUNCATED":
                             raise
                         file_asm = None
+                if file_asm is None or asm_truncated:
+                    fn_failed = True
+
+            if fn_failed:
+                failed += 1
 
             rec: Dict[str, Any] = {
                 "addr": addr,
@@ -2557,6 +2584,12 @@ def export_database(
                 rec["asm_truncated"] = True
             records.append(rec)
 
+        actual_disasm = bool(include_disasm) and bool(records) and all(
+            bool(r.get("file_asm"))
+            and not bool(r.get("asm_truncated"))
+            and (dest / str(r["file_asm"])).is_file()
+            for r in records
+        )
         with open(dest / "index.jsonl", "w", encoding="utf-8") as handle:
             for rec in records:
                 handle.write(json.dumps(rec) + "\n")
@@ -2571,7 +2604,7 @@ def export_database(
             max_functions=int(max_functions),
             total_functions=total_functions,
             complete=complete,
-            include_disasm=bool(include_disasm),
+            include_disasm=actual_disasm,
         )
     finally:
         _release_export_marker(marker, claim_token)

@@ -4806,11 +4806,24 @@ def format_ida_result(response: dict, **kwargs) -> str:
         return f"{header}\n\n{result.get('text') or ''}"
 
     if "digest" in result and "reused" in result:
-        return "\n".join([
-            f"IDA export {result.get('digest')} (status: {result.get('status', 'done')})",
-            f"  Directory: {result.get('dir')}",
-            f"  Functions: {result.get('functions', 0)} (reused: {result.get('reused')})",
-        ])
+        status_val = result.get("status", "done")
+        lines = [
+            f"IDA export {result.get('digest')} (status: {status_val})",
+        ]
+        job_id = result.get("id")
+        if job_id:
+            lines.append(f"  Job ID: {job_id}")
+        lines.append(f"  Directory: {result.get('dir')}")
+        failed_cnt = int(result.get("failed", 0) or 0)
+        fn_line = f"  Functions: {result.get('functions', 0)} (reused: {result.get('reused')})"
+        if failed_cnt:
+            fn_line += f", failed: {failed_cnt}"
+        lines.append(fn_line)
+        if result.get("error"):
+            lines.append(f"  Error: {result.get('error')}")
+        if job_id and status_val == "running":
+            lines.append(f'  Check status: ida_export_status(job_id="{job_id}")')
+        return "\n".join(lines)
 
     if "instances" in result and "count" in result and isinstance(result.get("instances"), list):
         insts = result.get("instances") or []
@@ -12756,10 +12769,17 @@ def _ida_export_state(directory: str) -> Optional[dict]:
     filtered = bool(meta.get("filtered"))
     max_fns = meta.get("max_functions")
     complete = bool(meta.get("complete")) if "complete" in meta else (not filtered and max_fns is None)
+    all_asm_written = bool(records) and all(
+        isinstance(r, dict)
+        and bool(r.get("file_asm"))
+        and not bool(r.get("asm_truncated"))
+        and os.path.isfile(os.path.join(directory, str(r["file_asm"])))
+        for r in records
+    )
     include_disasm = (
-        bool(meta.get("include_disasm"))
+        bool(meta.get("include_disasm")) and all_asm_written
         if "include_disasm" in meta
-        else any(bool(r.get("file_asm")) for r in records)
+        else all_asm_written
     )
     return {
         "dir": directory,
@@ -13293,6 +13313,7 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
             addr = str(fn.get("addr") or "")
             name = str(fn.get("name") or addr)
             slug = _core_ida_allocate_unique_slug(name, addr, seen_slugs)
+            fn_failed = False
             batched = batch_map.get(addr.lower())
             file_c = f"{slug}.c"
             if batched is not None and not batched.get("error"):
@@ -13302,7 +13323,7 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                         ch.write(code + ("\n" if not code.endswith("\n") else ""))
                 else:
                     file_c = None
-                    failed += 1
+                    fn_failed = True
             else:
                 try:
                     dec = _ida_call_tool(
@@ -13323,12 +13344,12 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                             ch.write(code + ("\n" if not code.endswith("\n") else ""))
                     else:
                         file_c = None
-                        failed += 1
+                        fn_failed = True
                 except _IdaFailure as exc:
                     if exc.code == "IDA_TRUNCATED":
                         raise
                     file_c = None
-                    failed += 1
+                    fn_failed = True
             file_asm = None
             asm_truncated = False
             if include_disasm:
@@ -13377,6 +13398,10 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                         if exc.code == "IDA_TRUNCATED":
                             raise
                         file_asm = None
+                if file_asm is None or asm_truncated:
+                    fn_failed = True
+            if fn_failed:
+                failed += 1
             rec = {
                 "addr": addr, "name": name, "slug": slug,
                 "file_c": file_c, "file_asm": file_asm,
@@ -13384,6 +13409,12 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
             if asm_truncated:
                 rec["asm_truncated"] = True
             records.append(rec)
+        actual_disasm = bool(include_disasm) and bool(records) and all(
+            bool(r.get("file_asm"))
+            and not bool(r.get("asm_truncated"))
+            and os.path.isfile(os.path.join(dest, str(r["file_asm"])))
+            for r in records
+        )
         with open(os.path.join(dest, "index.jsonl"), "w", encoding="utf-8") as ih:
             for rec in records:
                 ih.write(json.dumps(rec) + "\n")
@@ -13400,7 +13431,7 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
             "max_functions": int(max_functions),
             "total_functions": total_functions,
             "complete": complete,
-            "include_disasm": bool(include_disasm),
+            "include_disasm": actual_disasm,
         }
         try:
             meta_doc["mtime"] = os.path.getmtime(meta_doc["binary"])
@@ -13446,7 +13477,21 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
                 raise _IdaFailure(f"IDB appears locked by another IDA instance: {stderr}", "IDA_IDB_LOCKED")
             raise _IdaFailure(f"idalib export failed (exit {proc.returncode}): {stderr or proc.stdout}", "IDA_ERROR")
         records = _ida_index_records(dest)
-        failed = sum(1 for r in records if not r.get("file_c"))
+        failed = sum(
+            1
+            for r in records
+            if not r.get("file_c")
+            or (
+                include_disasm
+                and (not r.get("file_asm") or bool(r.get("asm_truncated")))
+            )
+        )
+        actual_disasm = bool(include_disasm) and bool(records) and all(
+            bool(r.get("file_asm"))
+            and not bool(r.get("asm_truncated"))
+            and os.path.isfile(os.path.join(dest, str(r["file_asm"])))
+            for r in records
+        )
         md5 = ""
         total_functions = None
         complete = (not wanted) and (len(records) < int(max_functions))
@@ -13486,7 +13531,7 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
             "max_functions": int(max_functions),
             "total_functions": total_functions,
             "complete": complete,
-            "include_disasm": bool(include_disasm),
+            "include_disasm": actual_disasm,
         }
         try:
             meta_doc["mtime"] = os.path.getmtime(meta_doc["binary"])

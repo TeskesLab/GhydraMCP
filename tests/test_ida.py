@@ -1360,8 +1360,9 @@ class CodexReviewRegressionTests(unittest.TestCase):
                 seen_kwargs.append(dict(kwargs))
                 dest = cmd[4]
                 Path(dest, "fn.c").write_text("void fn(void) {}\n", encoding="utf-8")
+                Path(dest, "fn.asm").write_text("0x1000: ret\n", encoding="utf-8")
                 Path(dest, "index.jsonl").write_text(
-                    json.dumps({"addr": "0x1000", "name": "fn", "slug": "fn", "file_c": "fn.c", "file_asm": None}) + "\n",
+                    json.dumps({"addr": "0x1000", "name": "fn", "slug": "fn", "file_c": "fn.c", "file_asm": "fn.asm"}) + "\n",
                     encoding="utf-8",
                 )
 
@@ -1579,8 +1580,9 @@ class CodexReviewRegressionTests(unittest.TestCase):
 
             def _fake_standalone_subproc(cmd, kwargs):
                 Path(dest, "fn.c").write_text("void fn(void) {}\n", encoding="utf-8")
+                Path(dest, "fn.asm").write_text("0x1000: ret\n", encoding="utf-8")
                 Path(dest, "index.jsonl").write_text(
-                    json.dumps({"addr": "0x1000", "name": "fn", "slug": "fn", "file_c": "fn.c", "file_asm": None}) + "\n",
+                    json.dumps({"addr": "0x1000", "name": "fn", "slug": "fn", "file_c": "fn.c", "file_asm": "fn.asm"}) + "\n",
                     encoding="utf-8",
                 )
 
@@ -3086,6 +3088,115 @@ class CodexReviewRegressionTests(unittest.TestCase):
             self.assertEqual(0, r_st.exit_code, r_st.output)
             self.assertIn(("xrefs", True), seen_client_calls)
             self.assertIn(("strings", True), seen_client_calls)
+
+    def test_round11_disasm_coverage_on_failure_and_export_job_id_text(self):
+        import time
+
+        # 1. Both CLI and bridge exporters must NOT record include_disasm=True when fallback
+        #    disassembly fails (e.g. IDA_BUSY), and must retry cleanly once IDA recovers.
+        state = _FakeIDAState()
+        state.functions_list = [{"addr": "0x140001000", "name": "main", "size": "0x10"}]
+        with _ServerFixture(state) as srv, tempfile.TemporaryDirectory() as tmp:
+            cli_dir = os.path.join(tmp, "cli-busy-disasm")
+            client = ida_helper.Client(port=srv.port)
+            disasm_should_fail = [True]
+
+            def _c_only_export_funcs(addrs, fmt="json", *, fetch_full=True):
+                return {"data": {"functions": [{"addr": "0x140001000", "code": "int main(void) { return 0; }"}]}}
+
+            def _flaky_cli_disasm(addr, *, max_instructions=200, offset=0, fetch_full=False):
+                if disasm_should_fail[0]:
+                    raise ida_helper.IDAError("busy", code="IDA_BUSY")
+                return {"data": {"addr": addr, "asm": {"lines": [{"addr": "140001000", "instruction": "ret"}]}}}
+
+            with mock.patch.object(client, "export_funcs", side_effect=_c_only_export_funcs), \
+                    mock.patch.object(client, "disasm", side_effect=_flaky_cli_disasm):
+                exp1 = ida_helper.export_database(client, output=cli_dir, include_disasm=True)
+                self.assertFalse(exp1["reused"])
+                self.assertEqual(1, exp1["failed"])
+                self.assertFalse(exp1["include_disasm"])
+                meta1 = json.loads(Path(cli_dir, ".ghydra.json").read_text(encoding="utf-8"))
+                self.assertIs(meta1["include_disasm"], False)
+
+                disasm_should_fail[0] = False
+                exp2 = ida_helper.export_database(client, output=cli_dir, include_disasm=True)
+                self.assertFalse(exp2["reused"])
+                self.assertEqual(0, exp2["failed"])
+                self.assertTrue(exp2["include_disasm"])
+                self.assertIn("ret", ida_helper.read_export(cli_dir, "main", artifact="asm")["text"])
+
+                exp3 = ida_helper.export_database(client, output=cli_dir, include_disasm=True)
+                self.assertTrue(exp3["reused"])
+
+            # Bridge path (`ida_export_start`) obeys the same fail-closed coverage rule AND
+            # emits generated `job_id` + poll hint in default text output.
+            orig_call = bridge._ida_call_tool
+            bridge_disasm_fail = [True]
+
+            def _flaky_bridge_tool(endpoint, tool_name, args=None, **kwargs):
+                if tool_name == "export_funcs":
+                    return {"data": {"functions": [{"addr": "0x140001000", "code": "int main(void) { return 0; }"}]}}
+                if tool_name == "disasm":
+                    if bridge_disasm_fail[0]:
+                        raise bridge._IdaFailure("busy", "IDA_BUSY")
+                    return {"data": {"addr": "0x140001000", "asm": {"lines": [{"addr": "140001000", "instruction": "nop"}]}}}
+                return orig_call(endpoint, tool_name, args, **kwargs)
+
+            with mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": os.path.join(tmp, "bstate"), "GHYDRA_IDA": "1"}, clear=False), \
+                    mock.patch.object(bridge, "_ida_call_tool", side_effect=_flaky_bridge_tool):
+                b1 = bridge.ida_export_start.__wrapped__(include_disasm=True, ida_port=srv.port)
+                self.assertTrue(b1["success"], b1)
+                gen_id = b1["result"]["id"]
+                rendered_running = bridge._render_tool_output(b1, "ida_export_start", {})
+                self.assertIn(f"Job ID: {gen_id}", rendered_running)
+                self.assertIn(f'ida_export_status(job_id="{gen_id}")', rendered_running)
+
+                deadline = time.time() + 5.0
+                st1 = b1
+                while st1["result"]["status"] == "running" and time.time() < deadline:
+                    time.sleep(0.05)
+                    st1 = bridge.ida_export_status.__wrapped__(job_id=gen_id)
+                self.assertEqual("done", st1["result"]["status"])
+                self.assertEqual(1, st1["result"]["failed"])
+                b_dir = st1["result"]["dir"]
+                self.assertIs(json.loads(Path(b_dir, ".ghydra.json").read_text(encoding="utf-8"))["include_disasm"], False)
+                self.assertIs(bridge._ida_export_state(b_dir)["include_disasm"], False)
+
+                # Recover IDA disasm and start again without force=True -> must NOT reuse broken asm bundle.
+                bridge_disasm_fail[0] = False
+                b2 = bridge.ida_export_start.__wrapped__(include_disasm=True, ida_port=srv.port)
+                self.assertTrue(b2["success"], b2)
+                self.assertFalse(b2["result"]["reused"])
+                gen_id2 = b2["result"]["id"]
+                deadline = time.time() + 5.0
+                st2 = b2
+                while st2["result"]["status"] == "running" and time.time() < deadline:
+                    time.sleep(0.05)
+                    st2 = bridge.ida_export_status.__wrapped__(job_id=gen_id2)
+                self.assertEqual("done", st2["result"]["status"])
+                self.assertEqual(0, st2["result"]["failed"])
+                self.assertIs(bridge._ida_export_state(b_dir)["include_disasm"], True)
+
+                b3 = bridge.ida_export_start.__wrapped__(include_disasm=True, ida_port=srv.port)
+                self.assertTrue(b3["result"]["reused"])
+                rendered_reused = bridge._render_tool_output(b3, "ida_export_start", {})
+                self.assertIn(f"Job ID: {b3['result']['id']}", rendered_reused)
+
+            # 2. Tampered/legacy meta claiming include_disasm=True when file_asm is null or missing on disk
+            #    must still report include_disasm=False.
+            tampered_dir = Path(tmp, "tampered-meta")
+            tampered_dir.mkdir(parents=True, exist_ok=True)
+            (tampered_dir / "fn.c").write_text("void fn(void) {}\n", encoding="utf-8")
+            (tampered_dir / "index.jsonl").write_text(
+                json.dumps({"addr": "0x1", "name": "fn", "slug": "fn", "file_c": "fn.c", "file_asm": None}) + "\n",
+                encoding="utf-8",
+            )
+            (tampered_dir / ".ghydra.json").write_text(
+                json.dumps({"binary": "x", "include_disasm": True, "complete": True}),
+                encoding="utf-8",
+            )
+            self.assertIs(ida_helper.export_state(tampered_dir)["include_disasm"], False)
+            self.assertIs(bridge._ida_export_state(str(tampered_dir))["include_disasm"], False)
 
 
 if __name__ == "__main__":
