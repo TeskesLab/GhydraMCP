@@ -303,6 +303,14 @@ def _make_handler(state: _FakeIDAState):
                 self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": {"ok": True, "echo": args, "path": self.path}, "isError": False}})
                 return
 
+            if tool == "export_funcs":
+                fmt = (args or {}).get("format", "json")
+                self._send_json(200, {
+                    "jsonrpc": "2.0", "id": req_id,
+                    "result": {"structuredContent": {"format": fmt, "functions": []}, "isError": False},
+                })
+                return
+
             self._send_json(200, {"jsonrpc": "2.0", "id": req_id, "result": {"structuredContent": {"tool": tool, "args": args}, "isError": False}})
 
     return _Handler
@@ -3759,6 +3767,245 @@ class CodexReviewRegressionTests(unittest.TestCase):
             rec = json.loads(Path(b_dest, "index.jsonl").read_text(encoding="utf-8").strip())
             self.assertIs(rec.get("c_truncated"), True)
             self.assertIs(rec.get("asm_truncated"), True)
+
+    def test_round15_cancelled_hydration_direct_page_sync_and_cursor_pagination(self):
+        """Cover Round-15 cancelled/empty disasm hydration, direct-page list_funcs sync, and cursor pagination."""
+        from ghydra import report as report_mod
+
+        state = _FakeIDAState()
+        state.functions_list = [{"addr": "0x140001000", "name": "sub_140001000", "size": "0x10"}]
+
+        class _GhidraCommentClient:
+            def get(self, endpoint, params=None):
+                if endpoint in ("program", "/program"):
+                    return {"success": True, "result": {
+                        "name": "sample.exe", "executablePath": state.input_path,
+                        "executableMD5": state.md5, "imageBase": "10000000",
+                    }}
+                if endpoint == "functions":
+                    return {"success": True, "result": [
+                        {"address": "10001000", "name": "renamed_in_ghidra"},
+                    ]}
+                if endpoint == "functions/0x10001000":
+                    return {"success": True, "result": {
+                        "address": "10001000",
+                        "comment": "ghidra note",
+                        "signature": "int __stdcall renamed_in_ghidra(int a)",
+                    }}
+                return {"success": True, "result": {}}
+
+        with _ServerFixture(state) as srv:
+            g_client = _GhidraCommentClient()
+            i_client = ida_helper.Client(port=srv.port)
+            endpoint = f"http://127.0.0.1:{srv.port}/mcp"
+            settings = {"allow_remote": False, "allow_unsafe": False}
+
+            # 1a. Finding 1: empty cancelled disasm hydration (truncated=False, cursor.cancelled=True)
+            #     must mark _comment_unknown and MUST NOT schedule/apply comment writes when overwrite_named=False.
+            # 1b. Finding 2: direct-page list_funcs {"data": [...]} yields matched_functions=1 in bridge ida_sync.
+            cli_comment_writes = []
+            bridge_comment_writes = []
+            bridge_rename_writes = []
+
+            def _cancelled_disasm(target, **kw):
+                return {"data": {"addr": target, "asm": {"lines": []}, "cursor": {"cancelled": True, "done": False}}, "truncated": False}
+
+            with mock.patch.object(i_client, "functions", return_value={"data": {"data": [dict(fn) for fn in state.functions_list], "next_offset": None, "total": 1}, "truncated": False}), \
+                    mock.patch.object(i_client, "disasm", side_effect=_cancelled_disasm), \
+                    mock.patch.object(i_client, "rename_functions", return_value={"data": {"func": [{"addr": "0x140001000", "ok": True}], "summary": {"ok": 1, "failed": 0}}, "truncated": False}), \
+                    mock.patch.object(i_client, "set_comments", side_effect=lambda items, **kw: (cli_comment_writes.append(items), {"data": items, "truncated": False})[1]):
+                cli_res = ida_helper.sync_annotations(
+                    g_client, i_client, direction="ghidra-to-ida",
+                    include_comments=True, overwrite_named=False, apply=True,
+                )
+            self.assertEqual(1, cli_res["matched_functions"])
+            self.assertEqual(1, len(cli_res["renames"]))
+            self.assertEqual([], cli_res["comments"])
+            self.assertEqual([], cli_comment_writes)
+            self.assertTrue(any(
+                c.get("kind") == "comment" and c.get("reason") == "destination_unhydrated"
+                for c in cli_res["conflicts"]
+            ))
+
+            # Empty lines without cursor also fail closed.
+            with mock.patch.object(i_client, "functions", return_value={"data": {"data": [dict(fn) for fn in state.functions_list], "next_offset": None, "total": 1}, "truncated": False}), \
+                    mock.patch.object(i_client, "disasm", return_value={"data": {"addr": "0x140001000", "asm": {"lines": []}}, "truncated": False}), \
+                    mock.patch.object(i_client, "set_comments", side_effect=lambda items, **kw: (cli_comment_writes.append(items), {"data": items, "truncated": False})[1]):
+                cli_empty_res = ida_helper.sync_annotations(
+                    g_client, i_client, direction="ghidra-to-ida",
+                    include_comments=True, overwrite_named=False, apply=False,
+                )
+            self.assertEqual([], cli_empty_res["comments"])
+            self.assertTrue(any(
+                c.get("kind") == "comment" and c.get("reason") == "destination_unhydrated"
+                for c in cli_empty_res["conflicts"]
+            ))
+
+            # Normal multi-instruction disasm with 1 line (no comments) and cursor={"next": 1} STILL plans comment writes.
+            with mock.patch.object(i_client, "functions", return_value={"data": {"data": [dict(fn) for fn in state.functions_list], "next_offset": None, "total": 1}, "truncated": False}), \
+                    mock.patch.object(i_client, "disasm", return_value={"data": {"addr": "0x140001000", "asm": {"lines": [{"addr": "140001000", "instruction": "push rbp"}]}, "cursor": {"next": 1}}, "truncated": False}):
+                cli_ok_res = ida_helper.sync_annotations(
+                    g_client, i_client, direction="ghidra-to-ida",
+                    include_comments=True, overwrite_named=False, apply=False,
+                )
+            self.assertEqual(1, len(cli_ok_res["comments"]))
+            self.assertEqual("ghidra note", cli_ok_res["comments"][0]["comment"])
+
+            def _bridge_direct_page_and_cancelled_disasm(ep, tool_name, args=None, **kw):
+                if tool_name == "server_health":
+                    return {"data": {"status": "ok", "input_path": state.input_path, "imagebase": state.imagebase}}
+                if tool_name == "list_funcs":
+                    return {"data": {"data": [dict(fn) for fn in state.functions_list], "next_offset": None, "total": 1}, "truncated": False}
+                if tool_name == "disasm":
+                    return {"data": {"addr": (args or {}).get("addr"), "asm": {"lines": []}, "cursor": {"cancelled": True, "done": False}}, "truncated": False}
+                if tool_name == "rename":
+                    bridge_rename_writes.append(args)
+                    return {"data": {"func": [{"addr": "0x140001000", "ok": True}], "summary": {"ok": 1, "failed": 0}}, "truncated": False}
+                if tool_name == "set_comments":
+                    bridge_comment_writes.append(args)
+                    return {"data": [{"addr": "0x140001000", "ok": True}], "truncated": False}
+                return {"data": {}}
+
+            with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False), \
+                    mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                    mock.patch.object(bridge, "safe_get", side_effect=lambda p, ep, params=None: g_client.get(ep, params)), \
+                    mock.patch.object(bridge, "_ida_read_resource", return_value={"module": "sample.exe", "md5": state.md5, "base": state.imagebase}), \
+                    mock.patch.object(bridge, "_ida_call_tool", side_effect=_bridge_direct_page_and_cancelled_disasm):
+                b_res = bridge.ida_sync.__wrapped__(
+                    direction="ghidra-to-ida", include_comments=True,
+                    overwrite_named=False, apply=True, ida_port=srv.port,
+                )
+            self.assertTrue(b_res["success"], b_res)
+            self.assertEqual(1, b_res["result"]["matched_functions"])
+            self.assertEqual(1, b_res["result"]["results"]["applied_renames"])
+            self.assertEqual([], b_res["result"]["comments"])
+            self.assertEqual(1, len(bridge_rename_writes))
+            self.assertEqual([], bridge_comment_writes)
+            self.assertTrue(any(
+                c.get("kind") == "comment" and c.get("reason") == "destination_unhydrated"
+                for c in b_res["result"]["conflicts"]
+            ))
+
+            # Flat row list and result-wrapped single page normalize without losing rows.
+            self.assertEqual(
+                {"data": [{"addr": "0x140001000", "name": "fn"}]},
+                ida_sync_core.normalize_page_payload([{"addr": "0x140001000", "name": "fn"}], item_key="data"),
+            )
+            self.assertEqual(
+                {"data": [{"addr": "0x140001000", "name": "fn"}], "total": 1, "truncated": True},
+                ida_sync_core.normalize_page_payload({"result": {"data": [{"addr": "0x140001000", "name": "fn"}], "total": 1}, "truncated": True}),
+            )
+
+            # 2. Proactive: list_funcs cancelled cursor / payload-level truncated fails sync with IDA_TRUNCATED.
+            for bad_list in (
+                {"data": {"data": [dict(fn) for fn in state.functions_list], "cursor": {"cancelled": True}}, "truncated": False},
+                {"data": {"data": [dict(fn) for fn in state.functions_list], "truncated": True}, "truncated": False},
+            ):
+                with mock.patch.object(i_client, "functions", return_value=bad_list):
+                    with self.assertRaises(ida_helper.IDAError) as ctx_cli:
+                        ida_helper.sync_annotations(g_client, i_client, direction="ghidra-to-ida")
+                    self.assertEqual("IDA_TRUNCATED", ctx_cli.exception.code)
+                with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False), \
+                        mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                        mock.patch.object(bridge, "safe_get", side_effect=lambda p, ep, params=None: g_client.get(ep, params)), \
+                        mock.patch.object(bridge, "_ida_read_resource", return_value={"module": "sample.exe", "md5": state.md5, "base": state.imagebase}), \
+                        mock.patch.object(bridge, "_ida_call_tool", side_effect=lambda ep, tool_name, args=None, **kw: (
+                            {"data": {"status": "ok", "input_path": state.input_path, "imagebase": state.imagebase}}
+                            if tool_name == "server_health" else bad_list
+                        )):
+                    b_bad = bridge.ida_sync.__wrapped__(direction="ghidra-to-ida", ida_port=srv.port)
+                self.assertFalse(b_bad["success"])
+                self.assertEqual("IDA_TRUNCATED", b_bad["error"]["code"])
+
+            # 3. Proactive: cancelled export_funcs(prototypes) marks _signature_unknown on both CLI and bridge.
+            with mock.patch.object(i_client, "functions", return_value={"data": {"data": [dict(fn) for fn in state.functions_list], "total": 1}, "truncated": False}), \
+                    mock.patch.object(i_client, "export_funcs", return_value={"data": {"functions": [], "cursor": {"cancelled": True}}, "truncated": False}):
+                cli_sig_res = ida_helper.sync_annotations(
+                    g_client, i_client, direction="ghidra-to-ida",
+                    include_comments=False, include_signatures=True, overwrite_named=False, apply=False,
+                )
+            self.assertEqual([], cli_sig_res["signatures"])
+            self.assertTrue(any(
+                c.get("kind") == "signature" and c.get("reason") == "destination_unhydrated"
+                for c in cli_sig_res["conflicts"]
+            ))
+
+            def _bridge_cancelled_sig(ep, tool_name, args=None, **kw):
+                if tool_name == "server_health":
+                    return {"data": {"status": "ok", "input_path": state.input_path, "imagebase": state.imagebase}}
+                if tool_name == "list_funcs":
+                    return {"data": {"data": [dict(fn) for fn in state.functions_list], "total": 1}, "truncated": False}
+                if tool_name == "export_funcs":
+                    return {"data": {"functions": [], "cursor": {"cancelled": True}}, "truncated": False}
+                return {"data": {}}
+
+            with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False), \
+                    mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                    mock.patch.object(bridge, "safe_get", side_effect=lambda p, ep, params=None: g_client.get(ep, params)), \
+                    mock.patch.object(bridge, "_ida_read_resource", return_value={"module": "sample.exe", "md5": state.md5, "base": state.imagebase}), \
+                    mock.patch.object(bridge, "_ida_call_tool", side_effect=_bridge_cancelled_sig):
+                b_sig_res = bridge.ida_sync.__wrapped__(
+                    direction="ghidra-to-ida", include_comments=False, include_signatures=True,
+                    overwrite_named=False, apply=False, ida_port=srv.port,
+                )
+            self.assertEqual([], b_sig_res["result"]["signatures"])
+            self.assertTrue(any(
+                c.get("kind") == "signature" and c.get("reason") == "destination_unhydrated"
+                for c in b_sig_res["result"]["conflicts"]
+            ))
+
+            # 4. Proactive: list_funcs cursor={"done": False, "next": 1} paginates in both CLI & bridge collectors,
+            #    while cursor={"done": False} (no next) raises IDA_TRUNCATED.
+            def _paged_cursor_funcs(offset=0, count=100, filter_pattern="", fetch_full=False):
+                if offset == 0:
+                    return {"data": {"data": [{"addr": "0x140001000", "name": "f0"}], "cursor": {"done": False, "next": 1}, "total": 2}, "truncated": False}
+                return {"data": {"data": [{"addr": "0x140001010", "name": "f1"}], "cursor": {"done": True}, "total": 2}, "truncated": False}
+
+            with mock.patch.object(i_client, "functions", side_effect=_paged_cursor_funcs):
+                c_sel, c_tot, c_comp = ida_helper._collect_mcp_export_functions(i_client, [], 10)
+            self.assertEqual(["f0", "f1"], [f["name"] for f in c_sel])
+            self.assertEqual(2, c_tot)
+            self.assertTrue(c_comp)
+
+            with mock.patch.object(
+                bridge, "_ida_call_tool",
+                side_effect=lambda ep, tool, args=None, **kw: _paged_cursor_funcs(offset=(args or {}).get("queries", {}).get("offset", 0)),
+            ):
+                b_sel, b_tot, b_comp = bridge._ida_collect_mcp_export_functions(endpoint, settings, [], 10)
+            self.assertEqual(["f0", "f1"], [f["name"] for f in b_sel])
+            self.assertEqual(2, b_tot)
+            self.assertTrue(b_comp)
+
+            with mock.patch.object(i_client, "functions", return_value={"data": {"data": [{"addr": "0x140001000", "name": "f0"}], "cursor": {"done": False}}, "truncated": False}):
+                with self.assertRaises(ida_helper.IDAError) as ctx_inc:
+                    ida_helper._collect_mcp_export_functions(i_client, [], 10)
+                self.assertEqual("IDA_TRUNCATED", ctx_inc.exception.code)
+
+            with mock.patch.object(
+                bridge, "_ida_call_tool",
+                return_value={"data": {"data": [{"addr": "0x140001000", "name": "f0"}], "cursor": {"done": False}}, "truncated": False},
+            ):
+                with self.assertRaises(bridge._IdaFailure) as ctx_binc:
+                    bridge._ida_collect_mcp_export_functions(endpoint, settings, [], 10)
+                self.assertEqual("IDA_TRUNCATED", ctx_binc.exception.code)
+
+            # 5. Proactive: format_ida_result handles legacy xrefs payload without resolved_addr/target
+            #    and report.collect_ida propagates payload-level functions truncated=True.
+            xref_txt = bridge.format_ida_result({"success": True, "result": {
+                "addr": "0x140001000",
+                "xrefs": [{"direction": "to", "type": "code", "from": "0x140002000", "fn": {"name": "caller"}}],
+                "next_offset": 50,
+            }})
+            self.assertIn("Next offset: 50", xref_txt)
+            self.assertIn('Next: ida_xrefs(target="0x140001000", offset=50)', xref_txt)
+
+            with mock.patch.object(i_client, "functions", return_value={"data": {"data": state.functions_list, "truncated": True}, "truncated": False}), \
+                    mock.patch.object(ida_helper, "resolve_client", return_value=(i_client, {})):
+                rep_ida = report_mod.collect_ida(
+                    {"program": {"executablePath": state.input_path, "executableMD5": state.md5, "imageBase": "10000000"}},
+                    report_mod.ReportRequest(binary=state.input_path),
+                )
+            self.assertTrue(rep_ida["functions_truncated"])
 
 
 if __name__ == "__main__":

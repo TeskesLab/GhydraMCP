@@ -5,7 +5,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 
 ## Interface
 <details>
-<summary>Expand interface (73 items)</summary>
+<summary>Expand interface (75 items)</summary>
 
 - [ghydra/core/bsim_compare.py:BSimComparisonError] Exception (ValueError subclass) with `.code` (default 'BSIM_COMPARISON_INVALID')
 - [ghydra/core/bsim_compare.py:compare_match] compare_match(selection, target, reference) -> Dict[str, Any] non-mutating BSim comparison report
@@ -54,6 +54,8 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/ida_sync.py:extract_disasm_entry_comment] extract_disasm_entry_comment(payload) -> str extracts entry comments from disasm responses
 - [ghydra/core/ida_sync.py:next_disasm_offset] next_disasm_offset(payload, current_offset) -> Optional[int] follows disasm cursor pagination
 - [ghydra/core/ida_sync.py:cursor_incomplete] cursor_incomplete(payload, current_offset) -> bool detects cancelled, done=False, or stalled pagination cursors
+- [ghydra/core/ida_sync.py:disasm_comment_hydration_incomplete] disasm_comment_hydration_incomplete(payload) -> bool rejects truncated, error, cancelled, or empty disasm hydration replies
+- [ghydra/core/ida_sync.py:normalize_page_payload] normalize_page_payload(payload, *, item_key='data') -> Dict[str, Any] normalizes direct-page, list-of-pages, result-wrapped, and flat row payloads
 - [ghydra/core/ida_sync.py:export_covers] export_covers(state, functions, *, max_functions=None, include_disasm=False) -> bool checks export cache coverage
 - [ghydra/core/ida_sync.py:select_filtered_functions] select_filtered_functions(candidates, wanted, limit) -> List[Dict[str, Any]] resolves exact targets before unambiguous case-insensitive fallbacks
 - [ghydra/core/ida_sync.py:resolve_export_record] resolve_export_record(records, query) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]] resolves exact names/addresses before unambiguous case-insensitive fallbacks
@@ -85,7 +87,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 
 ## Invariants
 <details>
-<summary>Expand invariants (33 items)</summary>
+<summary>Expand invariants (34 items)</summary>
 
 - [ghydra/core/__init__.py:module] Core package modules must remain pure functions with no I/O, network calls, or caller-managed global state so scripts/gen_core.py can embed copies in bridge_mcp_hydra.py
 - [ghydra/core/bsim_compare.py:compare_match] Raises BSimComparisonError('BSIM_COMPARISON_INVALID') unless selection/target/reference are dicts containing dict selection.match, selection.target, reference.snapshot, and dict program/function on both target and snapshot
@@ -106,6 +108,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/ida_sync.py:export_covers] Requires c_complete not be False, requires include_disasm coverage when requested, checks exact case-sensitive name or address subset inclusion when filtered, and checks complete flag or max_functions >= requested limit when unfiltered
 - [ghydra/core/ida_sync.py:verify_binary_identity] Compares MD5/SHA-256 first and otherwise compares full normalized paths (including Ghidra's path field) via normalize_binary_path(), rejecting mismatches with IDA_NOT_SAME_BINARY
 - [ghydra/core/ida_sync.py:tally_ida_mutations] Counts actual per-item error/ok entries and reconciles summary.ok/summary.failed (preserving ok=0); when truncated=True, unverified outcomes are treated as failed rather than assuming full-batch success on RPC 200
+- [ghydra/core/ida_sync.py:disasm_comment_hydration_incomplete,normalize_page_payload] disasm_comment_hydration_incomplete returns True unless payload is a non-truncated, error-free, non-cancelled dict with an explicit comment or non-empty lines; normalize_page_payload normalizes page dicts, result wrappers, and flat record lists without double-unwrapping row dicts
 - [ghydra/core/mission.py:tokens_of] Estimates tokens as max(1, len(text) // 4) so non-None/empty payloads never count as 0 tokens
 - [ghydra/core/mission.py:budget_exhausted] Checks limits strictly in order: calls >= max_calls, tokens >= max_tokens, then elapsed >= max_seconds (when max_seconds is not None)
 - [ghydra/core/mission.py:budget_row] Includes 'max_seconds' in the returned dict only when max_seconds is not None; rounds 'seconds' to 1 decimal place

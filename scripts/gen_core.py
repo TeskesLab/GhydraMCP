@@ -181,6 +181,8 @@ CORE_RENAMES = {
         "extract_disasm_entry_comment": "_core_ida_extract_disasm_entry_comment",
         "next_disasm_offset": "_core_ida_next_disasm_offset",
         "cursor_incomplete": "_core_ida_cursor_incomplete",
+        "disasm_comment_hydration_incomplete": "_core_ida_disasm_comment_hydration_incomplete",
+        "normalize_page_payload": "_core_ida_normalize_page_payload",
         "export_covers": "_core_ida_export_covers",
         "select_filtered_functions": "_core_ida_select_filtered_functions",
         "resolve_export_record": "_core_ida_resolve_export_record",

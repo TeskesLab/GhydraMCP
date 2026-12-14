@@ -860,11 +860,7 @@ class Client:
             {"queries": {"offset": int(offset), "count": int(count), "filter": str(filter_pattern or "")}},
             fetch_full=fetch_full,
         )
-        data = res.get("data")
-        if isinstance(data, list) and data and isinstance(data[0], dict):
-            res["data"] = data[0]
-        elif isinstance(data, dict) and isinstance(data.get("result"), list) and data["result"]:
-            res["data"] = data["result"][0]
+        res["data"] = core_ida_sync.normalize_page_payload(res.get("data"), item_key="data")
         return res
 
     def decompile(
@@ -938,11 +934,11 @@ class Client:
             },
             fetch_full=fetch_full,
         )
-        data = res.get("data")
-        if isinstance(data, list) and data and isinstance(data[0], dict):
-            res["data"] = data[0]
-        elif isinstance(data, dict) and isinstance(data.get("result"), list) and data["result"]:
-            res["data"] = data["result"][0]
+        page = core_ida_sync.normalize_page_payload(res.get("data"), item_key="xrefs")
+        if page.get("error"):
+            err = str(page["error"])
+            raise IDAError(err, code=_classify_error_message(err))
+        res["data"] = page
         return res
 
     def strings(
@@ -1096,7 +1092,15 @@ def _hydrate_ida_signatures(ida_client: Client, ida_funcs: List[Dict[str, Any]])
                 if ea is not None:
                     failed_addrs.add(hex(ea))
             break
-        if not isinstance(res, dict) or not isinstance(res.get("data"), dict) or res.get("truncated") or res["data"].get("truncated"):
+        if (
+            not isinstance(res, dict)
+            or not isinstance(res.get("data"), dict)
+            or res.get("truncated")
+            or res["data"].get("truncated")
+            or res["data"].get("error")
+            or core_ida_sync.cursor_incomplete(res["data"], 0)
+            or not isinstance(res["data"].get("functions"), list)
+        ):
             failed_addrs.update(str(a).lower() for a in chunk)
             for a in chunk:
                 ea = core_ida_sync.parse_ea(a)
@@ -1123,17 +1127,21 @@ def _hydrate_ida_signatures(ida_client: Client, ida_funcs: List[Dict[str, Any]])
             if entry.get("name"):
                 by_name[str(entry["name"])] = proto
             if entry.get("addr"):
-                by_addr[str(entry["addr"]).lower()] = proto
+                raw_addr = str(entry["addr"]).lower()
+                by_addr[raw_addr] = proto
+                ea = core_ida_sync.parse_ea(entry["addr"])
+                if ea is not None:
+                    by_addr[hex(ea)] = proto
     for fn in ida_funcs:
         if not isinstance(fn, dict) or (fn.get("signature") or fn.get("prototype") or fn.get("type")):
             continue
         addr_key = str(fn.get("addr") or fn.get("address") or "").lower()
         name_key = str(fn.get("name") or "")
-        proto = by_addr.get(addr_key) or by_name.get(name_key)
+        addr_ea = core_ida_sync.parse_ea(addr_key)
+        proto = by_addr.get(addr_key) or (by_addr.get(hex(addr_ea)) if addr_ea is not None else None) or by_name.get(name_key)
         if proto:
             fn["prototype"] = proto
             continue
-        addr_ea = core_ida_sync.parse_ea(addr_key)
         if addr_key in failed_addrs or (addr_ea is not None and hex(addr_ea) in failed_addrs) or name_key in failed_names:
             fn["_signature_unknown"] = True
 
@@ -1203,7 +1211,11 @@ def _hydrate_ida_comments(ida_client: Client, pairs: List[Dict[str, Any]]) -> No
         except (IDAError, OSError):
             i_fn["_comment_unknown"] = True
             continue
-        if not isinstance(res, dict) or res.get("data") is None or res.get("truncated") or (isinstance(res.get("data"), dict) and res["data"].get("truncated")):
+        if (
+            not isinstance(res, dict)
+            or res.get("truncated")
+            or core_ida_sync.disasm_comment_hydration_incomplete(res.get("data"))
+        ):
             i_fn["_comment_unknown"] = True
             continue
         cmt = core_ida_sync.extract_disasm_entry_comment(res.get("data"))
@@ -1239,14 +1251,29 @@ def sync_annotations(
     corr = correlate_target(ghidra_info, metadata, health)
 
     ghidra_funcs_resp = ghidra_client.get("functions", params={"limit": int(max_functions)})
+    if isinstance(ghidra_funcs_resp, dict) and not ghidra_funcs_resp.get("success", True):
+        raise IDAError(
+            f"Ghidra /functions failed: {ghidra_funcs_resp.get('error') or 'unknown error'}",
+            code="IDA_ERROR",
+        )
     ghidra_funcs = _unwrap_list_result(ghidra_funcs_resp)
     ida_funcs_resp = ida_client.functions(offset=0, count=int(max_functions), fetch_full=True)
-    if ida_funcs_resp.get("truncated"):
+    ida_page = core_ida_sync.normalize_page_payload(ida_funcs_resp.get("data"), item_key="data")
+    if ida_funcs_resp.get("truncated") or ida_page.get("truncated"):
         raise IDAError(
             "IDA function listing was truncated and could not be fetched in full.",
             code="IDA_TRUNCATED",
         )
-    ida_funcs = _unwrap_list_result(ida_funcs_resp.get("data"))
+    ida_cursor = ida_page.get("cursor")
+    if (
+        (isinstance(ida_cursor, dict) and ida_cursor.get("cancelled") is True)
+        or (core_ida_sync.next_disasm_offset(ida_page, 0) is None and core_ida_sync.cursor_incomplete(ida_page, 0))
+    ):
+        raise IDAError(
+            "IDA function listing returned an incomplete or cancelled cursor.",
+            code="IDA_TRUNCATED",
+        )
+    ida_funcs = _unwrap_list_result(ida_page)
 
     pairs = core_ida_sync.matched_pairs(
         ghidra_funcs, ida_funcs, corr["ghidra_image_base"], corr["ida_image_base"]
@@ -2246,13 +2273,20 @@ def _collect_mcp_export_functions(
             break
         page_count = max(limit, 500) if wanted_set else min(max(limit - len(selected), 1), 1000)
         fn_res = client.functions(offset=offset, count=page_count, fetch_full=True)
-        if fn_res.get("truncated"):
+        fn_page = core_ida_sync.normalize_page_payload(fn_res.get("data"), item_key="data")
+        if fn_res.get("truncated") or fn_page.get("truncated"):
             raise IDAError(
                 "IDA list_funcs page was truncated and full listing could not be fetched.",
                 code="IDA_TRUNCATED",
             )
-        fn_page = fn_res.get("data") if isinstance(fn_res.get("data"), dict) else {}
-        if core_ida_sync.cursor_incomplete(fn_page, offset):
+        fn_cursor = fn_page.get("cursor")
+        if isinstance(fn_cursor, dict) and fn_cursor.get("cancelled") is True:
+            raise IDAError(
+                "IDA list_funcs returned an incomplete or cancelled cursor.",
+                code="IDA_TRUNCATED",
+            )
+        nxt_int = core_ida_sync.next_disasm_offset(fn_page, offset)
+        if nxt_int is None and core_ida_sync.cursor_incomplete(fn_page, offset):
             raise IDAError(
                 "IDA list_funcs returned an incomplete or cancelled cursor.",
                 code="IDA_TRUNCATED",
@@ -2291,15 +2325,6 @@ def _collect_mcp_export_functions(
             elif len(selected) >= limit:
                 break
 
-        nxt = fn_page.get("next_offset")
-        if nxt is not None and not isinstance(nxt, bool):
-            try:
-                nxt_int = int(nxt)
-            except (TypeError, ValueError):
-                nxt_int = None
-        else:
-            nxt_int = None
-
         if not wanted_set and len(selected) >= limit:
             has_more = (nxt_int is not None) or (
                 total_functions is not None and len(selected) < total_functions
@@ -2307,7 +2332,12 @@ def _collect_mcp_export_functions(
             break
         if wanted_set and wanted_set.issubset(exact_matched_targets):
             break
-        if nxt_int is None or nxt_int <= offset or not fn_items:
+        if nxt_int is not None and not fn_items:
+            raise IDAError(
+                "IDA list_funcs returned an empty page before reaching the next offset.",
+                code="IDA_TRUNCATED",
+            )
+        if nxt_int is None:
             has_more = False
             break
         offset = nxt_int
@@ -2598,12 +2628,16 @@ def export_database(
             except IDAError:
                 break
             payload = res.get("data") if isinstance(res.get("data"), dict) else {}
-            if res.get("truncated") or payload.get("truncated"):
+            if res.get("truncated") or payload.get("truncated") or payload.get("error") or core_ida_sync.cursor_incomplete(payload, 0):
                 continue
             entries = payload.get("functions") if isinstance(payload.get("functions"), list) else []
             for entry in entries:
-                if isinstance(entry, dict) and entry.get("addr") and not entry.get("truncated"):
-                    batch_map[str(entry["addr"]).lower()] = entry
+                if not isinstance(entry, dict) or not entry.get("addr") or entry.get("truncated"):
+                    continue
+                asm_entry = entry.get("asm")
+                if isinstance(asm_entry, dict) and (asm_entry.get("truncated") or core_ida_sync.cursor_incomplete(asm_entry, 0)):
+                    continue
+                batch_map[str(entry["addr"]).lower()] = entry
 
         for fn in selected:
             addr = str(fn.get("addr") or "")

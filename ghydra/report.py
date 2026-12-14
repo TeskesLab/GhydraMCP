@@ -221,6 +221,7 @@ def collect_ida(ghidra: Dict[str, Any], request: ReportRequest) -> Dict[str, Any
         fn_next = fn_page["cursor"].get("next")
     fn_trunc = (
         bool(fn_res.get("truncated"))
+        or bool(fn_page.get("truncated"))
         or (fn_next is not None)
         or ida_helper.core_ida_sync.cursor_incomplete(fn_page, 0)
     )

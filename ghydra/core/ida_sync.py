@@ -690,6 +690,70 @@ def cursor_incomplete(payload: Any, current_offset: int) -> bool:
     return False
 
 
+def disasm_comment_hydration_incomplete(payload: Any) -> bool:
+    """Return True when a ``disasm`` hydration payload cannot confirm whether an entry comment exists."""
+    if not isinstance(payload, dict):
+        return True
+    if payload.get("truncated") or payload.get("error"):
+        return True
+    asm_obj = payload.get("asm")
+    if isinstance(asm_obj, dict) and (asm_obj.get("truncated") or asm_obj.get("error")):
+        return True
+    cursor = payload.get("cursor")
+    if isinstance(cursor, dict) and cursor.get("cancelled") is True:
+        return True
+    if payload.get("comment") is not None:
+        return False
+    if isinstance(asm_obj, dict) and asm_obj.get("lines") is not None:
+        lines = asm_obj.get("lines")
+    else:
+        lines = payload.get("lines")
+    if isinstance(lines, list) and len(lines) > 0:
+        return False
+    return True
+
+
+def normalize_page_payload(payload: Any, *, item_key: str = "data") -> Dict[str, Any]:
+    """Normalize single-query ida-pro-mcp page envelopes to a single page dict."""
+    def _is_page_dict(obj: Any) -> bool:
+        if not isinstance(obj, dict):
+            return False
+        if isinstance(obj.get(item_key), list) or isinstance(obj.get("data"), list):
+            return True
+        if any(k in obj for k in ("next_offset", "cursor", "total", "more", "truncated", "error")):
+            return True
+        return False
+
+    raw = payload
+    outer_meta: Dict[str, Any] = {}
+    if isinstance(raw, dict) and "result" in raw and item_key not in raw and not isinstance(raw.get("data"), list):
+        for key in ("truncated", "cursor", "next_offset", "total", "more", "download_url"):
+            if key in raw and raw[key] is not None:
+                outer_meta[key] = raw[key]
+        raw = raw.get("result")
+
+    if isinstance(raw, list):
+        dict_items = [item for item in raw if isinstance(item, dict)]
+        if not dict_items:
+            page: Dict[str, Any] = {item_key: []}
+        elif _is_page_dict(dict_items[0]):
+            page = dict(dict_items[0])
+        else:
+            page = {item_key: dict_items}
+    elif isinstance(raw, dict):
+        page = dict(raw)
+    else:
+        page = {}
+
+    for key, value in outer_meta.items():
+        if key == "truncated":
+            if value:
+                page["truncated"] = True
+        elif key not in page:
+            page[key] = value
+    return page
+
+
 def export_covers(
     state: Dict[str, Any],
     functions: Optional[List[str]],
