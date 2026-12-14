@@ -675,8 +675,9 @@ class Phase2SyncReportAndBridgeTests(unittest.TestCase):
 
     def test_bridge_ida_tool_group_and_mcp_calls(self):
         expected_tools = {
-            "ida_status", "ida_survey", "ida_functions", "ida_decompile",
-            "ida_disasm", "ida_xrefs", "ida_sync", "ida_call",
+            "ida_instances", "ida_status", "ida_survey", "ida_functions",
+            "ida_decompile", "ida_disasm", "ida_xrefs", "ida_strings",
+            "ida_correlate", "ida_sync", "ida_call",
             "ida_export_start", "ida_export_status", "ida_export_read",
         }
         registered = set(bridge.mcp._tool_manager._tools)
@@ -707,10 +708,38 @@ class Phase2SyncReportAndBridgeTests(unittest.TestCase):
                 self.assertIn("return 0", dec_env["result"]["code"])
 
                 call_env = bridge.ida_call.__wrapped__(
-                    tool="echo_typed", tool_arguments='{"count": 7}', ida_port=srv.port
+                    tool="echo_typed", tool_arguments='{"count": "7", "flag": "true"}', ida_port=srv.port
                 )
                 self.assertTrue(call_env["success"])
                 self.assertEqual(7, call_env["result"]["data"]["echo"]["count"])
+                self.assertIs(True, call_env["result"]["data"]["echo"]["flag"])
+
+                inst_env = bridge.ida_instances.__wrapped__()
+                self.assertTrue(inst_env["success"])
+
+                str_env = bridge.ida_strings.__wrapped__(pattern="flag", ida_port=srv.port)
+                self.assertTrue(str_env["success"])
+                self.assertIn("matches", str_env["result"])
+
+                class _CorrGhidra:
+                    def get(self, endpoint, params=None):
+                        return {"success": True, "result": {
+                            "name": "sample.exe", "executablePath": state.input_path,
+                            "executableMD5": state.md5, "imageBase": "0x10000000",
+                        }}
+
+                with mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                        mock.patch.object(bridge, "safe_get", side_effect=lambda p, ep, **kw: _CorrGhidra().get(ep)):
+                    corr_env = bridge.ida_correlate.__wrapped__(ida_addr="0x140001000", ida_port=srv.port)
+                self.assertTrue(corr_env["success"], corr_env)
+                self.assertEqual("0x10001000", corr_env["result"]["translated_ghidra_address"])
+                self.assertIn("Ghidra <-> IDA correlation", bridge.format_ida_result(corr_env))
+
+                survey_text = bridge.format_ida_result({"success": True, "result": {
+                    "metadata": {"module": "hostname.exe", "md5": "abcd"},
+                    "statistics": {"total_functions": 37, "total_strings": 100, "total_segments": 7},
+                }})
+                self.assertIn("Functions: 37  Strings: 100  Segments: 7", survey_text)
 
                 unsafe_env = bridge.ida_call.__wrapped__(
                     tool="py_eval", tool_arguments='{"code": "1"}', ida_port=srv.port
@@ -940,6 +969,22 @@ class Phase3DiskExportTests(unittest.TestCase):
 
                 with self.assertRaises(ValueError):
                     bridge.ida_export_index_resource("../bad")
+
+                # Bridge ida_export_start(backend="idalib", ...) spawns idalib runner and marks job done.
+                fake_bin = os.path.join(tmp, "sample.exe")
+                Path(fake_bin).write_bytes(b"MZ")
+                with mock.patch.object(bridge, "_ida_run_idalib_export", return_value=(3, 0)):
+                    job_res = bridge.ida_export_start.__wrapped__(
+                        backend="idalib", idb_path=fake_bin, job_id="ida-idalib-test"
+                    )
+                    self.assertTrue(job_res["success"], job_res)
+                    deadline_ib = time.time() + 5.0
+                    st = job_res
+                    while st["result"]["status"] == "running" and time.time() < deadline_ib:
+                        time.sleep(0.05)
+                        st = bridge.ida_export_status.__wrapped__(job_id="ida-idalib-test")
+                    self.assertEqual("done", st["result"]["status"])
+                    self.assertEqual(3, st["result"]["functions"])
 
     def test_live_v2_disasm_survey_call_coercion_and_index_rendering(self):
         from ghydra.formatters.table_formatter import TableFormatter

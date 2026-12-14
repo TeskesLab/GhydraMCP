@@ -24,7 +24,7 @@ Optional local integrations connect the
 [x64dbg MCP server](https://github.com/duty1g/x64dbg-mcp-server),
 [ida-pro-mcp](https://github.com/mrexodia/ida-pro-mcp), and
 [Kuna](https://github.com/Noelo-Lab/kuna). The bridge exposes
-**168 tools in 42 namespaces**, grouped into workflow profiles; see the
+**171 tools in 42 namespaces**, grouped into workflow profiles; see the
 [generated catalogue](docs/GHYDRA_TOOLS.md), not a second list here.
 
 **Prefer the CLI** for terminal, scripting, and shell-capable assistants. The

@@ -11,9 +11,9 @@
     "takes_instance": "the tool names a Ghidra instance through its port"
   },
   "counts": {
-    "tools": 168,
+    "tools": 171,
     "namespaces": 42,
-    "with_formatter": 168,
+    "with_formatter": 171,
     "with_reserved_parameter": 0
   },
   "tools": [
@@ -1055,6 +1055,21 @@
       "has_formatter": true
     },
     {
+      "name": "ida_correlate",
+      "namespace": "ida",
+      "group": "ida",
+      "parameters": [
+        "ghidra_addr",
+        "ida_addr",
+        "ida_port",
+        "ida_url",
+        "port"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
       "name": "ida_decompile",
       "namespace": "ida",
       "group": "ida",
@@ -1106,10 +1121,12 @@
       "namespace": "ida",
       "group": "ida",
       "parameters": [
+        "backend",
         "force",
         "functions",
         "ida_port",
         "ida_url",
+        "idb_path",
         "include_disasm",
         "job_id",
         "max_functions"
@@ -1145,12 +1162,37 @@
       "has_formatter": true
     },
     {
+      "name": "ida_instances",
+      "namespace": "ida",
+      "group": "ida",
+      "parameters": [],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
       "name": "ida_status",
       "namespace": "ida",
       "group": "ida",
       "parameters": [
         "ida_port",
         "ida_url"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "ida_strings",
+      "namespace": "ida",
+      "group": "ida",
+      "parameters": [
+        "fetch_full",
+        "ida_port",
+        "ida_url",
+        "limit",
+        "offset",
+        "pattern"
       ],
       "reserved_parameters": [],
       "takes_instance": false,
