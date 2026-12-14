@@ -2940,6 +2940,153 @@ class CodexReviewRegressionTests(unittest.TestCase):
         self.assertIn("0x140001000: name exists", cli_err_text)
         self.assertIn("0x140001100: bad sig", cli_err_text)
 
+    def test_round10_explicit_port_precedence_and_cli_read_overflow_metadata(self):
+        # 1. Explicit port/host override inherited ida.url / GHYDRA_IDA_URL in both CLI & bridge.
+        state_a = _FakeIDAState(module="idb_a.exe", md5="aa" * 16)
+        state_b = _FakeIDAState(module="idb_b.exe", md5="bb" * 16)
+        runner = CliRunner()
+        with _ServerFixture(state_a) as srv_a, _ServerFixture(state_b) as srv_b:
+            url_a = f"http://127.0.0.1:{srv_a.port}/mcp"
+            url_b = f"http://127.0.0.1:{srv_b.port}/mcp"
+            with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1", "GHYDRA_IDA_URL": url_a}, clear=False):
+                # Explicit port beats inherited env URL.
+                c_port, _ = ida_helper.resolve_client(port=srv_b.port)
+                self.assertEqual(url_b, c_port.endpoint)
+
+                # Explicit url still beats explicit port.
+                c_url, _ = ida_helper.resolve_client(port=srv_b.port, url=url_a)
+                self.assertEqual(url_a, c_url.endpoint)
+
+                # Explicit host alone does not fall back to inherited URL on another host.
+                c_host, _ = ida_helper.resolve_client(host="127.0.0.1")
+                self.assertEqual("http://127.0.0.1:13337/mcp", c_host.endpoint)
+
+                # Section config url is also overridden by explicit port, and config port beats env URL.
+                c_cfg_url, _ = ida_helper.resolve_client(section={"enabled": True, "url": url_a}, port=srv_b.port)
+                self.assertEqual(url_b, c_cfg_url.endpoint)
+                c_cfg_port, _ = ida_helper.resolve_client(section={"enabled": True, "port": srv_b.port})
+                self.assertEqual(url_b, c_cfg_port.endpoint)
+
+                # Bridge endpoint selection follows the exact same precedence.
+                with mock.patch.object(bridge, "KUNA_CONFIG_FILE", os.path.join(os.path.dirname(ida_helper.__file__), "__nonexistent_cfg__.json")):
+                    ep_port, _ = bridge._ida_select_endpoint(ida_port=srv_b.port)
+                    self.assertEqual(url_b, ep_port)
+                    ep_url, _ = bridge._ida_select_endpoint(ida_port=srv_b.port, ida_url=url_a)
+                    self.assertEqual(url_a, ep_url)
+
+                # End-to-end CLI invocation with GHYDRA_IDA_URL pointing at srv_a hits srv_b when --ida-port is passed.
+                r_call = runner.invoke(
+                    cli,
+                    ["--json", "ida", "call", "lookup_funcs", "--json-args", '{"queries":"main"}', "--ida-port", str(srv_b.port)],
+                    env={"GHYDRA_IDA": "1", "GHYDRA_IDA_URL": url_a},
+                )
+                self.assertEqual(0, r_call.exit_code, r_call.output)
+                self.assertEqual(0, len(state_a.calls), state_a.calls)
+                self.assertEqual(["lookup_funcs"], [c["tool"] for c in state_b.calls])
+
+        # 2. All CLI read commands preserve `truncated` + `download_url` in JSON & table modes,
+        #    and `xrefs` / `strings` forward `--full`.
+        seen_client_calls = []
+
+        class _OverflowClient:
+            def survey(self, *, detail_level="standard", fetch_full=False):
+                seen_client_calls.append(("survey", fetch_full))
+                return {
+                    "data": {"metadata": {"module": "sample.exe", "md5": "11" * 16}, "statistics": {"total_functions": 1}},
+                    "truncated": True,
+                    "download_url": "/output/cli-r10.json",
+                }
+
+            def functions(self, *, offset=0, count=100, filter_pattern="", fetch_full=False, populated=True):
+                seen_client_calls.append(("functions", fetch_full))
+                data = (
+                    {"data": [{"addr": "0x1", "name": "f0", "size": "0x10"}], "next_offset": 1, "total": 2}
+                    if populated
+                    else {"data": [], "next_offset": None, "total": 0}
+                )
+                return {"data": data, "truncated": True, "download_url": "/output/cli-r10.json"}
+
+            def decompile(self, target, *, include_addresses=True, max_lines=500, offset=0, fetch_full=False):
+                seen_client_calls.append(("decompile", fetch_full))
+                return {
+                    "data": {"addr": "0x1", "code": "int f0(void) { return 0; }", "lines": 1},
+                    "truncated": True,
+                    "download_url": "/output/cli-r10.json",
+                }
+
+            def disasm(self, target, *, max_instructions=200, offset=0, fetch_full=False):
+                seen_client_calls.append(("disasm", fetch_full))
+                return {
+                    "data": {"addr": "0x1", "name": "f0", "asm": {"lines": [{"addr": "0x1", "instruction": "ret"}]}},
+                    "truncated": True,
+                    "download_url": "/output/cli-r10.json",
+                }
+
+            def xrefs(self, target, *, direction="both", xref_type="any", limit=100, offset=0, fetch_full=False, populated=True):
+                seen_client_calls.append(("xrefs", fetch_full))
+                data = (
+                    {"target": target, "xrefs": [{"direction": "to", "type": "code", "addr": "0x2"}]}
+                    if populated
+                    else {"target": target, "xrefs": []}
+                )
+                return {"data": data, "truncated": True, "download_url": "/output/cli-r10.json"}
+
+            def strings(self, *, pattern=".*", limit=100, offset=0, fetch_full=False, populated=True):
+                seen_client_calls.append(("strings", fetch_full))
+                data = (
+                    {"matches": [{"addr": "0x3", "string": "hello"}]}
+                    if populated
+                    else {"matches": []}
+                )
+                return {"data": data, "truncated": True, "download_url": "/output/cli-r10.json"}
+
+        fake_client = _OverflowClient()
+        with mock.patch.dict(os.environ, {}, clear=False), \
+                mock.patch("ghydra.cli.ida._client", return_value=(fake_client, {})):
+            os.environ.pop("GHYDRA_JSON", None)
+            for cmd in (
+                ["ida", "survey"],
+                ["ida", "functions"],
+                ["ida", "decompile", "0x1"],
+                ["ida", "disasm", "0x1"],
+                ["ida", "xrefs", "0x1"],
+                ["ida", "strings"],
+            ):
+                os.environ.pop("GHYDRA_JSON", None)
+                r_tbl = runner.invoke(cli, cmd)
+                self.assertEqual(0, r_tbl.exit_code, f"{cmd} table: {r_tbl.output}")
+                self.assertIn("truncated", r_tbl.output.lower(), f"{cmd}: {r_tbl.output}")
+                self.assertIn("/output/cli-r10.json", r_tbl.output, f"{cmd}: {r_tbl.output}")
+                self.assertIn("--full", r_tbl.output, f"{cmd}: {r_tbl.output}")
+
+                r_json = runner.invoke(cli, ["--json"] + cmd)
+                self.assertEqual(0, r_json.exit_code, f"{cmd} --json: {r_json.output}")
+                parsed = json.loads(r_json.output)
+                self.assertIs(parsed["data"]["truncated"], True, f"{cmd}: {parsed}")
+                self.assertEqual("/output/cli-r10.json", parsed["data"]["download_url"], f"{cmd}: {parsed}")
+
+            # Verify empty listing previews still emit overflow banners in table mode.
+            orig_funcs = fake_client.functions
+            orig_xrefs = fake_client.xrefs
+            orig_strings = fake_client.strings
+            fake_client.functions = lambda **kw: orig_funcs(populated=False, **kw)
+            fake_client.xrefs = lambda t, **kw: orig_xrefs(t, populated=False, **kw)
+            fake_client.strings = lambda **kw: orig_strings(populated=False, **kw)
+            os.environ.pop("GHYDRA_JSON", None)
+            for cmd in (["ida", "functions"], ["ida", "xrefs", "0x1"], ["ida", "strings"]):
+                r_empty = runner.invoke(cli, cmd)
+                self.assertEqual(0, r_empty.exit_code, f"empty {cmd}: {r_empty.output}")
+                self.assertIn("/output/cli-r10.json", r_empty.output, f"empty {cmd}: {r_empty.output}")
+                self.assertIn("--full", r_empty.output, f"empty {cmd}: {r_empty.output}")
+
+            # Verify `--full` forwards `fetch_full=True` on `xrefs` and `strings`.
+            r_xf = runner.invoke(cli, ["ida", "xrefs", "0x1", "--full"])
+            self.assertEqual(0, r_xf.exit_code, r_xf.output)
+            r_st = runner.invoke(cli, ["ida", "strings", "--full"])
+            self.assertEqual(0, r_st.exit_code, r_st.output)
+            self.assertIn(("xrefs", True), seen_client_calls)
+            self.assertIn(("strings", True), seen_client_calls)
+
 
 if __name__ == "__main__":
     unittest.main()

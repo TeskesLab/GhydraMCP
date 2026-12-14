@@ -11684,12 +11684,20 @@ def _ida_settings() -> dict:
         enabled = False
 
     host = str(section.get("host") or os.environ.get("GHYDRA_IDA_HOST") or _IDA_DEFAULT_HOST)
-    raw_port = section.get("port") or os.environ.get("GHYDRA_IDA_PORT") or 0
+    cfg_raw_port = section.get("port")
     try:
-        port = int(raw_port)
+        cfg_port = int(cfg_raw_port) if cfg_raw_port else 0
     except (TypeError, ValueError):
-        port = 0
-    url = str(section.get("url") or os.environ.get("GHYDRA_IDA_URL") or "").strip()
+        cfg_port = 0
+    env_raw_port = os.environ.get("GHYDRA_IDA_PORT")
+    try:
+        env_port = int(env_raw_port) if env_raw_port else 0
+    except (TypeError, ValueError):
+        env_port = 0
+    port = cfg_port if cfg_port else env_port
+    cfg_url = str(section.get("url") or "").strip()
+    env_url = "" if cfg_port else str(os.environ.get("GHYDRA_IDA_URL") or "").strip()
+    url = cfg_url or env_url
 
     allow_remote = (
         _kuna_truthy(section["allow_remote"])
@@ -11930,13 +11938,20 @@ def _ida_select_endpoint(ida_port: int | None = None, ida_url: str = "") -> tupl
         )
     allow_remote = bool(settings["allow_remote"])
     allow_unsafe = bool(settings["allow_unsafe"])
-    eff_url = (ida_url or settings["url"] or "").strip()
-    eff_port = int(ida_port if ida_port else (settings["port"] or 0))
-    if eff_url:
-        return _ida_validate_url(eff_url, allow_remote=allow_remote, allow_unsafe=allow_unsafe), settings
-    if eff_port:
+    explicit_url = (ida_url or "").strip()
+    explicit_port = int(ida_port) if ida_port else 0
+    cfg_url = (settings["url"] or "").strip()
+    cfg_port = int(settings["port"] or 0)
+    if explicit_url:
+        return _ida_validate_url(explicit_url, allow_remote=allow_remote, allow_unsafe=allow_unsafe), settings
+    if explicit_port:
         host = _ida_connectable_host(settings["host"])
-        return _ida_validate_url(_core_ida_format_endpoint_url(host, eff_port), allow_remote=allow_remote, allow_unsafe=allow_unsafe), settings
+        return _ida_validate_url(_core_ida_format_endpoint_url(host, explicit_port), allow_remote=allow_remote, allow_unsafe=allow_unsafe), settings
+    if cfg_url:
+        return _ida_validate_url(cfg_url, allow_remote=allow_remote, allow_unsafe=allow_unsafe), settings
+    if cfg_port:
+        host = _ida_connectable_host(settings["host"])
+        return _ida_validate_url(_core_ida_format_endpoint_url(host, cfg_port), allow_remote=allow_remote, allow_unsafe=allow_unsafe), settings
     instances = _ida_discover_instances(allow_remote=allow_remote)
     if not instances:
         raise _IdaFailure("No running ida-pro-mcp instances found; pass ida_port or ida_url.", "IDA_MISSING")

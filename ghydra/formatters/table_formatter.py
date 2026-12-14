@@ -1973,6 +1973,12 @@ class TableFormatter(BaseFormatter):
         if not isinstance(payload, dict):
             payload = {"value": payload}
 
+        def _overflow_banner() -> str | None:
+            if payload.get("truncated"):
+                dl = f" ({escape(str(payload['download_url']))})" if payload.get("download_url") else ""
+                return f"[yellow]truncated{dl}; re-run with --full[/yellow]"
+            return None
+
         if kind == "instances":
             instances = payload.get("instances") or []
             if not instances:
@@ -2038,6 +2044,8 @@ class TableFormatter(BaseFormatter):
                 ))
             if payload.get("_note"):
                 lines.append(f"[yellow]{escape(str(payload['_note']))}[/yellow]")
+            if (banner := _overflow_banner()):
+                lines.append(banner)
             return self._capture("\n".join(lines)) + "\n" + self._capture(
                 Syntax(json.dumps(payload, ensure_ascii=False, indent=2), "json", background_color="default", word_wrap=True)
             )
@@ -2045,7 +2053,10 @@ class TableFormatter(BaseFormatter):
         if kind == "functions":
             items = payload.get("data") or []
             if not items:
-                return self._capture("[yellow]No IDA functions matched[/yellow]")
+                out = self._capture("[yellow]No IDA functions matched[/yellow]")
+                if (banner := _overflow_banner()):
+                    out += "\n" + self._capture(banner)
+                return out
             title = f"IDA Functions ({len(items)}"
             if payload.get("total") is not None:
                 title += f" of {payload['total']}"
@@ -2063,6 +2074,8 @@ class TableFormatter(BaseFormatter):
             out = self._capture(table)
             if payload.get("next_offset") is not None:
                 out += "\n" + self._capture(f"[dim]Next offset: {payload['next_offset']}[/dim]")
+            if (banner := _overflow_banner()):
+                out += "\n" + self._capture(banner)
             return out
 
         if kind == "decompile":
@@ -2075,6 +2088,8 @@ class TableFormatter(BaseFormatter):
                 header += "  [yellow](truncated)[/yellow]"
             code = str(payload.get("code") or "")
             out = self._capture(header)
+            if (banner := _overflow_banner()):
+                out += "\n" + self._capture(banner)
             if code:
                 out += "\n" + self._capture(Syntax(code, "c", theme="monokai", line_numbers=False, word_wrap=False))
             return out
@@ -2087,15 +2102,23 @@ class TableFormatter(BaseFormatter):
             header = f"[cyan]IDA disassembly:[/cyan] {escape(str(addr))}"
             if name:
                 header += f" ({escape(str(name))})"
+            if payload.get("truncated"):
+                header += "  [yellow](truncated)[/yellow]"
             lines = ida_helper.format_disasm_lines(payload)
             body = "\n".join(escape(line) for line in lines) if lines else escape(json.dumps(payload, indent=2))
-            return self._capture(header) + "\n" + self._capture(body)
+            out = self._capture(header) + "\n" + self._capture(body)
+            if (banner := _overflow_banner()):
+                out += "\n" + self._capture(banner)
+            return out
 
         if kind == "xrefs":
             items = payload.get("xrefs") or payload.get("data") or []
             target = payload.get("addr") or payload.get("resolved_addr") or payload.get("target") or "?"
             if not items:
-                return self._capture(f"[yellow]No xrefs for {escape(str(target))}[/yellow]")
+                out = self._capture(f"[yellow]No xrefs for {escape(str(target))}[/yellow]")
+                if (banner := _overflow_banner()):
+                    out += "\n" + self._capture(banner)
+                return out
             table = Table(title=f"IDA Cross-References ({escape(str(target))})", show_lines=False)
             table.add_column("Direction", style="yellow", no_wrap=True)
             table.add_column("Type", style="dim", no_wrap=True)
@@ -2110,12 +2133,18 @@ class TableFormatter(BaseFormatter):
                     escape(str(xr.get("addr", xr.get("from", "?")))),
                     escape(str(fn_label or "")),
                 )
-            return self._capture(table)
+            out = self._capture(table)
+            if (banner := _overflow_banner()):
+                out += "\n" + self._capture(banner)
+            return out
 
         if kind == "strings":
             matches = payload.get("matches") or []
             if not matches:
-                return self._capture("[yellow]No matching IDA strings[/yellow]")
+                out = self._capture("[yellow]No matching IDA strings[/yellow]")
+                if (banner := _overflow_banner()):
+                    out += "\n" + self._capture(banner)
+                return out
             table = Table(title=f"IDA Strings ({len(matches)})", show_lines=False)
             table.add_column("Address", style="cyan", no_wrap=True)
             table.add_column("String", style="green", overflow="fold")
@@ -2124,7 +2153,10 @@ class TableFormatter(BaseFormatter):
                     escape(str(match.get("addr", "?"))),
                     escape(str(match.get("string", ""))),
                 )
-            return self._capture(table)
+            out = self._capture(table)
+            if (banner := _overflow_banner()):
+                out += "\n" + self._capture(banner)
+            return out
 
         if kind == "correlate":
             lines = [

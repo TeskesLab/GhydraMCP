@@ -281,13 +281,21 @@ def resolve_config(section: Optional[dict] = None) -> Dict[str, Any]:
         source = "default"
 
     host = str(settings.get("host") or os.environ.get(ENV_HOST) or DEFAULT_HOST)
-    raw_port = settings.get("port") or os.environ.get(ENV_PORT) or 0
+    cfg_raw_port = settings.get("port")
     try:
-        port = int(raw_port)
+        cfg_port = int(cfg_raw_port) if cfg_raw_port else 0
     except (TypeError, ValueError):
-        port = 0
+        cfg_port = 0
+    env_raw_port = os.environ.get(ENV_PORT)
+    try:
+        env_port = int(env_raw_port) if env_raw_port else 0
+    except (TypeError, ValueError):
+        env_port = 0
+    port = cfg_port if cfg_port else env_port
 
-    url = str(settings.get("url") or os.environ.get(ENV_URL) or "").strip()
+    cfg_url = str(settings.get("url") or "").strip()
+    env_url = "" if cfg_port else str(os.environ.get(ENV_URL) or "").strip()
+    url = cfg_url or env_url
 
     if "allow_remote" in settings and settings["allow_remote"] is not None:
         allow_remote = truthy(settings["allow_remote"])
@@ -1532,16 +1540,19 @@ def resolve_client(
     settings = resolve_config(section)
     require_enabled(settings)
 
-    eff_url = (url or settings.get("url") or "").strip()
-    eff_port = int(port if port else (settings.get("port") or 0))
-    eff_host = str(host or settings.get("host") or DEFAULT_HOST)
+    explicit_url = (url or "").strip()
+    explicit_port = int(port) if port else 0
+    explicit_host = (host or "").strip()
+    cfg_url = (settings.get("url") or "").strip()
+    cfg_port = int(settings.get("port") or 0)
+    eff_host = str(explicit_host or settings.get("host") or DEFAULT_HOST)
     allow_remote = bool(settings.get("allow_remote"))
     allow_unsafe = bool(settings.get("allow_unsafe"))
 
-    if eff_url:
+    if explicit_url:
         return (
             Client(
-                url=eff_url,
+                url=explicit_url,
                 timeout=timeout,
                 allow_remote=allow_remote,
                 allow_unsafe=allow_unsafe,
@@ -1549,11 +1560,46 @@ def resolve_client(
             settings,
         )
 
-    if eff_port:
+    if explicit_port:
         return (
             Client(
                 host=eff_host,
-                port=eff_port,
+                port=explicit_port,
+                timeout=timeout,
+                allow_remote=allow_remote,
+                allow_unsafe=allow_unsafe,
+            ),
+            settings,
+        )
+
+    if explicit_host:
+        return (
+            Client(
+                host=explicit_host,
+                port=cfg_port or DEFAULT_PORT,
+                timeout=timeout,
+                allow_remote=allow_remote,
+                allow_unsafe=allow_unsafe,
+            ),
+            settings,
+        )
+
+    if cfg_url:
+        return (
+            Client(
+                url=cfg_url,
+                timeout=timeout,
+                allow_remote=allow_remote,
+                allow_unsafe=allow_unsafe,
+            ),
+            settings,
+        )
+
+    if cfg_port:
+        return (
+            Client(
+                host=eff_host,
+                port=cfg_port,
                 timeout=timeout,
                 allow_remote=allow_remote,
                 allow_unsafe=allow_unsafe,

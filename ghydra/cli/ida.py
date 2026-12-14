@@ -66,6 +66,20 @@ def _emit(ctx, kind: str, data: Any) -> None:
     click.echo(text)
 
 
+def _attach_overflow(
+    payload: Any,
+    res: Dict[str, Any],
+    *,
+    always_truncated: bool = False,
+) -> Dict[str, Any]:
+    out = dict(payload) if isinstance(payload, dict) else {"value": payload}
+    if always_truncated or res.get("truncated"):
+        out["truncated"] = bool(res.get("truncated"))
+    if res.get("download_url"):
+        out["download_url"] = res["download_url"]
+    return out
+
+
 def _fail(ctx, exc: Exception) -> None:
     code = getattr(exc, "code", "") or ""
     prefix = f"Error [{code}]" if code else "Error"
@@ -162,7 +176,7 @@ def ida_survey(ctx, detail: str, full: bool, ida_host: str, ida_port: int, ida_u
     try:
         client, _ = _client(ctx, host=ida_host, port=ida_port, url=ida_url, timeout=120.0)
         res = client.survey(detail_level=detail, fetch_full=full)
-        _emit(ctx, "survey", res.get("data") or {})
+        _emit(ctx, "survey", _attach_overflow(res.get("data") or {}, res))
     except ida_helper.IDAError as exc:
         _fail(ctx, exc)
 
@@ -193,7 +207,7 @@ def ida_functions(
             filter_pattern=filter_pattern,
             fetch_full=full,
         )
-        _emit(ctx, "functions", res.get("data") or {})
+        _emit(ctx, "functions", _attach_overflow(res.get("data") or {}, res))
     except ida_helper.IDAError as exc:
         _fail(ctx, exc)
 
@@ -227,9 +241,8 @@ def ida_decompile(
             offset=offset,
             fetch_full=full,
         )
-        data = dict(res.get("data") or {}) if isinstance(res.get("data"), dict) else {"value": res.get("data")}
-        data["truncated"] = bool(res.get("truncated"))
-        _emit(ctx, "decompile", data)
+        raw = res.get("data")
+        _emit(ctx, "decompile", _attach_overflow({} if raw is None else raw, res, always_truncated=True))
     except ida_helper.IDAError as exc:
         _fail(ctx, exc)
 
@@ -260,7 +273,7 @@ def ida_disasm(
             offset=offset,
             fetch_full=full,
         )
-        _emit(ctx, "disasm", res.get("data") or {})
+        _emit(ctx, "disasm", _attach_overflow(res.get("data") or {}, res))
     except ida_helper.IDAError as exc:
         _fail(ctx, exc)
 
@@ -284,6 +297,7 @@ def ida_disasm(
 )
 @click.option("--limit", type=int, default=100, show_default=True, help="Maximum xrefs.")
 @click.option("--offset", type=int, default=0, show_default=True, help="Pagination offset.")
+@click.option("--full", is_flag=True, help="Fetch overflow JSON if truncated.")
 @click.pass_context
 def ida_xrefs(
     ctx,
@@ -292,6 +306,7 @@ def ida_xrefs(
     xref_type: str,
     limit: int,
     offset: int,
+    full: bool,
     ida_host: str,
     ida_port: int,
     ida_url: str,
@@ -305,8 +320,9 @@ def ida_xrefs(
             xref_type=xref_type,
             limit=limit,
             offset=offset,
+            fetch_full=full,
         )
-        _emit(ctx, "xrefs", res.get("data") or {})
+        _emit(ctx, "xrefs", _attach_overflow(res.get("data") or {}, res))
     except ida_helper.IDAError as exc:
         _fail(ctx, exc)
 
@@ -316,12 +332,14 @@ def ida_xrefs(
 @click.option("--pattern", default=".*", show_default=True, help="Case-insensitive regex.")
 @click.option("--limit", type=int, default=100, show_default=True, help="Maximum matches.")
 @click.option("--offset", type=int, default=0, show_default=True, help="Pagination offset.")
+@click.option("--full", is_flag=True, help="Fetch overflow JSON if truncated.")
 @click.pass_context
 def ida_strings(
     ctx,
     pattern: str,
     limit: int,
     offset: int,
+    full: bool,
     ida_host: str,
     ida_port: int,
     ida_url: str,
@@ -329,8 +347,8 @@ def ida_strings(
     """Search strings cached in the open IDA database."""
     try:
         client, _ = _client(ctx, host=ida_host, port=ida_port, url=ida_url)
-        res = client.strings(pattern=pattern, limit=limit, offset=offset)
-        _emit(ctx, "strings", res.get("data") or {})
+        res = client.strings(pattern=pattern, limit=limit, offset=offset, fetch_full=full)
+        _emit(ctx, "strings", _attach_overflow(res.get("data") or {}, res))
     except ida_helper.IDAError as exc:
         _fail(ctx, exc)
 
