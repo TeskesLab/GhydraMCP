@@ -799,11 +799,9 @@ The plugin itself is OS-independent (the Java has no path or shell assumptions).
 Python side is where the platform shows:
 
 - **The bridge is a single file with inline dependencies** (PEP 723), so `uv run
-  bridge_mcp_hydra.py` installs what it needs. The header must carry the same
-  `pydantic<2.14` ceiling as `pyproject.toml`: measured with uv 0.10.10, a fresh
-  resolve picks pydantic 2.14.1 and `import mcp.server.fastmcp` dies with "cannot
-  import name 'eval_type_backport'". The two places drift apart easily — check both
-  when a dependency changes.
+  bridge_mcp_hydra.py` installs what it needs. Keep its `mcp` version specifier
+  aligned with `pyproject.toml` — the two places drift apart easily, so check
+  both when a dependency changes.
 - **On NixOS, `uv` cannot install its own managed Python** inside a `nix-shell`: it
   downloads the interpreter and then reports "Python interpreter not found". Use the
   nix-provided one: `nix-shell -p uv python3 --run 'uv run --script --python python3
