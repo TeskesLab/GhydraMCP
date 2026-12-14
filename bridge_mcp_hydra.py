@@ -4339,6 +4339,19 @@ def format_ida_result(response: dict, **kwargs) -> str:
             f"  Hex-Rays ready: {health.get('hexrays_ready')}",
         ])
 
+    if "artifact" in result and "text" in result:
+        header = f"IDA export {result.get('artifact')} ({result.get('function') or result.get('digest')})"
+        if result.get("truncated"):
+            header += " [truncated]"
+        return f"{header}\n\n{result.get('text') or ''}"
+
+    if "digest" in result and "reused" in result:
+        return "\n".join([
+            f"IDA export {result.get('digest')} (status: {result.get('status', 'done')})",
+            f"  Directory: {result.get('dir')}",
+            f"  Functions: {result.get('functions', 0)} (reused: {result.get('reused')})",
+        ])
+
     return json.dumps(result, indent=2, default=str)
 
 
@@ -5423,6 +5436,9 @@ FORMATTERS = {
     "ida_xrefs": format_ida_result,
     "ida_sync": format_ida_result,
     "ida_call": format_ida_result,
+    "ida_export_start": format_ida_result,
+    "ida_export_status": format_ida_result,
+    "ida_export_read": format_ida_result,
     "inspect_address": format_address_context,
     "inspect_target": format_triage,
     "headless_start": format_headless,
@@ -11733,6 +11749,468 @@ def ida_call(tool: str, tool_arguments: IdaArguments | None = None,
         return {"success": True, "result": res}
     except _IdaFailure as exc:
         return _ida_error(str(exc), code=exc.code)
+
+
+# ================= IDA Pro persistent exports & resources =================
+
+_IDA_DIGEST_RE = re.compile(r"^[0-9a-f]{12}$")
+_IDA_JOBS: Dict[str, dict] = {}
+_IDA_JOBS_LOCK = Lock()
+
+
+def _ida_export_root() -> str:
+    base = (os.environ.get("GHYDRA_STATE_DIR") or "").strip() or os.path.join(
+        os.path.expanduser("~"), ".ghydra"
+    )
+    return os.path.join(base, "ida")
+
+
+def _ida_export_digest(binary_path: str, *, md5: str = "") -> str:
+    clean_md5 = str(md5 or "").strip().lower()
+    if clean_md5:
+        return hashlib.sha256(clean_md5.encode("utf-8")).hexdigest()[:12]
+    path = os.path.abspath(os.path.expanduser(str(binary_path or "")))
+    try:
+        mtime = os.path.getmtime(path)
+    except OSError:
+        mtime = 0.0
+    return hashlib.sha256(f"{path}|{mtime}".encode("utf-8")).hexdigest()[:12]
+
+
+def _ida_safe_slug(name: str, addr: str = "") -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "").strip()).strip("._-")
+    if not cleaned or cleaned in (".", ".."):
+        addr_clean = re.sub(r"[^A-Za-z0-9_]+", "_", str(addr or "0").strip()) or "0"
+        return f"fn_{addr_clean}"
+    return cleaned
+
+
+def _ida_index_records(directory: str) -> list:
+    index_path = os.path.join(directory, "index.jsonl")
+    try:
+        with open(index_path, "r", encoding="utf-8") as handle:
+            lines = handle.read().splitlines(keepends=True)
+    except OSError:
+        return []
+    records = []
+    for line in lines:
+        if not line.endswith("\n"):
+            continue
+        text = line.strip()
+        if not text:
+            continue
+        try:
+            obj = json.loads(text)
+        except ValueError:
+            continue
+        if isinstance(obj, dict):
+            records.append(obj)
+    return records
+
+
+def _ida_read_export_meta(directory: str) -> dict:
+    try:
+        with open(os.path.join(directory, ".ghydra.json"), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return {}
+    return data if isinstance(data, dict) else {}
+
+
+def _ida_export_state(directory: str) -> Optional[dict]:
+    if not os.path.isdir(directory):
+        return None
+    if os.path.isfile(os.path.join(directory, ".streaming")):
+        return None
+    records = _ida_index_records(directory)
+    if not records:
+        return None
+    meta = _ida_read_export_meta(directory)
+    return {
+        "dir": directory,
+        "digest": os.path.basename(directory),
+        "binary": meta.get("binary") or "",
+        "md5": meta.get("md5") or "",
+        "backend": meta.get("backend") or "mcp",
+        "functions": len(records),
+        "failed": int(meta.get("failed") or 0),
+        "filtered": bool(meta.get("filtered")),
+        "names": [str(r.get("name") or r.get("addr") or "") for r in records],
+    }
+
+
+def _ida_list_exports() -> list:
+    root = _ida_export_root()
+    if not os.path.isdir(root):
+        return []
+    exports = []
+    for name in sorted(os.listdir(root)):
+        if not _IDA_DIGEST_RE.match(name):
+            continue
+        directory = os.path.join(root, name)
+        if not os.path.isdir(directory):
+            continue
+        streaming = os.path.isfile(os.path.join(directory, ".streaming"))
+        records = _ida_index_records(directory)
+        if not records and not streaming:
+            continue
+        meta = _ida_read_export_meta(directory)
+        exports.append({
+            "digest": name,
+            "dir": directory,
+            "binary": meta.get("binary") or "",
+            "md5": meta.get("md5") or "",
+            "backend": meta.get("backend") or "mcp",
+            "functions": len(records),
+            "failed": int(meta.get("failed") or 0),
+            "filtered": bool(meta.get("filtered")),
+            "streaming": streaming,
+        })
+    return exports
+
+
+def _ida_export_dir_for(directory_or_digest: str) -> str:
+    raw = str(directory_or_digest or "").strip()
+    if not raw:
+        raise _IdaFailure("Export digest or directory path is required.", "IDA_NOT_FOUND")
+    if _IDA_DIGEST_RE.match(raw):
+        candidate = os.path.join(_ida_export_root(), raw)
+        if os.path.isdir(candidate):
+            return candidate
+        raise _IdaFailure(f"IDA export {raw!r} was not found.", "IDA_NOT_FOUND")
+    candidate = os.path.abspath(os.path.expanduser(raw))
+    if os.path.isdir(candidate):
+        return candidate
+    raise _IdaFailure(f"IDA export {raw!r} does not exist.", "IDA_NOT_FOUND")
+
+
+def _ida_safe_export_read(directory: str, filename: str, max_bytes: int = 0) -> tuple[str, bool]:
+    root_real = os.path.realpath(directory)
+    target_real = os.path.realpath(os.path.join(root_real, filename))
+    if not (target_real == root_real or target_real.startswith(root_real + os.sep)):
+        raise _IdaFailure(f"Refusing path outside IDA export root: {filename!r}.", "IDA_ERROR")
+    if not os.path.isfile(target_real):
+        raise _IdaFailure(f"Export file {filename!r} is missing.", "IDA_NOT_FOUND")
+    with open(target_real, "rb") as handle:
+        raw = handle.read()
+    truncated = bool(max_bytes and len(raw) > max_bytes)
+    chunk = raw[:max_bytes] if max_bytes and truncated else raw
+    return chunk.decode("utf-8", errors="replace"), truncated
+
+
+def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary: str,
+                        md5: str, wanted: list, max_functions: int,
+                        include_disasm: bool) -> tuple[int, int]:
+    fn_res = _ida_call_tool(
+        endpoint, "list_funcs",
+        {"queries": {"offset": 0, "count": int(max_functions), "filter": ""}},
+        allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+    )
+    pages = _ida_unwrap_list(fn_res.get("data"))
+    fn_items = _ida_unwrap_list(pages[0] if pages else fn_res.get("data"))
+    wanted_set = set(wanted)
+    os.makedirs(dest, exist_ok=True)
+    marker = os.path.join(dest, ".streaming")
+    with open(marker, "w", encoding="utf-8") as handle:
+        handle.write("streaming\n")
+    records = []
+    failed = 0
+    seen_slugs = set()
+    try:
+        for fn in fn_items:
+            addr = str(fn.get("addr") or "")
+            name = str(fn.get("name") or addr)
+            if wanted_set and name not in wanted_set and addr not in wanted_set:
+                continue
+            slug = _ida_safe_slug(name, addr)
+            if slug in seen_slugs:
+                slug = f"{slug}_{len(records)}"
+            seen_slugs.add(slug)
+            file_c = f"{slug}.c"
+            try:
+                dec = _ida_call_tool(
+                    endpoint, "decompile",
+                    {"addr": addr, "include_addresses": True, "max_lines": 500, "offset": 0},
+                    allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+                    fetch_full=True,
+                )
+                code = str((dec.get("data") or {}).get("code") or "") if isinstance(dec.get("data"), dict) else ""
+                if code:
+                    with open(os.path.join(dest, file_c), "w", encoding="utf-8") as ch:
+                        ch.write(code + ("\n" if not code.endswith("\n") else ""))
+                else:
+                    file_c = None
+                    failed += 1
+            except _IdaFailure:
+                file_c = None
+                failed += 1
+            file_asm = None
+            if include_disasm:
+                try:
+                    dis = _ida_call_tool(
+                        endpoint, "disasm",
+                        {"addr": addr, "max_instructions": 200, "offset": 0},
+                        allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+                        fetch_full=True,
+                    )
+                    lines = (dis.get("data") or {}).get("lines") if isinstance(dis.get("data"), dict) else []
+                    if lines:
+                        file_asm = f"{slug}.asm"
+                        with open(os.path.join(dest, file_asm), "w", encoding="utf-8") as ah:
+                            ah.write("\n".join(str(line) for line in lines) + "\n")
+                except _IdaFailure:
+                    file_asm = None
+            records.append({
+                "addr": addr, "name": name, "slug": slug,
+                "file_c": file_c, "file_asm": file_asm,
+            })
+        with open(os.path.join(dest, "index.jsonl"), "w", encoding="utf-8") as ih:
+            for rec in records:
+                ih.write(json.dumps(rec) + "\n")
+        readme_lines = [
+            f"# IDA Export — {os.path.basename(source_binary) or 'database'}",
+            "", f"- Binary: `{source_binary}`", f"- MD5: `{md5 or 'unknown'}`",
+            f"- Backend: `mcp`", f"- Exported functions: `{len(records)}` (failed: `{failed}`)",
+        ]
+        with open(os.path.join(dest, "README.md"), "w", encoding="utf-8") as rh:
+            rh.write("\n".join(readme_lines) + "\n")
+        with open(os.path.join(dest, ".ghydra.json"), "w", encoding="utf-8") as mh:
+            json.dump({
+                "binary": source_binary, "md5": md5, "backend": "mcp",
+                "created": time.time(), "failed": failed, "filtered": bool(wanted),
+            }, mh, indent=2)
+    finally:
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+    return len(records), failed
+
+
+@mcp.tool()
+@text_output
+def ida_export_start(functions: str | None = None, max_functions: int = 500,
+                     include_disasm: bool = True, force: bool = False,
+                     ida_port: int | None = None, ida_url: str = "",
+                     job_id: str | None = None) -> dict:
+    """Export the open IDA database to a persistent directory bundle in background.
+
+    Writes ``index.jsonl``, per-function ``.c`` and ``.asm`` files, ``README.md``,
+    and ``.ghydra.json`` under ``~/.ghydra/ida/<digest>/`` and serves them via
+    ``ida://export/<digest>/...`` MCP resources. Reuses complete matching exports
+    unless ``force=True``.
+
+    Args:
+        functions: Optional comma-separated function names/addresses to export
+        max_functions: Maximum functions to export (default: 500)
+        include_disasm: Also export per-function disassembly (default: True)
+        force: Re-export even if a matching cached export exists (default: False)
+        ida_port: Optional explicit ida-pro-mcp port
+        ida_url: Optional explicit ida-pro-mcp /mcp URL
+        job_id: Optional job identifier
+
+    Returns:
+        dict: Export job status, digest, directory, and reuse flag
+    """
+    try:
+        endpoint, settings = _ida_select_endpoint(ida_port, ida_url)
+        health = _ida_call_tool(
+            endpoint, "server_health", {},
+            allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+        ).get("data") or {}
+        meta = _ida_read_resource(endpoint, "ida://idb/metadata") or {}
+        source_binary = str(meta.get("path") or (health.get("input_path") if isinstance(health, dict) else "") or "ida")
+        md5 = str(meta.get("md5") or "").strip().lower()
+        digest = _ida_export_digest(source_binary, md5=md5)
+        dest = os.path.join(_ida_export_root(), digest)
+        wanted = [p.strip() for p in str(functions or "").split(",") if p.strip()]
+
+        state = None if force else _ida_export_state(dest)
+        covers = bool(state and (not state["filtered"] or (wanted and set(wanted).issubset(set(state["names"])))))
+        identifier = job_id or ("ida-" + hashlib.sha256(f"{digest}|{time.time()}".encode("utf-8")).hexdigest()[:8])
+        if covers and state:
+            job = {
+                "id": identifier, "digest": digest, "dir": dest, "binary": source_binary,
+                "status": "done", "reused": True, "functions": state["functions"],
+                "failed": state["failed"], "started_at": time.time(), "finished_at": time.time(),
+            }
+            with _IDA_JOBS_LOCK:
+                _IDA_JOBS[identifier] = job
+            return {"success": True, "result": dict(job)}
+
+        job = {
+            "id": identifier, "digest": digest, "dir": dest, "binary": source_binary,
+            "status": "running", "reused": False, "functions": 0, "failed": 0,
+            "started_at": time.time(), "finished_at": None, "error": None,
+        }
+        with _IDA_JOBS_LOCK:
+            _IDA_JOBS[identifier] = job
+
+        def _worker():
+            try:
+                count, failed = _ida_run_mcp_export(
+                    endpoint, settings, dest, source_binary, md5,
+                    wanted, max_functions, include_disasm,
+                )
+                with _IDA_JOBS_LOCK:
+                    job["status"] = "done"
+                    job["functions"] = count
+                    job["failed"] = failed
+                    job["finished_at"] = time.time()
+            except Exception as exc:  # noqa: BLE001
+                with _IDA_JOBS_LOCK:
+                    job["status"] = "failed"
+                    job["error"] = str(exc)
+                    job["finished_at"] = time.time()
+
+        threading.Thread(target=_worker, daemon=True).start()
+        return {"success": True, "result": dict(job)}
+    except _IdaFailure as exc:
+        return _ida_error(str(exc), code=exc.code)
+
+
+@mcp.tool()
+@text_output
+def ida_export_status(job_id: str | None = None) -> dict:
+    """Check IDA export jobs or cached exports on disk.
+
+    Args:
+        job_id: Specific background job ID from ida_export_start (optional)
+
+    Returns:
+        dict: Job status record or list of all jobs and cached disk exports
+    """
+    with _IDA_JOBS_LOCK:
+        if job_id:
+            job = _IDA_JOBS.get(job_id)
+            if job is None:
+                return _ida_error(f"Unknown IDA export job {job_id!r}.", code="IDA_NOT_FOUND")
+            return {"success": True, "result": dict(job)}
+        jobs = [dict(j) for j in _IDA_JOBS.values()]
+    return {"success": True, "result": {"jobs": jobs, "exports": _ida_list_exports()}}
+
+
+@mcp.tool()
+@text_output
+def ida_export_read(directory_or_digest: str, function: str | None = None,
+                    artifact: str = "c", max_bytes: int = 40000) -> dict:
+    """Read an artifact (C pseudocode, ASM, index, or README) from an IDA export.
+
+    Args:
+        directory_or_digest: 12-hex export digest or directory path
+        function: Function name or address (required for 'c' or 'asm')
+        artifact: Artifact kind ('c', 'asm', 'index', or 'readme')
+        max_bytes: Maximum bytes to return (default: 40000)
+
+    Returns:
+        dict: Artifact content, function metadata, and truncation status
+    """
+    art = str(artifact or "c").strip().lower()
+    if art not in ("c", "asm", "index", "readme"):
+        return _ida_error(f"Unsupported artifact {artifact!r}; expected c, asm, index, or readme.", code="IDA_ERROR")
+    limit = max(1, int(max_bytes or 40000))
+    try:
+        directory = _ida_export_dir_for(directory_or_digest)
+        records = _ida_index_records(directory)
+        if art == "index":
+            return {"success": True, "result": {"digest": os.path.basename(directory), "artifact": "index", "total": len(records), "records": records}}
+        if art == "readme":
+            text, truncated = _ida_safe_export_read(directory, "README.md", limit)
+            return {"success": True, "result": {"digest": os.path.basename(directory), "artifact": "readme", "truncated": truncated, "text": text}}
+        wanted = str(function or "").strip()
+        if not wanted:
+            return _ida_error(f"Function is required for artifact {art!r}.", code="IDA_NOT_FOUND")
+        w_low = wanted.lower()
+        match = next(
+            (r for r in records if str(r.get("name") or "") == wanted or str(r.get("name") or "").lower() == w_low or str(r.get("addr") or "").lower() == w_low),
+            None,
+        )
+        if match is None:
+            return _ida_error(f"Function {wanted!r} not found in IDA export.", code="IDA_NOT_FOUND")
+        filename = match.get("file_c" if art == "c" else "file_asm")
+        if not filename:
+            return _ida_error(f"Artifact {art!r} missing for {wanted!r}.", code="IDA_NOT_FOUND")
+        text, truncated = _ida_safe_export_read(directory, str(filename), limit)
+        return {
+            "success": True,
+            "result": {
+                "digest": os.path.basename(directory), "artifact": art,
+                "function": match.get("name"), "addr": match.get("addr"),
+                "truncated": truncated, "text": text,
+            },
+        }
+    except _IdaFailure as exc:
+        return _ida_error(str(exc), code=exc.code)
+
+
+@mcp.resource("ida://exports", name="ida-exports", mime_type="application/json")
+def ida_exports_resource() -> str:
+    """List every cached IDA Pro export under ~/.ghydra/ida/ as JSON."""
+    exports = _ida_list_exports()
+    return json.dumps({"count": len(exports), "exports": exports}, indent=2)
+
+
+@mcp.resource("ida://export/{digest}/index.jsonl", name="ida-export-index",
+              mime_type="application/x-ndjson")
+def ida_export_index_resource(digest: str) -> str:
+    """Read ``index.jsonl`` for one IDA export digest."""
+    if not _IDA_DIGEST_RE.match(digest or ""):
+        raise ValueError(f"Invalid IDA export digest {digest!r}")
+    try:
+        text, _ = _ida_safe_export_read(_ida_export_dir_for(digest), "index.jsonl", 0)
+        return text
+    except _IdaFailure as exc:
+        raise ValueError(str(exc)) from None
+
+
+@mcp.resource("ida://export/{digest}/README.md", name="ida-export-readme",
+              mime_type="text/markdown")
+def ida_export_readme_resource(digest: str) -> str:
+    """Read ``README.md`` for one IDA export digest."""
+    if not _IDA_DIGEST_RE.match(digest or ""):
+        raise ValueError(f"Invalid IDA export digest {digest!r}")
+    try:
+        text, _ = _ida_safe_export_read(_ida_export_dir_for(digest), "README.md", 0)
+        return text
+    except _IdaFailure as exc:
+        raise ValueError(str(exc)) from None
+
+
+def _ida_resource_function(digest: str, function: str, artifact: str) -> str:
+    if not _IDA_DIGEST_RE.match(digest or ""):
+        raise ValueError(f"Invalid IDA export digest {digest!r}")
+    try:
+        directory = _ida_export_dir_for(digest)
+        name = unquote(function)
+        records = _ida_index_records(directory)
+        n_low = name.lower()
+        match = next(
+            (r for r in records if str(r.get("name") or "") == name or str(r.get("name") or "").lower() == n_low or str(r.get("addr") or "").lower() == n_low),
+            None,
+        )
+        if match is None:
+            raise ValueError(f"Function {name!r} not in IDA export {digest}")
+        rel = match.get("file_c" if artifact == "c" else "file_asm")
+        if not rel:
+            raise ValueError(f"No {artifact} file for {name!r}")
+        text, _ = _ida_safe_export_read(directory, str(rel), 0)
+        return text
+    except _IdaFailure as exc:
+        raise ValueError(str(exc)) from None
+
+
+@mcp.resource("ida://export/{digest}/{function}.c", name="ida-export-c",
+              mime_type="text/x-c")
+def ida_export_c_resource(digest: str, function: str) -> str:
+    """Read Hex-Rays recovered C for one exported IDA function."""
+    return _ida_resource_function(digest, function, "c")
+
+
+@mcp.resource("ida://export/{digest}/{function}.asm", name="ida-export-asm",
+              mime_type="text/plain")
+def ida_export_asm_resource(digest: str, function: str) -> str:
+    """Read disassembly for one exported IDA function."""
+    return _ida_resource_function(digest, function, "asm")
 
 
 # ================= Project Management =================

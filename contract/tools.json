@@ -11,9 +11,9 @@
     "takes_instance": "the tool names a Ghidra instance through its port"
   },
   "counts": {
-    "tools": 165,
+    "tools": 168,
     "namespaces": 42,
-    "with_formatter": 165,
+    "with_formatter": 168,
     "with_reserved_parameter": 0
   },
   "tools": [
@@ -1082,6 +1082,48 @@
         "max_instructions",
         "offset",
         "target"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "ida_export_read",
+      "namespace": "ida",
+      "group": "ida",
+      "parameters": [
+        "artifact",
+        "directory_or_digest",
+        "function",
+        "max_bytes"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "ida_export_start",
+      "namespace": "ida",
+      "group": "ida",
+      "parameters": [
+        "force",
+        "functions",
+        "ida_port",
+        "ida_url",
+        "include_disasm",
+        "job_id",
+        "max_functions"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "ida_export_status",
+      "namespace": "ida",
+      "group": "ida",
+      "parameters": [
+        "job_id"
       ],
       "reserved_parameters": [],
       "takes_instance": false,

@@ -677,6 +677,7 @@ class Phase2SyncReportAndBridgeTests(unittest.TestCase):
         expected_tools = {
             "ida_status", "ida_survey", "ida_functions", "ida_decompile",
             "ida_disasm", "ida_xrefs", "ida_sync", "ida_call",
+            "ida_export_start", "ida_export_status", "ida_export_read",
         }
         registered = set(bridge.mcp._tool_manager._tools)
         self.assertTrue(expected_tools.issubset(registered))
@@ -890,6 +891,55 @@ class Phase3DiskExportTests(unittest.TestCase):
             self.assertEqual("idalib", exp["backend"])
             c_read = ida_helper.read_export(out_dir, "sub_1000", artifact="c")
             self.assertIn("return 1", c_read["text"])
+
+    def test_bridge_ida_export_tools_and_resources(self):
+        import time
+
+        state = _FakeIDAState()
+        with _ServerFixture(state) as srv, tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": tmp, "GHYDRA_IDA": "1"}, clear=False):
+                start = bridge.ida_export_start.__wrapped__(ida_port=srv.port, job_id="ida-test-1")
+                self.assertTrue(start["success"], start)
+                digest = start["result"]["digest"]
+
+                deadline = time.time() + 5.0
+                status = start
+                while status["result"]["status"] == "running" and time.time() < deadline:
+                    time.sleep(0.05)
+                    status = bridge.ida_export_status.__wrapped__(job_id="ida-test-1")
+                self.assertEqual("done", status["result"]["status"])
+                self.assertEqual(2, status["result"]["functions"])
+
+                # Second call reuses complete cache immediately.
+                reused = bridge.ida_export_start.__wrapped__(ida_port=srv.port, job_id="ida-test-2")
+                self.assertTrue(reused["result"]["reused"])
+
+                # Read artifact via bridge tool.
+                read_c = bridge.ida_export_read.__wrapped__(digest, function="ida_custom_fn", artifact="c")
+                self.assertTrue(read_c["success"], read_c)
+                self.assertIn("return 0", read_c["result"]["text"])
+
+                # Resources registered and readable.
+                resource_uris = {str(r.uri) for r in bridge.mcp._resource_manager.list_resources()}
+                templates = {str(t.uri_template) for t in bridge.mcp._resource_manager.list_templates()}
+                self.assertIn("ida://exports", resource_uris)
+                for tpl in (
+                    "ida://export/{digest}/index.jsonl",
+                    "ida://export/{digest}/README.md",
+                    "ida://export/{digest}/{function}.c",
+                    "ida://export/{digest}/{function}.asm",
+                ):
+                    self.assertIn(tpl, templates)
+
+                manifest = json.loads(bridge.ida_exports_resource())
+                self.assertEqual(1, manifest["count"])
+                self.assertIn("sub_140001000", bridge.ida_export_index_resource(digest))
+                self.assertIn("IDA Export", bridge.ida_export_readme_resource(digest))
+                self.assertIn("return 0", bridge.ida_export_c_resource(digest, "ida_custom_fn"))
+                self.assertIn("push rbp", bridge.ida_export_asm_resource(digest, "0x140001000"))
+
+                with self.assertRaises(ValueError):
+                    bridge.ida_export_index_resource("../bad")
 
 
 if __name__ == "__main__":

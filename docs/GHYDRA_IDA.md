@@ -81,7 +81,9 @@ can also pass `--backend idalib --idb <path> --output <dir>` (pointing
 The bridge exposes an opt-in `"ida"` group in `GHYDRA_TOOL_GROUPS` (never
 loaded inside `"core"` unless selected or dynamically loaded with
 `tools_load_group("ida")`): `ida_status`, `ida_survey`, `ida_functions`,
-`ida_decompile`, `ida_disasm`, `ida_xrefs`, `ida_sync`, and `ida_call`.
+`ida_decompile`, `ida_disasm`, `ida_xrefs`, `ida_sync`, `ida_call`,
+`ida_export_start`, `ida_export_status`, and `ida_export_read`, along with
+`ida://exports` and `ida://export/{digest}/...` MCP resources.
 
 ## Machine Error Codes
 

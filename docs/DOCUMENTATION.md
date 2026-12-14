@@ -90,4 +90,4 @@ act on one.
 | [UNIFICATION-PLAN.md](UNIFICATION-PLAN.md) | **proposal** | unifying this project with the x64dbg MCP server |
 | [plans/2026-04-23-central-plugin-refactor.md](plans/2026-04-23-central-plugin-refactor.md) | **a design note** | one HTTP server on 8192 instead of a port per CodeBrowser |
 | [plans/2026-12-13-egm-adoption.md](plans/2026-12-13-egm-adoption.md) | **proposal** | introducing Elephant-and-Goldfish Model (EGM) directory contracts and automated verification |
-| [plans/2026-12-14-ida-pro-integration.md](plans/2026-12-14-ida-pro-integration.md) | **phases 1–2** | opt-in IDA Pro client integration, RVA/MD5 sync, `--with-ida` reports, and `ida` MCP group |
+| [plans/2026-12-14-ida-pro-integration.md](plans/2026-12-14-ida-pro-integration.md) | **implemented** | opt-in IDA Pro client integration, RVA/MD5 sync, `--with-ida` reports, `ida` MCP group, and disk/`idalib` exports |

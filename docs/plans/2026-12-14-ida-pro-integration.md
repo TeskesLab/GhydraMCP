@@ -1,6 +1,6 @@
 # Integrating IDA Pro into GhydraMCP
 
-**Status:** Phases 1–2 implemented (CLI-first + `ida sync` + `report --with-ida` + opt-in `ida` MCP tool group) — Phase 3 proposed — written 2026-12-14 against GhydraMCP `main` (`585164e`, API 3000) and [`mrexodia/ida-pro-mcp`](https://github.com/mrexodia/ida-pro-mcp) (`127f4da`, v2.0.0).
+**Status:** Phases 1–3 implemented (CLI + `ida sync` + `report --with-ida` + `ida` MCP group + persistent disk exports, `idalib` backend, and `ida://export/*` resources) — written 2026-12-14 against GhydraMCP `main` (`585164e`, API 3000) and [`mrexodia/ida-pro-mcp`](https://github.com/mrexodia/ida-pro-mcp) (`127f4da`, v2.0.0).
 
 ## 1. Verdict, Goals, and Non-Goals
 
