@@ -1971,17 +1971,20 @@ def _claim_export_marker(dest: Path) -> Tuple[Path, str]:
                 fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
             except FileExistsError:
                 owner_pid: Optional[int] = None
+                worker_pid: Optional[int] = None
                 try:
                     raw = json.loads(marker.read_text(encoding="utf-8"))
-                    if (
-                        isinstance(raw, dict)
-                        and isinstance(raw.get("pid"), int)
-                        and not isinstance(raw.get("pid"), bool)
-                    ):
-                        owner_pid = int(raw["pid"])
+                    if isinstance(raw, dict):
+                        if isinstance(raw.get("pid"), int) and not isinstance(raw.get("pid"), bool):
+                            owner_pid = int(raw["pid"])
+                        if isinstance(raw.get("worker_pid"), int) and not isinstance(raw.get("worker_pid"), bool):
+                            worker_pid = int(raw["worker_pid"])
                 except (OSError, ValueError):
                     owner_pid = None
-                if owner_pid is not None and owner_pid != os.getpid() and not _pid_alive(owner_pid):
+                    worker_pid = None
+                owner_dead = owner_pid is not None and owner_pid != os.getpid() and not _pid_alive(owner_pid)
+                worker_alive = worker_pid is not None and (worker_pid == os.getpid() or _pid_alive(worker_pid))
+                if owner_dead and not worker_alive:
                     try:
                         marker.unlink()
                     except OSError:
@@ -1998,6 +2001,57 @@ def _claim_export_marker(dest: Path) -> Tuple[Path, str]:
         f"An IDA export is already in progress for {dest}.",
         code="IDA_BUSY",
     )
+
+
+def _update_export_marker_worker(marker: Path, token: str, worker_pid: int) -> None:
+    """Record *worker_pid* inside ``marker`` when *token* still owns the claim."""
+    if not marker.parent.is_dir():
+        return
+    with _export_marker_lock(marker.parent):
+        try:
+            raw = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if isinstance(raw, dict) and raw.get("token") == token:
+            raw["worker_pid"] = int(worker_pid)
+            try:
+                marker.write_text(json.dumps(raw) + "\n", encoding="utf-8")
+            except OSError:
+                pass
+
+
+def _run_idalib_subprocess(
+    cmd: List[str],
+    dest: Path,
+    marker: Path,
+    claim_token: str,
+    *,
+    timeout: int = 600,
+) -> subprocess.CompletedProcess:
+    """Run the idalib subprocess, tracking its worker PID in ``marker`` and reaping on abort."""
+    proc = subprocess.Popen(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    try:
+        if getattr(proc, "pid", None):
+            _update_export_marker_worker(marker, claim_token, int(proc.pid))
+        stdout, stderr = proc.communicate(timeout=timeout)
+    except BaseException:
+        try:
+            proc.kill()
+        except OSError:
+            pass
+        try:
+            proc.communicate(timeout=5)
+        except (OSError, subprocess.SubprocessError):
+            pass
+        raise
+    return subprocess.CompletedProcess(cmd, int(proc.returncode or 0), stdout, stderr)
 
 
 def _release_export_marker(marker: Path, token: str) -> None:
@@ -2257,18 +2311,16 @@ def export_database(
         try:
             _invalidate_export_bundle(dest)
             py_exe = os.environ.get(ENV_IDALIB_PYTHON, "").strip() or sys.executable
-            proc = subprocess.run(
+            proc = _run_idalib_subprocess(
                 [
                     py_exe, "-c", _IDALIB_EXPORT_SCRIPT,
                     target, str(dest), json.dumps(wanted), str(int(max_functions)),
-                    "1" if include_disasm else "0",
+                    "1" if include_disasm else "0", claim_token,
                 ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+                dest,
+                marker,
+                claim_token,
                 timeout=600,
-                check=False,
             )
             if proc.returncode != 0:
                 stderr = (proc.stderr or "").strip()

@@ -30,6 +30,60 @@ _PATH_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 IDALIB_EXPORT_SCRIPT = r'''
 import hashlib, json, os, sys
 target, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]
+claim_token = sys.argv[6] if len(sys.argv) > 6 else ""
+
+def _verify_claim(record_worker=False):
+    if not claim_token:
+        return
+    marker_path = os.path.join(out_dir, ".streaming")
+    lock_path = os.path.join(out_dir, ".streaming.lock")
+    os.makedirs(out_dir, exist_ok=True)
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+    locked = False
+    try:
+        if os.name == "nt":
+            import msvcrt
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"\0")
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        locked = True
+        with open(marker_path, "r", encoding="utf-8") as mf:
+            raw = json.load(mf)
+        if not isinstance(raw, dict) or raw.get("token") != claim_token:
+            sys.stderr.write("CLAIM_LOST: streaming claim replaced\n")
+            sys.exit(14)
+        if record_worker and raw.get("worker_pid") != os.getpid():
+            raw["worker_pid"] = os.getpid()
+            with open(marker_path, "w", encoding="utf-8") as mf:
+                json.dump(raw, mf)
+                mf.write("\n")
+    except SystemExit:
+        raise
+    except Exception:
+        sys.stderr.write("CLAIM_LOST: unable to verify streaming claim\n")
+        sys.exit(14)
+    finally:
+        if locked:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+_verify_claim(record_worker=True)
 wanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]
 wanted_set = set(wanted)
 wanted_lower = {w.lower() for w in wanted}
@@ -113,6 +167,7 @@ try:
     records = []
     failed = 0
     seen_slugs = set()
+    _verify_claim()
     for ea, name, addr_hex in selected_entries:
         max_stem = 120
         cleaned = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-")
@@ -169,6 +224,7 @@ try:
             "file_c": c_file if c_ok else None,
             "file_asm": asm_file if asm_ok else None,
         })
+    _verify_claim()
     with open(os.path.join(out_dir, "index.jsonl"), "w", encoding="utf-8") as ih:
         for rec in records:
             ih.write(json.dumps(rec) + "\n")

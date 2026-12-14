@@ -235,13 +235,13 @@ route at all.
 | `ida_export_read` | local | Read an artifact (C pseudocode, ASM, index, or README) from an IDA export. | `directory_or_digest`* text, `function` text, `artifact` text, `max_bytes` int | ghydra ida export-read |
 | `ida_export_start` | local | Export an IDA database to a persistent directory bundle in background. | `functions` text, `max_functions` int, `include_disasm` flag, `force` flag, `backend` text, `idb_path` text, `ida_port` int, `ida_url` text, `job_id` text | — |
 | `ida_export_status` | local | Check IDA export jobs or cached exports on disk. | `job_id` text | — |
-| `ida_functions` | local | List functions in the open IDA database with pagination and filtering. | `offset` int, `count` int, `filter_pattern` text, `ida_port` int, `ida_url` text | ghydra ida functions |
+| `ida_functions` | local | List functions in the open IDA database with pagination and filtering. | `offset` int, `count` int, `filter_pattern` text, `fetch_full` flag, `ida_port` int, `ida_url` text | ghydra ida functions |
 | `ida_instances` | local | Discover local ida-pro-mcp GUI and idalib worker instances. | — | ghydra ida instances |
 | `ida_status` | local | Inspect health and IDB metadata of an opt-in ida-pro-mcp server. | `ida_port` int, `ida_url` text | ghydra ida status |
 | `ida_strings` | local | Search strings in the active IDA Pro database using regex. | `pattern` text, `limit` int, `offset` int, `fetch_full` flag, `ida_port` int, `ida_url` text | ghydra ida strings |
 | `ida_survey` | local | Run IDA Pro's single-call binary triage via survey_binary. | `detail_level` text, `fetch_full` flag, `ida_port` int, `ida_url` text | ghydra ida survey |
 | `ida_sync` | composed (6 calls) | Diff or sync function names, comments, and signatures between Ghidra and IDA Pro. | `direction` text, `apply` flag, `include_comments` flag, `include_signatures` flag, `overwrite_named` flag, `max_functions` int, `ida_port` int, `ida_url` text | ghydra ida sync |
-| `ida_xrefs` | local | Query IDA cross-references to and/or from a symbol or address. | `target`* text, `direction` text, `xref_type` text, `limit` int, `offset` int, `ida_port` int, `ida_url` text | ghydra ida xrefs |
+| `ida_xrefs` | local | Query IDA cross-references to and/or from a symbol or address. | `target`* text, `direction` text, `xref_type` text, `limit` int, `offset` int, `fetch_full` flag, `ida_port` int, `ida_url` text | ghydra ida xrefs |
 
 ## Runbooks
 

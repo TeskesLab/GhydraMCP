@@ -1152,6 +1152,7 @@
       "group": "ida",
       "parameters": [
         "count",
+        "fetch_full",
         "filter_pattern",
         "ida_port",
         "ida_url",
@@ -1237,6 +1238,7 @@
       "group": "ida",
       "parameters": [
         "direction",
+        "fetch_full",
         "ida_port",
         "ida_url",
         "limit",

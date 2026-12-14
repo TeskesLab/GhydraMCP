@@ -41,6 +41,25 @@ from ghydra.core import ida_sync as ida_sync_core  # noqa: E402
 from ghydra.target import TargetDescriptor  # noqa: E402
 
 
+def _make_fake_popen(returncode=0, stdout="", stderr="", pid=424242, callback=None):
+    class _FakePopen:
+        def __init__(self, cmd, **kwargs):
+            self.cmd = cmd
+            self.kwargs = kwargs
+            self.pid = pid
+            self.returncode = returncode
+
+        def communicate(self, timeout=None):
+            if callback is not None:
+                callback(self.cmd, self.kwargs)
+            return stdout, stderr
+
+        def kill(self):
+            return None
+
+    return _FakePopen
+
+
 class _FakeIDAState:
     """Mutable behavior table for a local fake ida-pro-mcp server."""
 
@@ -897,17 +916,12 @@ class Phase3DiskExportTests(unittest.TestCase):
             Path(fake_bin).write_bytes(b"MZ")
             out_dir = os.path.join(tmp, "out")
 
-            class _MissingProc:
-                returncode = 12
-                stdout = ""
-                stderr = "MISSING_IDAPRO: No module named 'idapro'"
-
-            with mock.patch("subprocess.run", return_value=_MissingProc()):
+            with mock.patch("subprocess.Popen", _make_fake_popen(returncode=12, stderr="MISSING_IDAPRO: No module named 'idapro'")):
                 with self.assertRaises(ida_helper.IDAError) as miss:
                     ida_helper.export_database(backend="idalib", idb_path=fake_bin, output=out_dir)
                 self.assertEqual("IDA_MISSING", miss.exception.code)
 
-            def _ok_subproc(cmd, **kwargs):
+            def _ok_subproc(cmd, kwargs):
                 dest = cmd[4]
                 Path(dest, "sub_1000.c").write_text("int sub_1000(void) { return 1; }\n", encoding="utf-8")
                 Path(dest, "sub_1000.asm").write_text("0x1000: ret\n", encoding="utf-8")
@@ -915,9 +929,8 @@ class Phase3DiskExportTests(unittest.TestCase):
                     json.dumps({"addr": "0x1000", "name": "sub_1000", "slug": "sub_1000", "file_c": "sub_1000.c", "file_asm": "sub_1000.asm"}) + "\n",
                     encoding="utf-8",
                 )
-                return mock.Mock(returncode=0, stdout="", stderr="")
 
-            with mock.patch("subprocess.run", side_effect=_ok_subproc):
+            with mock.patch("subprocess.Popen", _make_fake_popen(callback=_ok_subproc)):
                 exp = ida_helper.export_database(backend="idalib", idb_path=fake_bin, output=out_dir)
             self.assertFalse(exp["reused"])
             self.assertEqual(1, exp["functions"])
@@ -993,7 +1006,7 @@ class Phase3DiskExportTests(unittest.TestCase):
                 # Direct _ida_run_idalib_export execution (covers Path(dest), .idalib_md5, README.md, .ghydra.json).
                 idalib_dest = os.path.join(tmp, "idalib-direct")
 
-                def _fake_idalib_subproc(cmd, **kw):
+                def _fake_idalib_subproc(cmd, kwargs):
                     os.makedirs(idalib_dest, exist_ok=True)
                     Path(os.path.join(idalib_dest, "main.c")).write_text("int main(void) { return 0; }\n", encoding="utf-8")
                     Path(os.path.join(idalib_dest, "index.jsonl")).write_text(
@@ -1001,9 +1014,8 @@ class Phase3DiskExportTests(unittest.TestCase):
                         encoding="utf-8",
                     )
                     Path(os.path.join(idalib_dest, ".idalib_md5")).write_text("deadbeef" * 4, encoding="utf-8")
-                    return mock.Mock(returncode=0, stderr="", stdout="")
 
-                with mock.patch.object(bridge.subprocess, "run", side_effect=_fake_idalib_subproc):
+                with mock.patch.object(bridge.subprocess, "Popen", _make_fake_popen(callback=_fake_idalib_subproc)):
                     count_ok, count_fail = bridge._ida_run_idalib_export(fake_bin, idalib_dest, [], 10, False)
                 self.assertEqual((1, 0), (count_ok, count_fail))
                 self.assertTrue(os.path.isfile(os.path.join(idalib_dest, "README.md")))
@@ -1344,7 +1356,7 @@ class CodexReviewRegressionTests(unittest.TestCase):
             idalib_dir = os.path.join(tmp, "idalib-named")
             seen_kwargs = []
 
-            def _fake_subproc(cmd, **kwargs):
+            def _fake_subproc(cmd, kwargs):
                 seen_kwargs.append(dict(kwargs))
                 dest = cmd[4]
                 Path(dest, "fn.c").write_text("void fn(void) {}\n", encoding="utf-8")
@@ -1352,9 +1364,8 @@ class CodexReviewRegressionTests(unittest.TestCase):
                     json.dumps({"addr": "0x1000", "name": "fn", "slug": "fn", "file_c": "fn.c", "file_asm": None}) + "\n",
                     encoding="utf-8",
                 )
-                return mock.Mock(returncode=0, stdout="", stderr="")
 
-            with mock.patch("subprocess.run", side_effect=_fake_subproc):
+            with mock.patch("subprocess.Popen", _make_fake_popen(callback=_fake_subproc)):
                 r1 = ida_helper.export_database(backend="idalib", idb_path=bin_a, output=idalib_dir)
                 self.assertFalse(r1["reused"])
                 self.assertTrue(ida_helper.export_database(backend="idalib", idb_path=bin_a, output=idalib_dir)["reused"])
@@ -1372,11 +1383,10 @@ class CodexReviewRegressionTests(unittest.TestCase):
 
             bridge_kwargs = []
 
-            def _bridge_subproc(cmd, **kwargs):
+            def _bridge_subproc(cmd, kwargs):
                 bridge_kwargs.append(dict(kwargs))
-                return mock.Mock(returncode=12, stdout="", stderr="MISSING_IDAPRO: falha \u00e3")
 
-            with mock.patch.object(bridge.subprocess, "run", side_effect=_bridge_subproc):
+            with mock.patch.object(bridge.subprocess, "Popen", _make_fake_popen(returncode=12, stderr="MISSING_IDAPRO: falha \u00e3", callback=_bridge_subproc)):
                 with self.assertRaises(bridge._IdaFailure) as err:
                     bridge._ida_run_idalib_export(bin_a, os.path.join(tmp, "b-idalib"), [], 10, False)
                 self.assertEqual("IDA_MISSING", err.exception.code)
@@ -1567,16 +1577,15 @@ class CodexReviewRegressionTests(unittest.TestCase):
             Path(fake_bin).write_bytes(b"MZ")
             dest = os.path.join(tmp, "out")
 
-            def _fake_standalone_subproc(cmd, **kwargs):
+            def _fake_standalone_subproc(cmd, kwargs):
                 Path(dest, "fn.c").write_text("void fn(void) {}\n", encoding="utf-8")
                 Path(dest, "index.jsonl").write_text(
                     json.dumps({"addr": "0x1000", "name": "fn", "slug": "fn", "file_c": "fn.c", "file_asm": None}) + "\n",
                     encoding="utf-8",
                 )
-                return mock.Mock(returncode=0, stdout="", stderr="")
 
             with mock.patch.dict(sys.modules, {"ghydra": None, "ghydra.ida": None}), \
-                    mock.patch.object(bridge.subprocess, "run", side_effect=_fake_standalone_subproc):
+                    mock.patch.object(bridge.subprocess, "Popen", _make_fake_popen(callback=_fake_standalone_subproc)):
                 count, failed = bridge._ida_run_idalib_export(fake_bin, dest, [], 10, False)
             self.assertEqual((1, 0), (count, failed))
             self.assertIn("standalone.exe", Path(dest, "README.md").read_text(encoding="utf-8"))
@@ -2575,6 +2584,148 @@ class CodexReviewRegressionTests(unittest.TestCase):
                 with self.assertRaises(bridge._IdaFailure) as not_found_b:
                     bridge._ida_resolve_target(ep, "cafe", settings_t)
                 self.assertEqual("IDA_NOT_FOUND", not_found_b.exception.code)
+
+    def test_round8_idalib_worker_claim_protection_overflow_metadata_and_sync_text(self):
+        import subprocess as real_subprocess
+
+        # 1. Dead owner PID cannot allow reclaim while live idalib worker_pid is still running.
+        with tempfile.TemporaryDirectory() as tmp:
+            dest = Path(tmp, "idalib-claim")
+            dest.mkdir(parents=True, exist_ok=True)
+            marker = dest / ".streaming"
+            child = real_subprocess.Popen([sys.executable, "-c", "import time; time.sleep(30)"])
+            try:
+                marker.write_text(
+                    json.dumps({"pid": 999995, "worker_pid": child.pid, "token": "worker-tok", "started_at": 1.0}),
+                    encoding="utf-8",
+                )
+                with mock.patch.object(ida_helper, "_pid_alive", side_effect=lambda p: int(p) != 999995), \
+                        mock.patch.object(bridge, "_ida_pid_alive", side_effect=lambda p: int(p) != 999995):
+                    with self.assertRaises(ida_helper.IDAError) as cli_busy:
+                        ida_helper._claim_export_marker(dest)
+                    self.assertEqual("IDA_BUSY", cli_busy.exception.code)
+                    self.assertTrue(marker.is_file())
+
+                    with self.assertRaises(bridge._IdaFailure) as b_busy:
+                        bridge._ida_claim_export_marker(str(dest), "new-job")
+                    self.assertEqual("IDA_BUSY", b_busy.exception.code)
+                    self.assertTrue(marker.is_file())
+            finally:
+                child.kill()
+                child.wait(timeout=5)
+
+            # Once both owner and worker have exited, takeover succeeds cleanly.
+            with mock.patch.object(ida_helper, "_pid_alive", return_value=False):
+                m_cli, t_cli = ida_helper._claim_export_marker(dest)
+                self.assertNotEqual("worker-tok", t_cli)
+                ida_helper._release_export_marker(m_cli, t_cli)
+
+            marker.write_text(
+                json.dumps({"pid": 999995, "worker_pid": 999994, "token": "worker-tok-2", "started_at": 1.0}),
+                encoding="utf-8",
+            )
+            with mock.patch.object(bridge, "_ida_pid_alive", return_value=False):
+                m_b, t_b = bridge._ida_claim_export_marker(str(dest), "takeover")
+                self.assertNotEqual("worker-tok-2", t_b)
+                bridge._ida_release_export_marker(m_b, t_b)
+
+            # Live idalib subprocess helpers record worker_pid and pass claim_token to script.
+            fake_bin = Path(tmp, "sample.exe")
+            fake_bin.write_bytes(b"MZ")
+            seen_marker_snapshots = []
+
+            def _cli_worker_cb(cmd, kwargs):
+                seen_marker_snapshots.append(("cli", list(cmd), json.loads((Path(tmp, "cli-run") / ".streaming").read_text(encoding="utf-8"))))
+                Path(cmd[4], "fn.c").write_text("void fn(void) {}\n", encoding="utf-8")
+                Path(cmd[4], "index.jsonl").write_text(json.dumps({"addr": "0x1", "name": "fn", "file_c": "fn.c", "file_asm": None}) + "\n", encoding="utf-8")
+
+            with mock.patch("subprocess.Popen", _make_fake_popen(pid=777111, callback=_cli_worker_cb)):
+                ida_helper.export_database(backend="idalib", idb_path=str(fake_bin), output=os.path.join(tmp, "cli-run"))
+            self.assertEqual(777111, seen_marker_snapshots[0][2]["worker_pid"])
+            self.assertEqual(seen_marker_snapshots[0][2]["token"], seen_marker_snapshots[0][1][8])
+
+            def _b_worker_cb(cmd, kwargs):
+                seen_marker_snapshots.append(("bridge", list(cmd), json.loads((Path(tmp, "b-run") / ".streaming").read_text(encoding="utf-8"))))
+                Path(cmd[4], "fn.c").write_text("void fn(void) {}\n", encoding="utf-8")
+                Path(cmd[4], "index.jsonl").write_text(json.dumps({"addr": "0x1", "name": "fn", "file_c": "fn.c", "file_asm": None}) + "\n", encoding="utf-8")
+
+            with mock.patch.object(bridge.subprocess, "Popen", _make_fake_popen(pid=888222, callback=_b_worker_cb)):
+                bridge._ida_run_idalib_export(str(fake_bin), os.path.join(tmp, "b-run"), [], 10, False)
+            self.assertEqual(888222, seen_marker_snapshots[1][2]["worker_pid"])
+            self.assertEqual(seen_marker_snapshots[1][2]["token"], seen_marker_snapshots[1][1][8])
+            self.assertIn("CLAIM_LOST", ida_sync_core.IDALIB_EXPORT_SCRIPT)
+
+        # 2. Overflow metadata (`truncated` + `download_url`) is preserved across all bridge read tools.
+        state = _FakeIDAState()
+        with _ServerFixture(state) as srv:
+            seen_fetch_full = []
+
+            def _trunc_tool(ep, tool, args=None, fetch_full=False, **kwargs):
+                seen_fetch_full.append((tool, fetch_full))
+                if tool == "server_health":
+                    return {"data": {"status": "ok"}, "truncated": False, "download_url": None}
+                if tool == "list_funcs":
+                    return {"data": [{"data": [state.functions_list[0]], "next_offset": 1, "total": 2}], "truncated": True, "download_url": "/output/full-123.json"}
+                if tool == "survey_binary":
+                    return {"data": {"metadata": {"module": "sample.exe", "md5": state.md5}, "statistics": {"total_functions": 2}}, "truncated": True, "download_url": "/output/full-123.json"}
+                if tool == "decompile":
+                    return {"data": {"addr": "0x140001000", "code": "int main(void) { return 0; }"}, "truncated": True, "download_url": "/output/full-123.json"}
+                if tool == "disasm":
+                    return {"data": {"addr": "0x140001000", "name": "main", "lines": ["ret"]}, "truncated": True, "download_url": "/output/full-123.json"}
+                if tool == "xref_query":
+                    return {"data": [{"addr": "0x140001000", "xrefs": [{"addr": "0x1"}]}], "truncated": True, "download_url": "/output/full-123.json"}
+                if tool == "find_regex":
+                    return {"data": {"n": 1, "matches": [{"addr": "0x1", "string": "hi"}]}, "truncated": True, "download_url": "/output/full-123.json"}
+                return {"data": {}, "truncated": False, "download_url": None}
+
+            with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False), \
+                    mock.patch.object(bridge, "_ida_call_tool", side_effect=_trunc_tool):
+                r_fns = bridge.ida_functions.__wrapped__(ida_port=srv.port)
+                r_srv = bridge.ida_survey.__wrapped__(ida_port=srv.port)
+                r_dec = bridge.ida_decompile.__wrapped__("0x140001000", ida_port=srv.port)
+                r_dis = bridge.ida_disasm.__wrapped__("0x140001000", ida_port=srv.port)
+                r_xrf = bridge.ida_xrefs.__wrapped__("0x140001000", ida_port=srv.port)
+                r_str = bridge.ida_strings.__wrapped__(ida_port=srv.port)
+                bridge.ida_functions.__wrapped__(fetch_full=True, ida_port=srv.port)
+                bridge.ida_xrefs.__wrapped__("0x140001000", fetch_full=True, ida_port=srv.port)
+
+            for r in (r_fns, r_srv, r_dec, r_dis, r_xrf, r_str):
+                self.assertTrue(r["success"], r)
+                self.assertTrue(r["result"]["truncated"], r)
+                self.assertEqual("/output/full-123.json", r["result"]["download_url"], r)
+            self.assertIn("/output/full-123.json", bridge.format_ida_result(r_srv))
+            self.assertIn("(truncated)", bridge.format_ida_result(r_dis))
+            self.assertIn("/output/full-123.json", bridge.format_ida_result(r_dec))
+            self.assertIn(("list_funcs", True), seen_fetch_full)
+            self.assertIn(("xref_query", True), seen_fetch_full)
+
+        # 3. format_ida_result displays actual applied/failed mutation counts and per-item errors.
+        sync_failed_text = bridge.format_ida_result({
+            "success": True,
+            "result": {
+                "direction": "ghidra-to-ida",
+                "applied": True,
+                "matched_functions": 2,
+                "renames": [{"rva": "0x1000", "target_addr": "0x140001000", "old_name": "sub_1", "new_name": "dup_name"}],
+                "comments": [],
+                "signatures": [],
+                "conflicts": [],
+                "summary": {"matched_functions": 2, "renames": 2, "comments": 0, "signatures": 0, "conflicts": 0},
+                "results": {
+                    "renames": [{"addr": "0x140001000", "ok": False, "error": "name exists"}],
+                    "comments": [],
+                    "signatures": [],
+                    "applied_renames": 0,
+                    "applied_comments": 0,
+                    "applied_signatures": 0,
+                    "failed": 2,
+                },
+            },
+        })
+        self.assertIn("applied with failures", sync_failed_text)
+        self.assertIn("0 rename(s)", sync_failed_text)
+        self.assertIn("2 failed", sync_failed_text)
+        self.assertIn("name exists", sync_failed_text)
 
 
 if __name__ == "__main__":
