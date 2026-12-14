@@ -1973,29 +1973,44 @@ class TableFormatter(BaseFormatter):
         if not isinstance(payload, dict):
             payload = {"value": payload}
 
+        asm_root = payload.get("asm") if isinstance(payload.get("asm"), dict) else {}
+
         def _overflow_banner() -> str | None:
-            if payload.get("truncated"):
+            if payload.get("truncated") or asm_root.get("truncated"):
                 dl = f" ({escape(str(payload['download_url']))})" if payload.get("download_url") else ""
                 return f"[yellow]truncated{dl}; re-run with --full[/yellow]"
             return None
 
         def _next_cursor():
             cursor = payload.get("cursor")
+            if not isinstance(cursor, dict) and isinstance(asm_root.get("cursor"), dict):
+                cursor = asm_root.get("cursor")
             cancelled = isinstance(cursor, dict) and bool(cursor.get("cancelled"))
             nxt = None
-            if isinstance(cursor, dict) and not cursor.get("done"):
-                nxt = cursor.get("next")
-            if nxt is None and payload.get("next_offset") is not None:
-                nxt = payload.get("next_offset")
+            if isinstance(cursor, dict):
+                if cursor.get("done") is True:
+                    nxt = None
+                else:
+                    nxt = cursor.get("next")
+                    if nxt is None:
+                        nxt = payload.get("next_offset") if payload.get("next_offset") is not None else asm_root.get("next_offset")
+            else:
+                nxt = payload.get("next_offset") if payload.get("next_offset") is not None else asm_root.get("next_offset")
             return nxt, cancelled
 
         def _continuation_banners() -> list[str]:
             nxt, cancelled = _next_cursor()
+            cursor = payload.get("cursor")
+            if not isinstance(cursor, dict) and isinstance(asm_root.get("cursor"), dict):
+                cursor = asm_root.get("cursor")
+            incomplete = isinstance(cursor, dict) and cursor.get("done") is False and nxt is None and not cancelled
             out_banners: list[str] = []
             if nxt is not None:
                 out_banners.append(f"[dim]Next offset: {nxt} (re-run with --offset {nxt})[/dim]")
             if cancelled:
                 out_banners.append("[yellow]query cancelled early before completion[/yellow]")
+            elif incomplete:
+                out_banners.append("[yellow]pagination stopped early before completion[/yellow]")
             return out_banners
 
         if kind == "instances":
@@ -2010,12 +2025,14 @@ class TableFormatter(BaseFormatter):
             table.add_column("Reachable", justify="center", no_wrap=True)
             table.add_column("State", no_wrap=True)
             for inst in instances:
-                health = inst.get("health") or {}
+                if not isinstance(inst, dict):
+                    continue
+                health = inst.get("health") if isinstance(inst.get("health"), dict) else {}
                 state = health.get("status") or ("ok" if inst.get("reachable") else "offline")
                 table.add_row(
                     str(inst.get("port", "")),
                     escape(str(inst.get("backend", "gui"))),
-                    escape(str(inst.get("binary") or (health.get("module") if isinstance(health, dict) else "") or "?")),
+                    escape(str(inst.get("binary") or health.get("module") or "?")),
                     str(inst.get("pid") or ""),
                     "[green]yes[/green]" if inst.get("reachable") else "[red]no[/red]",
                     escape(str(state)),
@@ -2023,8 +2040,8 @@ class TableFormatter(BaseFormatter):
             return self._capture(table)
 
         if kind == "status":
-            health = payload.get("health") or {}
-            meta = payload.get("metadata") or {}
+            health = payload.get("health") if isinstance(payload.get("health"), dict) else {}
+            meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
             lines = [
                 f"[cyan]IDA MCP endpoint:[/cyan] {escape(str(payload.get('endpoint', '?')))}",
                 f"[cyan]Status:[/cyan] {escape(str(health.get('status', '?')))}",
@@ -2044,8 +2061,8 @@ class TableFormatter(BaseFormatter):
             return self._capture("\n".join(lines))
 
         if kind == "survey":
-            meta = payload.get("metadata") or {}
-            stats = payload.get("statistics") or {}
+            meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+            stats = payload.get("statistics") if isinstance(payload.get("statistics"), dict) else {}
             fn_count = stats.get("total_functions", stats.get("function_count", "?"))
             str_count = stats.get("total_strings", stats.get("string_count", "?"))
             seg_count = stats.get("total_segments", stats.get("segment_count", "?"))
@@ -2126,12 +2143,14 @@ class TableFormatter(BaseFormatter):
             asm_obj = payload.get("asm") if isinstance(payload.get("asm"), dict) else {}
             name = payload.get("name") or asm_obj.get("name") or ""
             nxt, cancelled = _next_cursor()
+            cursor = payload.get("cursor") if isinstance(payload.get("cursor"), dict) else asm_obj.get("cursor")
+            incomplete = isinstance(cursor, dict) and cursor.get("done") is False and nxt is None and not cancelled
             header = f"[cyan]IDA disassembly:[/cyan] {escape(str(addr))}"
             if name:
                 header += f" ({escape(str(name))})"
-            if payload.get("truncated"):
+            if payload.get("truncated") or asm_obj.get("truncated"):
                 header += "  [yellow](truncated)[/yellow]"
-            elif nxt is not None or cancelled:
+            elif nxt is not None or cancelled or incomplete:
                 header += "  [yellow](partial)[/yellow]"
             lines = ida_helper.format_disasm_lines(payload)
             body = "\n".join(escape(line) for line in lines) if lines else escape(json.dumps(payload, indent=2))
@@ -2223,8 +2242,8 @@ class TableFormatter(BaseFormatter):
             return self._capture("\n".join(lines))
 
         if kind == "sync":
-            summary = payload.get("summary") or {}
-            results = payload.get("results") or {}
+            summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
+            results = payload.get("results") if isinstance(payload.get("results"), dict) else {}
             failed_cnt = int(results.get("failed", 0) or 0)
             if payload.get("applied"):
                 mode_tag = "[red]applied with failures[/red]" if failed_cnt else "[green]applied[/green]"
@@ -2299,12 +2318,19 @@ class TableFormatter(BaseFormatter):
             table.add_column("Digest", style="cyan", no_wrap=True)
             table.add_column("Backend", style="yellow", no_wrap=True)
             table.add_column("Functions", style="green", justify="right", no_wrap=True)
+            table.add_column("Failed", style="red", justify="right", no_wrap=True)
+            table.add_column("Status", no_wrap=True)
             table.add_column("Binary", overflow="fold")
             for exp in exports:
+                if not isinstance(exp, dict):
+                    continue
+                st = "streaming" if exp.get("streaming") else "ok"
                 table.add_row(
                     escape(str(exp.get("digest", "?"))),
                     escape(str(exp.get("backend", "mcp"))),
                     str(exp.get("functions", 0)),
+                    str(exp.get("failed", 0)),
+                    st,
                     escape(str(exp.get("binary", ""))),
                 )
             return self._capture(table)
@@ -2318,12 +2344,21 @@ class TableFormatter(BaseFormatter):
                 table.add_column("Name", style="green", overflow="fold")
                 table.add_column("C", style="dim", overflow="fold")
                 table.add_column("ASM", style="dim", overflow="fold")
+                table.add_column("Flags", style="yellow", no_wrap=True)
                 for rec in records:
+                    if not isinstance(rec, dict):
+                        continue
+                    flags = []
+                    if rec.get("c_truncated"):
+                        flags.append("c_truncated")
+                    if rec.get("asm_truncated"):
+                        flags.append("asm_truncated")
                     table.add_row(
                         escape(str(rec.get("addr", "?"))),
                         escape(str(rec.get("name", "?"))),
                         escape(str(rec.get("file_c") or "-")),
                         escape(str(rec.get("file_asm") or "-")),
+                        ", ".join(flags),
                     )
                 return self._capture(table)
             header = f"[cyan]{escape(str(art))}[/cyan] ({escape(str(payload.get('function') or payload.get('digest', '?')))})"

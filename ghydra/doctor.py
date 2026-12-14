@@ -351,16 +351,24 @@ def check_ida(config: GhidraConfig) -> Check:
         )
 
     url = str(settings.get("url") or "").strip()
-    port = int(settings.get("port") or 0)
+    try:
+        raw_port = settings.get("port")
+        port = int(raw_port or 0) if not isinstance(raw_port, bool) else -1
+    except (TypeError, ValueError):
+        return Check(
+            "ida", STATUS_FAIL,
+            f"IDA integration has invalid configured port {settings.get('port')!r}",
+            "Update ida.port in ~/.ghydra/config.json to a valid TCP port (1-65535).",
+        )
     host = str(settings.get("host") or ida_helper.DEFAULT_HOST)
     allow_remote = bool(settings.get("allow_remote"))
     allow_unsafe = bool(settings.get("allow_unsafe"))
 
-    if url or port:
+    if url or settings.get("port") not in (None, "", 0):
         try:
             client = ida_helper.Client(
                 host=host,
-                port=port or ida_helper.DEFAULT_PORT,
+                port=port,
                 url=url,
                 timeout=2.0,
                 allow_remote=allow_remote,

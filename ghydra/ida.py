@@ -24,7 +24,7 @@ import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
-from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
+from urllib.parse import parse_qsl, unquote, urlencode, urlparse, urlunparse
 
 import requests
 
@@ -184,7 +184,14 @@ def validate_endpoint_url(url: str, *, allow_remote: bool = False, allow_unsafe:
     if "://" not in raw:
         raw = f"http://{raw}"
 
-    parsed = urlparse(raw)
+    try:
+        parsed = urlparse(raw)
+        parsed_port = parsed.port
+    except ValueError as exc:
+        raise IDAError(
+            f"Invalid IDA URL {url!r}: {exc}",
+            code="IDA_ERROR",
+        ) from exc
     if parsed.scheme not in ("http", "https"):
         raise IDAError(
             f"Unsupported URL scheme {parsed.scheme!r}; expected http or https.",
@@ -193,15 +200,32 @@ def validate_endpoint_url(url: str, *, allow_remote: bool = False, allow_unsafe:
     hostname = parsed.hostname or ""
     if not hostname:
         raise IDAError(f"IDA URL {url!r} has no hostname.", code="IDA_ERROR")
+    if parsed_port is not None and not (1 <= parsed_port <= 65535):
+        raise IDAError(
+            f"Invalid port {parsed_port} in IDA URL {url!r}; expected 1-65535.",
+            code="IDA_ERROR",
+        )
     if not allow_remote and not is_loopback_host(hostname):
         raise IDAError(
             f"Refusing non-loopback IDA host {hostname!r} (enable allow_remote only on trusted links).",
             code="IDA_REMOTE_REFUSED",
         )
 
+    conn_host = connectable_host(hostname)
+    authority_host = f"[{conn_host}]" if ":" in conn_host else conn_host
+    netloc = f"{authority_host}:{parsed_port}" if parsed_port is not None else authority_host
+    if parsed.username is not None:
+        creds = parsed.username
+        if parsed.password is not None:
+            creds = f"{creds}:{parsed.password}"
+        netloc = f"{creds}@{netloc}"
+
     query_pairs = parse_qsl(parsed.query, keep_blank_values=True)
-    ext_values = [val for key, val in query_pairs if key == "ext"]
-    has_unsafe_ext = any("unsafe" in val.split(",") for val in ext_values)
+    ext_values = [val for key, val in query_pairs if key.lower() == "ext"]
+    has_unsafe_ext = any(
+        "unsafe" in [tok.strip().lower() for tok in val.split(",")]
+        for val in ext_values
+    )
     if has_unsafe_ext and not allow_unsafe:
         raise IDAError(
             "Refusing ?ext=unsafe on IDA MCP URL because allow_unsafe is disabled.",
@@ -215,13 +239,21 @@ def validate_endpoint_url(url: str, *, allow_remote: bool = False, allow_unsafe:
         path = path.rstrip("/") + "/mcp"
 
     if allow_unsafe and not has_unsafe_ext:
-        filtered = [(k, v) for k, v in query_pairs if k != "ext"]
-        filtered.append(("ext", "unsafe"))
+        existing_tokens = [
+            tok.strip()
+            for val in ext_values
+            for tok in val.split(",")
+            if tok.strip()
+        ]
+        if "unsafe" not in [t.lower() for t in existing_tokens]:
+            existing_tokens.append("unsafe")
+        filtered = [(k, v) for k, v in query_pairs if k.lower() != "ext"]
+        filtered.append(("ext", ",".join(existing_tokens)))
         query = urlencode(filtered)
     else:
         query = parsed.query
 
-    return urlunparse((parsed.scheme, parsed.netloc, path, "", query, ""))
+    return urlunparse((parsed.scheme, netloc, path, "", query, ""))
 
 
 def check_idalib_available() -> Dict[str, Any]:
@@ -365,7 +397,7 @@ def _pid_alive(pid: Any) -> bool:
                 check=False,
             )
             return str(pid_int) in (proc.stdout or "")
-        except OSError:
+        except (OSError, subprocess.TimeoutExpired):
             return False
 
     try:
@@ -488,12 +520,18 @@ def correlate_target(
     }
 
 
-def _extract_structured_error(payload: Any) -> Optional[str]:
-    """Inspect ``structuredContent`` for channel-3 business errors."""
+def _extract_structured_error(payload: Any, *, check_result_list: bool = True) -> Optional[str]:
+    """Inspect ``structuredContent`` (including FastMCP ``result`` wrappers) for channel-3 business errors."""
     if isinstance(payload, dict):
         err = payload.get("error")
         if err:
             return str(err)
+        if "result" in payload:
+            inner = payload.get("result")
+            if isinstance(inner, dict):
+                return _extract_structured_error(inner, check_result_list=check_result_list)
+            if check_result_list and isinstance(inner, list):
+                return _extract_structured_error(inner, check_result_list=check_result_list)
         return None
     if isinstance(payload, list) and payload:
         errors = []
@@ -552,7 +590,12 @@ class Client:
             self.port = parsed.port or (443 if parsed.scheme == "https" else 80)
         else:
             self.host = connectable_host(host)
-            self.port = int(port or DEFAULT_PORT)
+            try:
+                self.port = int(port if port not in (None, "", 0) else DEFAULT_PORT)
+            except (TypeError, ValueError) as exc:
+                raise IDAError(f"Invalid IDA port {port!r}.", code="IDA_ERROR") from exc
+            if not (1 <= self.port <= 65535):
+                raise IDAError(f"Invalid IDA port {self.port}; expected 1-65535.", code="IDA_ERROR")
             raw = core_ida_sync.format_endpoint_url(self.host, self.port)
             self.endpoint = validate_endpoint_url(
                 raw,
@@ -651,6 +694,9 @@ class Client:
             if isinstance(rpc_error, dict):
                 msg = str(rpc_error.get("message") or "IDA MCP JSON-RPC error")
                 raise IDAError(msg, code=_classify_error_message(msg))
+            if rpc_error:
+                msg = str(rpc_error)
+                raise IDAError(msg, code=_classify_error_message(msg))
 
             return payload.get("result")
 
@@ -682,17 +728,31 @@ class Client:
                 code="IDA_TRUNCATED",
             )
         raw_path = parsed_target.path or ""
-        norm_path = posixpath.normpath(raw_path)
-        if ".." in raw_path.split("/") or not norm_path.startswith("/output/"):
+        unquoted_path = unquote(raw_path)
+        norm_path = posixpath.normpath(unquoted_path)
+        if (
+            "\\" in raw_path
+            or "\\" in unquoted_path
+            or ".." in raw_path.split("/")
+            or ".." in unquoted_path.split("/")
+            or not norm_path.startswith("/output/")
+        ):
             raise IDAError(
                 f"Unexpected IDA overflow download path: {parsed_target.path!r}.",
                 code="IDA_TRUNCATED",
             )
 
         try:
-            response = requests.get(target, timeout=DOWNLOAD_TIMEOUT)
+            response = requests.get(target, timeout=DOWNLOAD_TIMEOUT, allow_redirects=False)
+            if 300 <= response.status_code < 400:
+                raise IDAError(
+                    "Refusing redirect on IDA overflow download.",
+                    code="IDA_TRUNCATED",
+                )
             response.raise_for_status()
             return response.json()
+        except IDAError:
+            raise
         except (requests.exceptions.RequestException, ValueError) as exc:
             raise IDAError(
                 f"Failed to fetch truncated IDA output from {target}: {exc}",
@@ -772,7 +832,8 @@ class Client:
                 payload = text_body
 
         # Channel 3: business error inside structured content with isError=False.
-        structured_err = _extract_structured_error(payload)
+        check_list_errors = name not in ("rename", "set_comments", "set_type")
+        structured_err = _extract_structured_error(payload, check_result_list=check_list_errors)
         if structured_err:
             raise IDAError(structured_err, code=_classify_error_message(structured_err))
 
@@ -786,6 +847,9 @@ class Client:
         if truncated and fetch_full and download_url:
             payload = self.download_output(download_url)
             truncated = False
+            dl_err = _extract_structured_error(payload, check_result_list=check_list_errors)
+            if dl_err:
+                raise IDAError(dl_err, code=_classify_error_message(dl_err))
 
         return {
             "tool": name,
@@ -860,7 +924,11 @@ class Client:
             {"queries": {"offset": int(offset), "count": int(count), "filter": str(filter_pattern or "")}},
             fetch_full=fetch_full,
         )
-        res["data"] = core_ida_sync.normalize_page_payload(res.get("data"), item_key="data")
+        page = core_ida_sync.normalize_page_payload(res.get("data"), item_key="data")
+        if page.get("error"):
+            err = str(page["error"])
+            raise IDAError(err, code=_classify_error_message(err))
+        res["data"] = page
         return res
 
     def decompile(
@@ -1010,9 +1078,13 @@ class Client:
         if not text:
             raise IDAError("Target function or address is required.", code="IDA_ERROR")
         lowered = text.lower()
-        explicit_addr = lowered.startswith("0x") or (":" in text and "::" not in text)
-        if explicit_addr:
+        if lowered.startswith("0x"):
             return hex(parse_address_int(text))
+        if ":" in text and "::" not in text:
+            try:
+                return hex(parse_address_int(text))
+            except IDAError:
+                pass
         bare_hex = any(c.isdigit() for c in text) and bool(re.fullmatch(r"[0-9a-fA-F]+", text))
 
         def _fallback_bare_hex() -> Optional[str]:
@@ -1068,17 +1140,24 @@ def _unwrap_list_result(envelope: Any) -> List[Dict[str, Any]]:
 
 def _hydrate_ida_signatures(ida_client: Client, ida_funcs: List[Dict[str, Any]]) -> None:
     """Populate missing ``prototype`` fields in *ida_funcs* via ``export_funcs``."""
-    need_addrs = [
-        str(fn.get("addr") or fn.get("address") or "")
-        for fn in ida_funcs
-        if isinstance(fn, dict)
-        and not (fn.get("signature") or fn.get("prototype") or fn.get("type"))
-        and (fn.get("addr") or fn.get("address"))
-    ]
-    if not need_addrs:
-        return
+    need_addrs: List[str] = []
+    name_counts: Dict[str, int] = {}
+    for fn in ida_funcs:
+        if not isinstance(fn, dict):
+            continue
+        name_val = str(fn.get("name") or "")
+        if name_val:
+            name_counts[name_val] = name_counts.get(name_val, 0) + 1
+        if fn.get("signature") or fn.get("prototype") or fn.get("type"):
+            continue
+        raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
+        if raw_addr not in (None, ""):
+            need_addrs.append(str(raw_addr))
+
     by_name: Dict[str, str] = {}
     by_addr: Dict[str, str] = {}
+    resolved_addrs: set[str] = set()
+    resolved_names: set[str] = set()
     failed_addrs: set[str] = set()
     failed_names: set[str] = set()
     for idx in range(0, len(need_addrs), 100):
@@ -1099,6 +1178,7 @@ def _hydrate_ida_signatures(ida_client: Client, ida_funcs: List[Dict[str, Any]])
             or res["data"].get("truncated")
             or res["data"].get("error")
             or core_ida_sync.cursor_incomplete(res["data"], 0)
+            or core_ida_sync.next_disasm_offset(res["data"], 0) is not None
             or not isinstance(res["data"].get("functions"), list)
         ):
             failed_addrs.update(str(a).lower() for a in chunk)
@@ -1112,7 +1192,7 @@ def _hydrate_ida_signatures(ida_client: Client, ida_funcs: List[Dict[str, Any]])
             if not isinstance(entry, dict):
                 continue
             if entry.get("error") or entry.get("truncated"):
-                e_addr = str(entry.get("addr") or "").strip()
+                e_addr = str(entry.get("addr") if entry.get("addr") is not None else "").strip()
                 if e_addr:
                     failed_addrs.add(e_addr.lower())
                     ea = core_ida_sync.parse_ea(e_addr)
@@ -1121,28 +1201,55 @@ def _hydrate_ida_signatures(ida_client: Client, ida_funcs: List[Dict[str, Any]])
                 if entry.get("name"):
                     failed_names.add(str(entry["name"]))
                 continue
+            has_proto_key = "prototype" in entry
             proto = str(entry.get("prototype") or "").strip()
+            e_addr_raw = entry.get("addr") if entry.get("addr") is not None else entry.get("address")
+            e_addr_str = str(e_addr_raw).strip() if e_addr_raw not in (None, "") else ""
+            e_name_str = str(entry.get("name") or "")
+            if has_proto_key:
+                if e_addr_str:
+                    resolved_addrs.add(e_addr_str.lower())
+                    ea = core_ida_sync.parse_ea(e_addr_str)
+                    if ea is not None:
+                        resolved_addrs.add(hex(ea))
+                elif e_name_str and name_counts.get(e_name_str) == 1:
+                    resolved_names.add(e_name_str)
             if not proto:
                 continue
-            if entry.get("name"):
-                by_name[str(entry["name"])] = proto
-            if entry.get("addr"):
-                raw_addr = str(entry["addr"]).lower()
-                by_addr[raw_addr] = proto
-                ea = core_ida_sync.parse_ea(entry["addr"])
+            if e_addr_str:
+                by_addr[e_addr_str.lower()] = proto
+                ea = core_ida_sync.parse_ea(e_addr_str)
                 if ea is not None:
                     by_addr[hex(ea)] = proto
+            if e_name_str and name_counts.get(e_name_str) == 1 and not e_addr_str:
+                by_name[e_name_str] = proto
     for fn in ida_funcs:
         if not isinstance(fn, dict) or (fn.get("signature") or fn.get("prototype") or fn.get("type")):
             continue
-        addr_key = str(fn.get("addr") or fn.get("address") or "").lower()
+        raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
+        addr_key = str(raw_addr).strip().lower() if raw_addr not in (None, "") else ""
         name_key = str(fn.get("name") or "")
-        addr_ea = core_ida_sync.parse_ea(addr_key)
-        proto = by_addr.get(addr_key) or (by_addr.get(hex(addr_ea)) if addr_ea is not None else None) or by_name.get(name_key)
+        addr_ea = core_ida_sync.parse_ea(addr_key) if addr_key else None
+        unique_name = bool(name_key) and name_counts.get(name_key) == 1
+        if addr_key in failed_addrs or (addr_ea is not None and hex(addr_ea) in failed_addrs) or (unique_name and name_key in failed_names):
+            fn["_signature_unknown"] = True
+            continue
+        proto = (
+            (by_addr.get(addr_key) if addr_key else None)
+            or (by_addr.get(hex(addr_ea)) if addr_ea is not None else None)
+            or (by_name.get(name_key) if unique_name else None)
+        )
         if proto:
             fn["prototype"] = proto
             continue
-        if addr_key in failed_addrs or (addr_ea is not None and hex(addr_ea) in failed_addrs) or name_key in failed_names:
+        confirmed_blank = (
+            (addr_key and addr_key in resolved_addrs)
+            or (addr_ea is not None and hex(addr_ea) in resolved_addrs)
+            or (unique_name and name_key in resolved_names)
+        )
+        if confirmed_blank:
+            fn["prototype"] = ""
+        else:
             fn["_signature_unknown"] = True
 
 
@@ -1161,7 +1268,7 @@ def _hydrate_ghidra_annotations(
         if not isinstance(g_fn, dict):
             continue
         need_cmt = include_comments and g_fn.get("comment") is None and g_fn.get("plateComment") is None
-        need_sig = include_signatures and not str(g_fn.get("signature") or "").strip()
+        need_sig = include_signatures and g_fn.get("signature") is None
         if not (need_cmt or need_sig):
             continue
 
@@ -1182,19 +1289,24 @@ def _hydrate_ghidra_annotations(
         except Exception:
             _mark_unknown()
             continue
-        if not isinstance(resp, dict) or not resp.get("success", True):
+        if not isinstance(resp, dict) or resp.get("success") is False or resp.get("error"):
             _mark_unknown()
             continue
         detail = resp.get("result") if isinstance(resp.get("result"), dict) else (resp if "result" not in resp else None)
-        if not isinstance(detail, dict):
+        if not isinstance(detail, dict) or detail.get("error"):
             _mark_unknown()
             continue
-        if need_cmt and detail.get("comment") is not None:
-            g_fn["comment"] = detail.get("comment") or ""
-        elif need_cmt and detail.get("plateComment") is not None:
-            g_fn["plateComment"] = detail.get("plateComment") or ""
-        if need_sig and detail.get("signature"):
-            g_fn["signature"] = str(detail["signature"])
+        if need_cmt:
+            if "comment" not in detail and "plateComment" not in detail:
+                g_fn["_comment_unknown"] = True
+            else:
+                cmt_text = str(detail.get("comment") or "").strip() or str(detail.get("plateComment") or "").strip()
+                g_fn["comment"] = cmt_text
+        if need_sig:
+            if "signature" not in detail:
+                g_fn["_signature_unknown"] = True
+            else:
+                g_fn["signature"] = str(detail.get("signature") or "").strip()
 
 
 def _hydrate_ida_comments(ida_client: Client, pairs: List[Dict[str, Any]]) -> None:
@@ -1242,23 +1354,28 @@ def sync_annotations(
         )
 
     program_resp = ghidra_client.get("program", params={})
-    if isinstance(program_resp, dict) and not program_resp.get("success", True) and program_resp.get("error"):
-        raise IDAError(f"Ghidra /program failed: {program_resp['error']}", code="IDA_ERROR")
-    ghidra_info = program_resp.get("result") if isinstance(program_resp, dict) and isinstance(program_resp.get("result"), dict) else (program_resp or {})
+    if not isinstance(program_resp, dict) or program_resp.get("success") is False or program_resp.get("error"):
+        err = (program_resp.get("error") or program_resp.get("message")) if isinstance(program_resp, dict) else program_resp
+        raise IDAError(f"Ghidra /program failed: {err or 'unknown error'}", code="IDA_ERROR")
+    ghidra_info = program_resp.get("result") if isinstance(program_resp.get("result"), dict) else program_resp
 
     health = ida_client.health(require_idle=False)
     metadata = ida_client.metadata()
     corr = correlate_target(ghidra_info, metadata, health)
 
     ghidra_funcs_resp = ghidra_client.get("functions", params={"limit": int(max_functions)})
-    if isinstance(ghidra_funcs_resp, dict) and not ghidra_funcs_resp.get("success", True):
+    if not isinstance(ghidra_funcs_resp, dict) or ghidra_funcs_resp.get("success") is False or ghidra_funcs_resp.get("error"):
+        err = (ghidra_funcs_resp.get("error") or ghidra_funcs_resp.get("message")) if isinstance(ghidra_funcs_resp, dict) else ghidra_funcs_resp
         raise IDAError(
-            f"Ghidra /functions failed: {ghidra_funcs_resp.get('error') or 'unknown error'}",
+            f"Ghidra /functions failed: {err or 'unknown error'}",
             code="IDA_ERROR",
         )
     ghidra_funcs = _unwrap_list_result(ghidra_funcs_resp)
     ida_funcs_resp = ida_client.functions(offset=0, count=int(max_functions), fetch_full=True)
     ida_page = core_ida_sync.normalize_page_payload(ida_funcs_resp.get("data"), item_key="data")
+    if ida_page.get("error"):
+        err = str(ida_page["error"])
+        raise IDAError(err, code=_classify_error_message(err))
     if ida_funcs_resp.get("truncated") or ida_page.get("truncated"):
         raise IDAError(
             "IDA function listing was truncated and could not be fetched in full.",
@@ -1375,7 +1492,7 @@ def sync_annotations(
         for op in plan["renames"]:
             try:
                 resp = ghidra_client.patch(f"functions/{op['target_addr']}", {"name": op["new_name"]})
-                ok = bool(resp.get("success", True)) if isinstance(resp, dict) else True
+                ok = isinstance(resp, dict) and resp.get("success", True) is not False and not resp.get("error")
                 out_item: Dict[str, Any] = {"addr": op["target_addr"], "name": op["new_name"], "ok": ok}
                 if ok:
                     applied_renames += 1
@@ -1390,7 +1507,7 @@ def sync_annotations(
         for op in plan["comments"]:
             try:
                 resp = ghidra_client.patch(f"functions/{op['target_addr']}", {"comment": op["comment"]})
-                ok = bool(resp.get("success", True)) if isinstance(resp, dict) else True
+                ok = isinstance(resp, dict) and resp.get("success", True) is not False and not resp.get("error")
                 out_item = {"addr": op["target_addr"], "ok": ok}
                 if ok:
                     applied_comments += 1
@@ -1405,7 +1522,7 @@ def sync_annotations(
         for op in plan.get("signatures") or []:
             try:
                 resp = ghidra_client.patch(f"functions/{op['target_addr']}", {"signature": op["signature"]})
-                ok = bool(resp.get("success", True)) if isinstance(resp, dict) else True
+                ok = isinstance(resp, dict) and resp.get("success", True) is not False and not resp.get("error")
                 out_item = {"addr": op["target_addr"], "signature": op["signature"], "ok": ok}
                 if ok:
                     applied_signatures += 1
@@ -1519,7 +1636,7 @@ def select_instance(
         )
 
     want_md5 = str(md5 or "").strip().lower()
-    want_path = normalize_path(binary_path) if binary_path else ""
+    want_path = core_ida_sync.normalize_binary_path(binary_path) if binary_path else ""
 
     if want_md5:
         md5_matches = [
@@ -1551,7 +1668,7 @@ def select_instance(
                 or inst.get("binary")
                 or ""
             )
-            if cand and normalize_path(str(cand)) == want_path:
+            if cand and core_ida_sync.normalize_binary_path(str(cand)) == want_path:
                 path_matches.append(inst)
         if len(path_matches) == 1:
             return path_matches[0]
@@ -1760,10 +1877,18 @@ def write_export_meta(directory: Path | str, binary: str, **extra: Any) -> None:
     except OSError:
         pass
     payload.update(extra)
+    meta_file = export_meta_path(dest)
+    tmp_meta = dest / f".ghydra.json.tmp.{os.getpid()}"
     try:
-        export_meta_path(dest).write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        tmp_meta.write_text(json.dumps(payload, indent=2), encoding="utf-8")
+        os.replace(str(tmp_meta), str(meta_file))
     except OSError:
-        pass
+        try:
+            if tmp_meta.is_file():
+                tmp_meta.unlink()
+        except OSError:
+            pass
+        raise
 
 
 def read_export_meta(directory: Path | str) -> Dict[str, Any]:
@@ -1813,7 +1938,7 @@ def export_state(directory: Path | str) -> Optional[Dict[str, Any]]:
     addrs = [str(r.get("addr") or "") for r in records if isinstance(r, dict) and r.get("addr")]
     filtered = bool(meta.get("filtered"))
     max_fns = meta.get("max_functions")
-    complete = bool(meta.get("complete")) if "complete" in meta else (not filtered and max_fns is None)
+    complete = bool(meta.get("complete")) if ("complete" in meta) else (bool(meta) and not filtered and max_fns is None)
     all_asm_written = bool(records) and all(
         isinstance(r, dict)
         and bool(r.get("file_asm"))
@@ -2105,19 +2230,23 @@ def _claim_export_marker(dest: Path) -> Tuple[Path, str]:
             except FileExistsError:
                 owner_pid: Optional[int] = None
                 worker_pid: Optional[int] = None
+                empty_stale = False
                 try:
-                    raw = json.loads(marker.read_text(encoding="utf-8"))
-                    if isinstance(raw, dict):
-                        if isinstance(raw.get("pid"), int) and not isinstance(raw.get("pid"), bool):
-                            owner_pid = int(raw["pid"])
-                        if isinstance(raw.get("worker_pid"), int) and not isinstance(raw.get("worker_pid"), bool):
-                            worker_pid = int(raw["worker_pid"])
+                    raw_text = marker.read_text(encoding="utf-8")
+                    if not raw_text.strip():
+                        empty_stale = True
+                    else:
+                        raw = json.loads(raw_text)
+                        if isinstance(raw, dict):
+                            if isinstance(raw.get("pid"), int) and not isinstance(raw.get("pid"), bool):
+                                owner_pid = int(raw["pid"])
+                            if isinstance(raw.get("worker_pid"), int) and not isinstance(raw.get("worker_pid"), bool):
+                                worker_pid = int(raw["worker_pid"])
                 except (OSError, ValueError):
-                    owner_pid = None
-                    worker_pid = None
+                    pass
                 owner_dead = owner_pid is not None and owner_pid != os.getpid() and not _pid_alive(owner_pid)
                 worker_alive = worker_pid is not None and (worker_pid == os.getpid() or _pid_alive(worker_pid))
-                if owner_dead and not worker_alive:
+                if (empty_stale and marker.exists()) or (owner_dead and not worker_alive):
                     try:
                         marker.unlink()
                     except OSError:
@@ -2147,10 +2276,16 @@ def _update_export_marker_worker(marker: Path, token: str, worker_pid: int) -> N
             return
         if isinstance(raw, dict) and raw.get("token") == token:
             raw["worker_pid"] = int(worker_pid)
+            tmp_marker = marker.parent / f".streaming.tmp.{os.getpid()}"
             try:
-                marker.write_text(json.dumps(raw) + "\n", encoding="utf-8")
+                tmp_marker.write_text(json.dumps(raw) + "\n", encoding="utf-8")
+                os.replace(str(tmp_marker), str(marker))
             except OSError:
-                pass
+                try:
+                    if tmp_marker.is_file():
+                        tmp_marker.unlink()
+                except OSError:
+                    pass
 
 
 def _run_idalib_subprocess(
@@ -2247,24 +2382,32 @@ def _collect_mcp_export_functions(
         addr = str(fn.get("addr") or fn.get("address") or "").strip().lower()
         return addr or str(fn.get("name") or "").strip().lower()
 
-    def _matches(fn: Dict[str, Any]) -> bool:
-        if not wanted_set:
-            return True
-        name = str(fn.get("name") or "").strip()
-        addr = str(fn.get("addr") or fn.get("address") or "").strip()
-        return (
-            name in wanted_set
-            or name.lower() in wanted_lower
-            or addr in wanted_set
-            or addr.lower() in wanted_lower
-        )
-
     wanted_ea_by_target = {}
     for w in wanted:
         w_low = w.lower()
         wanted_ea_by_target[w] = (
             core_ida_sync.parse_ea(w) if (w_low.startswith("0x") or ":" in w) else None
         )
+    wanted_eas = {ea for ea in wanted_ea_by_target.values() if ea is not None}
+
+    def _matches(fn: Dict[str, Any]) -> bool:
+        if not wanted_set:
+            return True
+        name = str(fn.get("name") or "").strip()
+        raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
+        addr = str(raw_addr).strip() if raw_addr not in (None, "") else ""
+        if (
+            name in wanted_set
+            or name.lower() in wanted_lower
+            or addr in wanted_set
+            or addr.lower() in wanted_lower
+        ):
+            return True
+        if addr and wanted_eas:
+            fn_ea = core_ida_sync.parse_ea(addr)
+            if fn_ea is not None and fn_ea in wanted_eas:
+                return True
+        return False
 
     matched_targets: set[str] = set()
     exact_matched_targets: set[str] = set()
@@ -2274,6 +2417,9 @@ def _collect_mcp_export_functions(
         page_count = max(limit, 500) if wanted_set else min(max(limit - len(selected), 1), 1000)
         fn_res = client.functions(offset=offset, count=page_count, fetch_full=True)
         fn_page = core_ida_sync.normalize_page_payload(fn_res.get("data"), item_key="data")
+        if fn_page.get("error"):
+            err = str(fn_page["error"])
+            raise IDAError(err, code=_classify_error_message(err))
         if fn_res.get("truncated") or fn_page.get("truncated"):
             raise IDAError(
                 "IDA list_funcs page was truncated and full listing could not be fetched.",
@@ -2376,12 +2522,12 @@ def _collect_mcp_export_functions(
                 break
 
     selected = core_ida_sync.select_filtered_functions(selected, wanted, limit) if wanted_set else selected[:limit]
-    if wanted_set:
+    if limit == 0 or wanted_set:
         complete = False
     elif total_functions is not None:
         complete = len(selected) >= total_functions
     else:
-        complete = (not has_more) and (limit == 0 or len(selected) < limit)
+        complete = (not has_more) and len(selected) < limit
     return selected, total_functions, complete
 
 
@@ -2403,11 +2549,15 @@ def _fetch_full_decompile_code(
                 code="IDA_TRUNCATED",
             )
         dec_data = dec.get("data") if isinstance(dec.get("data"), dict) else {}
+        if dec_data.get("error"):
+            err = str(dec_data["error"])
+            raise IDAError(err, code=_classify_error_message(err))
         cursor = dec_data.get("cursor")
+        cursor_done = isinstance(cursor, dict) and cursor.get("done") is True
         cancelled = isinstance(cursor, dict) and cursor.get("cancelled") is True
         nxt = core_ida_sync.next_disasm_offset(dec_data, offset)
         incomplete = core_ida_sync.cursor_incomplete(dec_data, offset)
-        if offset == 0 and dec_data.get("truncated") and nxt is None:
+        if dec_data.get("truncated") and nxt is None and not cursor_done:
             raise IDAError(
                 f"IDA decompile output for {addr} was truncated and could not be fetched in full.",
                 code="IDA_TRUNCATED",
@@ -2436,7 +2586,11 @@ def _fetch_full_disasm_lines(
     for _page in range(max_pages):
         dis = client.disasm(addr, max_instructions=page_size, offset=offset, fetch_full=True)
         dis_data = dis.get("data") if isinstance(dis.get("data"), dict) else {}
-        if dis.get("truncated") or dis_data.get("truncated"):
+        asm_obj = dis_data.get("asm") if isinstance(dis_data.get("asm"), dict) else {}
+        if dis_data.get("error") or asm_obj.get("error"):
+            err = str(dis_data.get("error") or asm_obj.get("error"))
+            raise IDAError(err, code=_classify_error_message(err))
+        if dis.get("truncated") or dis_data.get("truncated") or asm_obj.get("truncated"):
             raise IDAError(
                 f"IDA disasm output for {addr} was truncated and could not be fetched in full.",
                 code="IDA_TRUNCATED",
@@ -2445,7 +2599,11 @@ def _fetch_full_disasm_lines(
         if lines:
             all_lines.extend(lines)
         cursor = dis_data.get("cursor")
-        cancelled = isinstance(cursor, dict) and cursor.get("cancelled") is True
+        asm_cursor = asm_obj.get("cursor")
+        cancelled = (
+            (isinstance(cursor, dict) and cursor.get("cancelled") is True)
+            or (isinstance(asm_cursor, dict) and asm_cursor.get("cancelled") is True)
+        )
         nxt = core_ida_sync.next_disasm_offset(dis_data, offset)
         incomplete = core_ida_sync.cursor_incomplete(dis_data, offset)
         if cancelled:
@@ -2476,8 +2634,14 @@ def export_database(
     wanted = [str(f).strip() for f in (functions or []) if str(f).strip()]
 
     if mode == "idalib":
-        target = os.path.abspath(os.path.expanduser(str(idb_path or binary or "").strip()))
-        if not target or not os.path.exists(target):
+        raw_target = str(idb_path or binary or "").strip()
+        if not raw_target:
+            raise IDAError(
+                "Target binary or IDB path is required for idalib export.",
+                code="IDA_NOT_FOUND",
+            )
+        target = os.path.abspath(os.path.expanduser(raw_target))
+        if not os.path.exists(target):
             raise IDAError(
                 f"Target binary or IDB path does not exist for idalib export: {idb_path or binary!r}.",
                 code="IDA_NOT_FOUND",
@@ -2495,17 +2659,23 @@ def export_database(
         try:
             _invalidate_export_bundle(dest)
             py_exe = os.environ.get(ENV_IDALIB_PYTHON, "").strip() or sys.executable
-            proc = _run_idalib_subprocess(
-                [
-                    py_exe, "-c", _IDALIB_EXPORT_SCRIPT,
-                    target, str(dest), json.dumps(wanted), str(int(max_functions)),
-                    "1" if include_disasm else "0", claim_token,
-                ],
-                dest,
-                marker,
-                claim_token,
-                timeout=600,
-            )
+            try:
+                proc = _run_idalib_subprocess(
+                    [
+                        py_exe, "-c", _IDALIB_EXPORT_SCRIPT,
+                        target, str(dest), json.dumps(wanted), str(int(max_functions)),
+                        "1" if include_disasm else "0", claim_token,
+                    ],
+                    dest,
+                    marker,
+                    claim_token,
+                    timeout=600,
+                )
+            except subprocess.TimeoutExpired as exc:
+                raise IDAError(
+                    "Offline idalib export timed out.",
+                    code="IDA_TIMEOUT",
+                ) from exc
             if proc.returncode != 0:
                 stderr = (proc.stderr or "").strip()
                 if "MISSING_IDAPRO" in stderr or proc.returncode == 12:
@@ -2628,14 +2798,31 @@ def export_database(
             except IDAError:
                 break
             payload = res.get("data") if isinstance(res.get("data"), dict) else {}
-            if res.get("truncated") or payload.get("truncated") or payload.get("error") or core_ida_sync.cursor_incomplete(payload, 0):
+            if (
+                res.get("truncated")
+                or payload.get("truncated")
+                or payload.get("error")
+                or core_ida_sync.cursor_incomplete(payload, 0)
+                or core_ida_sync.next_disasm_offset(payload, 0) is not None
+            ):
                 continue
             entries = payload.get("functions") if isinstance(payload.get("functions"), list) else []
             for entry in entries:
-                if not isinstance(entry, dict) or not entry.get("addr") or entry.get("truncated"):
+                if (
+                    not isinstance(entry, dict)
+                    or not entry.get("addr")
+                    or entry.get("truncated")
+                    or core_ida_sync.cursor_incomplete(entry, 0)
+                    or core_ida_sync.next_disasm_offset(entry, 0) is not None
+                ):
                     continue
                 asm_entry = entry.get("asm")
-                if isinstance(asm_entry, dict) and (asm_entry.get("truncated") or core_ida_sync.cursor_incomplete(asm_entry, 0)):
+                if isinstance(asm_entry, dict) and (
+                    asm_entry.get("error")
+                    or asm_entry.get("truncated")
+                    or core_ida_sync.cursor_incomplete(asm_entry, 0)
+                    or core_ida_sync.next_disasm_offset(asm_entry, 0) is not None
+                ):
                     continue
                 batch_map[str(entry["addr"]).lower()] = entry
 
@@ -2674,6 +2861,7 @@ def export_database(
             file_asm: Optional[str] = None
             asm_truncated = False
             if include_disasm:
+                batched_asm_used = False
                 if batched is not None and not batched.get("error") and batched.get("asm"):
                     raw_asm = batched.get("asm")
                     if isinstance(raw_asm, str):
@@ -2684,7 +2872,8 @@ def export_database(
                     if asm_text:
                         file_asm = f"{slug}.asm"
                         (dest / file_asm).write_text(asm_text, encoding="utf-8")
-                else:
+                        batched_asm_used = True
+                if not batched_asm_used:
                     try:
                         lines, asm_truncated = _fetch_full_disasm_lines(client, addr)
                         if lines:

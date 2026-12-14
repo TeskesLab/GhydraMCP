@@ -58,9 +58,11 @@ def _verify_claim(record_worker=False):
             sys.exit(14)
         if record_worker and raw.get("worker_pid") != os.getpid():
             raw["worker_pid"] = os.getpid()
-            with open(marker_path, "w", encoding="utf-8") as mf:
+            tmp_marker = marker_path + f".tmp.{os.getpid()}"
+            with open(tmp_marker, "w", encoding="utf-8") as mf:
                 json.dump(raw, mf)
                 mf.write("\n")
+            os.replace(tmp_marker, marker_path)
     except SystemExit:
         raise
     except Exception:
@@ -170,7 +172,10 @@ try:
     _verify_claim()
     for ea, name, addr_hex in selected_entries:
         max_stem = 120
-        cleaned = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-")
+        cleaned = "".join(
+            c if ("A" <= c <= "Z" or "a" <= c <= "z" or "0" <= c <= "9" or c in "._-") else "_"
+            for c in name
+        ).strip("._-")
         if not cleaned or cleaned in (".", ".."):
             cleaned = f"fn_{ea:x}"
         if cleaned.split(".", 1)[0].lower() in reserved_stems:
@@ -206,17 +211,21 @@ try:
                     c_ok = True
             except Exception:
                 c_ok = False
-        if not c_ok:
-            failed += 1
         asm_ok = False
         if want_asm:
-            lines = []
-            for item_ea in idautils.FuncItems(ea):
-                dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")
-                lines.append(f"{hex(item_ea)}: {dis}")
-            with open(os.path.join(out_dir, asm_file), "w", encoding="utf-8") as fh:
-                fh.write("\n".join(lines) + "\n")
-            asm_ok = True
+            try:
+                lines = []
+                for item_ea in idautils.FuncItems(ea):
+                    dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")
+                    lines.append(f"{hex(item_ea)}: {dis}")
+                if lines:
+                    with open(os.path.join(out_dir, asm_file), "w", encoding="utf-8") as fh:
+                        fh.write("\n".join(lines) + "\n")
+                    asm_ok = True
+            except Exception:
+                asm_ok = False
+        if not c_ok or (want_asm and not asm_ok):
+            failed += 1
         records.append({
             "addr": addr_hex,
             "name": name,
@@ -315,12 +324,13 @@ def parse_ea(value: Any) -> Optional[int]:
 
 def normalize_binary_path(path: Any) -> str:
     """Normalize Windows and POSIX executable paths consistently across platforms."""
-    text = str(path or "").strip()
-    if not text:
+    raw_text = str(path or "").strip()
+    if not raw_text:
         return ""
-    windows = bool(_PATH_DRIVE_RE.match(text)) or "\\" in text
-    text = text.replace("\\", "/")
-    prefix = "//" if text.startswith("//") else ""
+    text = raw_text.replace("\\", "/")
+    text = re.sub(r"^/+([A-Za-z]:)", r"\1", text)
+    windows = bool(_PATH_DRIVE_RE.match(text)) or "\\" in raw_text
+    prefix = "//" if (text.startswith("//") and not text.startswith("///")) else ""
     body = text[2:] if prefix else text
     body = re.sub(r"/+", "/", body)
     if len(body) > 1:
@@ -399,7 +409,9 @@ def verify_binary_identity(
         matched_by = "path"
 
     g_base_raw = _first(ghidra, "imageBase", "image_base")
-    i_base_raw = _first(meta, "base") or _first(health, "imagebase")
+    i_base_raw = _first(meta, "base")
+    if i_base_raw is None:
+        i_base_raw = _first(health, "imagebase")
     if g_base_raw is None or i_base_raw is None:
         return {
             "ok": False,
@@ -483,13 +495,26 @@ def tally_ida_mutations(
 
     if kind == "rename":
         data = payload if isinstance(payload, dict) else {}
+        if "func" not in data and "summary" not in data and isinstance(data.get("result"), dict):
+            data = data["result"]
+            is_truncated = is_truncated or bool(data.get("truncated"))
         entries = data.get("func") if isinstance(data.get("func"), list) else []
         dict_entries = [e for e in entries if isinstance(e, dict)]
         summary = data.get("summary") if isinstance(data.get("summary"), dict) else {}
         failed_raw = summary.get("failed")
-        summary_failed = int(failed_raw) if failed_raw is not None and not isinstance(failed_raw, bool) else None
+        summary_failed = None
+        if failed_raw is not None and not isinstance(failed_raw, bool):
+            try:
+                summary_failed = int(failed_raw)
+            except (TypeError, ValueError):
+                summary_failed = None
         ok_raw = summary.get("ok")
-        summary_ok = int(ok_raw) if ok_raw is not None and not isinstance(ok_raw, bool) else None
+        summary_ok = None
+        if ok_raw is not None and not isinstance(ok_raw, bool):
+            try:
+                summary_ok = int(ok_raw)
+            except (TypeError, ValueError):
+                summary_ok = None
 
         item_ok = 0
         item_fail = 0
@@ -630,16 +655,21 @@ def extract_disasm_entry_comment(payload: Any) -> str:
         lines = asm_obj.get("lines")
     else:
         lines = payload.get("lines")
-    if isinstance(lines, list) and lines and isinstance(lines[0], dict):
+    if isinstance(lines, list) and lines:
         first = lines[0]
-        cmts = first.get("comments")
-        if isinstance(cmts, list):
-            joined = "\n".join(str(c).strip() for c in cmts if str(c or "").strip())
-            if joined:
-                return joined
-        single = str(first.get("comment") or "").strip()
-        if single:
-            return single
+        if isinstance(first, dict):
+            cmts = first.get("comments")
+            if isinstance(cmts, list):
+                joined = "\n".join(str(c).strip() for c in cmts if str(c or "").strip())
+                if joined:
+                    return joined
+            single = str(first.get("comment") or "").strip()
+            if single:
+                return single
+        elif isinstance(first, str) and ";" in first:
+            inline_cmt = first.split(";", 1)[1].strip()
+            if inline_cmt:
+                return inline_cmt
     return ""
 
 
@@ -647,17 +677,20 @@ def next_disasm_offset(payload: Any, current_offset: int) -> Optional[int]:
     """Return the next disassembly instruction offset when paginated, else None."""
     if not isinstance(payload, dict):
         return None
+    asm_obj = payload.get("asm") if isinstance(payload.get("asm"), dict) else {}
     cursor = payload.get("cursor")
+    if not isinstance(cursor, dict) and isinstance(asm_obj.get("cursor"), dict):
+        cursor = asm_obj.get("cursor")
     if isinstance(cursor, dict):
-        if cursor.get("done") is True:
+        if cursor.get("done") is True or cursor.get("cancelled") is True:
             return None
         nxt = cursor.get("next")
     else:
         nxt = None
     if nxt is None:
         nxt = payload.get("next_offset")
-    if nxt is None and isinstance(payload.get("asm"), dict):
-        nxt = payload["asm"].get("next_offset")
+    if nxt is None:
+        nxt = asm_obj.get("next_offset")
     if nxt is None or isinstance(nxt, bool):
         return None
     try:
@@ -668,22 +701,41 @@ def next_disasm_offset(payload: Any, current_offset: int) -> Optional[int]:
 
 
 def cursor_incomplete(payload: Any, current_offset: int) -> bool:
-    """Return True when a page cursor reports cancellation, done=False, or a stalled next offset."""
+    """Return True when a page cursor reports cancellation, done=False, more=True without next, or a stalled next offset."""
     if not isinstance(payload, dict):
         return False
+    asm_obj = payload.get("asm") if isinstance(payload.get("asm"), dict) else {}
     cursor = payload.get("cursor")
-    if not isinstance(cursor, dict):
-        return False
-    if cursor.get("cancelled") is True:
-        return True
-    if cursor.get("done") is True:
-        return False
-    if cursor.get("done") is False:
-        return True
-    raw_next = cursor.get("next")
-    if raw_next is not None and not isinstance(raw_next, bool):
+    if not isinstance(cursor, dict) and isinstance(asm_obj.get("cursor"), dict):
+        cursor = asm_obj.get("cursor")
+    if isinstance(cursor, dict):
+        if cursor.get("cancelled") is True:
+            return True
+        if cursor.get("done") is True:
+            return False
+        if cursor.get("done") is False:
+            return True
+        if "next" in cursor and cursor.get("next") is not None:
+            raw_next = cursor.get("next")
+            if isinstance(raw_next, bool):
+                return True
+            try:
+                if int(raw_next) <= int(current_offset):
+                    return True
+            except (TypeError, ValueError):
+                return True
+            return False
+    if payload.get("more") is True or asm_obj.get("more") is True:
+        if next_disasm_offset(payload, current_offset) is None:
+            return True
+    raw_no = payload.get("next_offset")
+    if raw_no is None:
+        raw_no = asm_obj.get("next_offset")
+    if raw_no is not None:
+        if isinstance(raw_no, bool):
+            return True
         try:
-            if int(raw_next) <= int(current_offset):
+            if int(raw_no) <= int(current_offset):
                 return True
         except (TypeError, ValueError):
             return True
@@ -697,8 +749,12 @@ def disasm_comment_hydration_incomplete(payload: Any) -> bool:
     if payload.get("truncated") or payload.get("error"):
         return True
     asm_obj = payload.get("asm")
-    if isinstance(asm_obj, dict) and (asm_obj.get("truncated") or asm_obj.get("error")):
-        return True
+    if isinstance(asm_obj, dict):
+        if asm_obj.get("truncated") or asm_obj.get("error"):
+            return True
+        asm_cursor = asm_obj.get("cursor")
+        if isinstance(asm_cursor, dict) and asm_cursor.get("cancelled") is True:
+            return True
     cursor = payload.get("cursor")
     if isinstance(cursor, dict) and cursor.get("cancelled") is True:
         return True
@@ -709,7 +765,11 @@ def disasm_comment_hydration_incomplete(payload: Any) -> bool:
     else:
         lines = payload.get("lines")
     if isinstance(lines, list) and len(lines) > 0:
-        return False
+        first = lines[0]
+        if isinstance(first, dict):
+            return bool(first.get("error") or first.get("truncated"))
+        if isinstance(first, str):
+            return not bool(first.strip())
     return True
 
 
@@ -720,14 +780,16 @@ def normalize_page_payload(payload: Any, *, item_key: str = "data") -> Dict[str,
             return False
         if isinstance(obj.get(item_key), list) or isinstance(obj.get("data"), list):
             return True
-        if any(k in obj for k in ("next_offset", "cursor", "total", "more", "truncated", "error")):
+        if any(obj.get(k) is not None for k in ("next_offset", "cursor", "total", "more", "truncated")):
+            return True
+        if obj.get("error") and "addr" not in obj and "name" not in obj:
             return True
         return False
 
     raw = payload
     outer_meta: Dict[str, Any] = {}
     if isinstance(raw, dict) and "result" in raw and item_key not in raw and not isinstance(raw.get("data"), list):
-        for key in ("truncated", "cursor", "next_offset", "total", "more", "download_url"):
+        for key in ("error", "truncated", "cursor", "next_offset", "total", "more", "download_url"):
             if key in raw and raw[key] is not None:
                 outer_meta[key] = raw[key]
         raw = raw.get("result")
@@ -749,7 +811,7 @@ def normalize_page_payload(payload: Any, *, item_key: str = "data") -> Dict[str,
         if key == "truncated":
             if value:
                 page["truncated"] = True
-        elif key not in page:
+        elif key not in page or page.get(key) is None:
             page[key] = value
     return page
 
@@ -791,18 +853,23 @@ def export_covers(
     if state.get("filtered"):
         return False
 
-    if max_functions is not None:
-        if state.get("complete"):
-            return True
-        cached_max = state.get("max_functions")
-        if cached_max is None or isinstance(cached_max, bool):
-            return False
-        try:
-            return int(cached_max) >= int(max_functions)
-        except (TypeError, ValueError):
-            return False
-
-    return True
+    if max_functions is None or isinstance(max_functions, bool):
+        return bool(state.get("complete"))
+    try:
+        req_max = int(max_functions)
+    except (TypeError, ValueError):
+        return False
+    if req_max < 0:
+        return bool(state.get("complete"))
+    if state.get("complete"):
+        return True
+    cached_max = state.get("max_functions")
+    if cached_max is None or isinstance(cached_max, bool):
+        return False
+    try:
+        return int(cached_max) >= req_max
+    except (TypeError, ValueError):
+        return False
 
 
 def select_filtered_functions(
@@ -918,6 +985,18 @@ def resolve_export_record(
         return ci_name[0], []
     if len(ci_name) > 1:
         return None, ci_name
+
+    exact_slug = [rec for rec in rows if str(rec.get("slug") or "") == wanted]
+    if len(exact_slug) == 1:
+        return exact_slug[0], []
+    if len(exact_slug) > 1:
+        return None, exact_slug
+
+    ci_slug = [rec for rec in rows if str(rec.get("slug") or "").lower() == wanted_lower]
+    if len(ci_slug) == 1:
+        return ci_slug[0], []
+    if len(ci_slug) > 1:
+        return None, ci_slug
     return None, []
 
 

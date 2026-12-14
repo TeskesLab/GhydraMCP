@@ -76,7 +76,7 @@ def _attach_overflow(
     truncated = bool(res.get("truncated")) or bool(out.get("truncated"))
     if always_truncated or truncated:
         out["truncated"] = truncated
-    if res.get("download_url"):
+    if truncated and res.get("download_url"):
         out["download_url"] = res["download_url"]
     return out
 
@@ -117,8 +117,9 @@ def _ghidra_program_info(ctx) -> Dict[str, Any]:
     """Fetch active Ghidra program metadata from the configured Ghidra server."""
     client = ctx.obj["client"]
     resp = client.get("program", params={})
-    if not resp.get("success", True) and resp.get("error"):
-        raise GhidraError(str(resp["error"]))
+    if not isinstance(resp, dict) or resp.get("success") is False or resp.get("error"):
+        err = (resp.get("error") or resp.get("message")) if isinstance(resp, dict) else resp
+        raise GhidraError(str(err or "Ghidra /program failed"))
     result = resp.get("result")
     return result if isinstance(result, dict) else resp
 
@@ -375,8 +376,8 @@ def ida_correlate(
             host=ida_host,
             port=ida_port,
             url=ida_url,
-            md5=str(ghidra_info.get("md5") or ghidra_info.get("executableMD5") or ""),
-            binary_path=str(ghidra_info.get("executablePath") or ghidra_info.get("name") or ""),
+            md5=str(ghidra_info.get("md5") or ghidra_info.get("executableMD5") or ghidra_info.get("executableMd5") or ""),
+            binary_path=str(ghidra_info.get("executablePath") or ghidra_info.get("path") or ghidra_info.get("name") or ""),
         )
         health = client.health(require_idle=False)
         metadata = client.metadata()
@@ -433,8 +434,8 @@ def ida_sync(
             host=ida_host,
             port=ida_port,
             url=ida_url,
-            md5=str(ghidra_info.get("md5") or ghidra_info.get("executableMD5") or ""),
-            binary_path=str(ghidra_info.get("executablePath") or ghidra_info.get("name") or ""),
+            md5=str(ghidra_info.get("md5") or ghidra_info.get("executableMD5") or ghidra_info.get("executableMd5") or ""),
+            binary_path=str(ghidra_info.get("executablePath") or ghidra_info.get("path") or ghidra_info.get("name") or ""),
         )
         effective_apply = bool(apply and not _dry_run(ctx))
         result = ida_helper.sync_annotations(
@@ -509,11 +510,33 @@ def ida_call(
                     f"Refusing unsafe IDA tool {tool!r}; set allow_unsafe=true (?ext=unsafe) to opt in.",
                     code="IDA_UNSAFE_REFUSED",
                 )
-            _emit(ctx, "dry_run", {
+            preview_endpoint = None
+            raw_url = str(ida_url or settings.get("url") or "").strip()
+            eff_port = int(ida_port) if ida_port else int(settings.get("port") or 0)
+            eff_host = str(ida_host or settings.get("host") or ida_helper.DEFAULT_HOST)
+            if raw_url:
+                preview_endpoint = ida_helper.validate_endpoint_url(
+                    raw_url,
+                    allow_remote=bool(settings.get("allow_remote")),
+                    allow_unsafe=bool(settings.get("allow_unsafe")),
+                )
+            elif eff_port or ida_host:
+                preview_endpoint = ida_helper.validate_endpoint_url(
+                    ida_helper.core_ida_sync.format_endpoint_url(
+                        ida_helper.connectable_host(eff_host),
+                        eff_port or ida_helper.DEFAULT_PORT,
+                    ),
+                    allow_remote=bool(settings.get("allow_remote")),
+                    allow_unsafe=bool(settings.get("allow_unsafe")),
+                )
+            preview_doc = {
                 "dry_run": True,
                 "tool": tool,
                 "arguments": call_args,
-            })
+            }
+            if preview_endpoint:
+                preview_doc["endpoint"] = preview_endpoint
+            _emit(ctx, "dry_run", preview_doc)
             return
         client, _ = _client(
             ctx, host=ida_host, port=ida_port, url=ida_url, timeout=timeout

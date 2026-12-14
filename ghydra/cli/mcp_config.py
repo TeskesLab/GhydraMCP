@@ -58,6 +58,12 @@ def mcp_config(ctx, groups, host, output, no_x64dbg, with_ida, gateway, show_sec
                   err=True)
         ctx.exit(1)
         return
+    if gateway and with_ida:
+        rich_echo("error: --with-ida adds an HTTP entry alongside the bridge; "
+                  "the gateway does not configure IDA. Use one or the other.",
+                  err=True)
+        ctx.exit(1)
+        return
     try:
         selected = mcpconfig.parse_groups(groups)
     except ValueError as exc:

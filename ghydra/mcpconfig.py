@@ -122,17 +122,26 @@ def ida_entry(settings: Optional[dict] = None) -> Tuple[Optional[Dict[str, Any]]
             'the IDA integration is disabled: enable it with GHYDRA_IDA=1 or '
             '"ida": {"enabled": true} in ~/.ghydra/config.json'
         )
-    raw_url = resolved.get("url") or ida_helper.core_ida_sync.format_endpoint_url(
-        ida_helper.connectable_host(resolved.get("host")),
-        int(resolved.get("port") or ida_helper.DEFAULT_PORT),
-    )
+    raw_url = resolved.get("url")
+    if not raw_url:
+        raw_port = resolved.get("port")
+        try:
+            port_num = int(raw_port if raw_port not in (None, "", 0) else ida_helper.DEFAULT_PORT)
+        except (TypeError, ValueError):
+            return None, f"invalid IDA port {raw_port!r}"
+        if not (1 <= port_num <= 65535):
+            return None, f"invalid IDA port {port_num}; expected 1-65535"
+        raw_url = ida_helper.core_ida_sync.format_endpoint_url(
+            ida_helper.connectable_host(resolved.get("host")),
+            port_num,
+        )
     try:
         endpoint = ida_helper.validate_endpoint_url(
             raw_url,
             allow_remote=bool(resolved.get("allow_remote")),
             allow_unsafe=bool(resolved.get("allow_unsafe")),
         )
-    except ida_helper.IDAError as exc:
+    except (ida_helper.IDAError, ValueError) as exc:
         return None, str(exc)
     return {"type": "http", "url": endpoint}, None
 

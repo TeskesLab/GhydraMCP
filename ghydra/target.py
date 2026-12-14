@@ -46,12 +46,13 @@ def normalize_path(path: Any) -> str:
     case-insensitively (the file system does), a POSIX path does not, both separators
     mean the same thing, and a UNC path keeps its `//`.
     """
-    text = str(path or "").strip()
-    if not text:
+    raw_text = str(path or "").strip()
+    if not raw_text:
         return ""
-    windows = bool(_DRIVE.match(text)) or "\\" in text
-    text = text.replace("\\", "/")
-    prefix = "//" if text.startswith("//") else ""
+    text = raw_text.replace("\\", "/")
+    text = re.sub(r"^/+([A-Za-z]:)", r"\1", text)
+    windows = bool(_DRIVE.match(text)) or "\\" in raw_text
+    prefix = "//" if (text.startswith("//") and not text.startswith("///")) else ""
     body = text[2:] if prefix else text
     body = re.sub(r"/+", "/", body)
     if len(body) > 1:
@@ -84,6 +85,8 @@ class TargetDescriptor:
     module_path: str = ""
     md5: str = ""
     peer_md5: str = ""
+    sha256: str = ""
+    peer_sha256: str = ""
     session: Dict[str, Any] = field(default_factory=dict)
     source: Dict[str, Any] = field(default_factory=dict)
 
@@ -131,29 +134,38 @@ class TargetDescriptor:
         image_base = _ghidra_int(program.get("imageBase"))
         if image_base is None:
             image_base = _ghidra_int(program.get("image_base"))
-        ida_base = _as_int(ida_metadata.get("base"))
+        ida_base = _ghidra_int(ida_metadata.get("base"))
         if ida_base is None:
-            ida_base = _as_int(ida_health.get("imagebase"))
+            ida_base = _ghidra_int(ida_health.get("imagebase"))
         return cls(
             binary=str(program.get("executablePath") or program.get("path") or program.get("name") or ""),
             arch=str(program.get("language") or program.get("architecture") or ""),
             image_base=image_base or 0,
             module_base=ida_base,
-            module_size=_as_int(ida_metadata.get("size")),
+            module_size=_ghidra_int(ida_metadata.get("size")),
             module_path=str(ida_metadata.get("path") or ida_health.get("input_path") or ""),
-            md5=str(program.get("executableMD5") or program.get("md5") or ""),
+            md5=str(program.get("executableMD5") or program.get("executableMd5") or program.get("md5") or ""),
             peer_md5=str(ida_metadata.get("md5") or ""),
+            sha256=str(program.get("executableSHA256") or program.get("executableSha256") or program.get("sha256") or ""),
+            peer_sha256=str(ida_metadata.get("sha256") or ""),
             session=dict(session or {}),
             source=dict(source or {}),
         )
 
     # ------------------------------------------------------------------ identity
     def same_binary(self) -> bool:
-        """True when both sides agree on MD5 or normalized full path."""
+        """True when both sides agree on MD5, SHA-256, or normalized full path."""
         g_md5 = self.md5.strip().lower()
         p_md5 = self.peer_md5.strip().lower()
         if g_md5 and p_md5:
-            return g_md5 == p_md5
+            if g_md5 != p_md5:
+                return False
+        g_sha = self.sha256.strip().lower()
+        p_sha = self.peer_sha256.strip().lower()
+        if g_sha and p_sha:
+            return g_sha == p_sha
+        if g_md5 and p_md5:
+            return True
         left = normalize_path(self.binary)
         right = normalize_path(self.module_path)
         return bool(left) and left == right
@@ -162,11 +174,18 @@ class TargetDescriptor:
         """What the two sides say about binary identity, with the reason."""
         g_md5 = self.md5.strip().lower()
         p_md5 = self.peer_md5.strip().lower()
-        if g_md5 and p_md5:
-            if g_md5 == p_md5:
-                return {"same_binary": True, "match": "md5", "reason": None}
+        g_sha = self.sha256.strip().lower()
+        p_sha = self.peer_sha256.strip().lower()
+        if g_md5 and p_md5 and g_md5 != p_md5:
             return {"same_binary": False, "match": "different",
                     "reason": "the two sides report different binary MD5 digests"}
+        if g_sha and p_sha:
+            if g_sha != p_sha:
+                return {"same_binary": False, "match": "different",
+                        "reason": "the two sides report different binary SHA-256 digests"}
+            return {"same_binary": True, "match": "md5", "reason": None}
+        if g_md5 and p_md5:
+            return {"same_binary": True, "match": "md5", "reason": None}
         left = normalize_path(self.binary)
         right = normalize_path(self.module_path)
         if not left:

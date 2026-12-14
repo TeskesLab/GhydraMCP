@@ -196,7 +196,7 @@ def collect_ghidra(client: GhidraHTTPClient, request: ReportRequest) -> Dict[str
 def collect_ida(ghidra: Dict[str, Any], request: ReportRequest) -> Dict[str, Any]:
     """What IDA Pro knows about the program, verified by MD5/path identity."""
     program = ghidra.get("program") or {}
-    md5 = str(program.get("executableMD5") or program.get("md5") or "")
+    md5 = str(program.get("executableMD5") or program.get("executableMd5") or program.get("md5") or "")
     try:
         client, _ = ida_helper.resolve_client(
             request.ida_config,
@@ -213,17 +213,22 @@ def collect_ida(ghidra: Dict[str, Any], request: ReportRequest) -> Dict[str, Any
     except ida_helper.IDAError as exc:
         return {"enabled": False, "errors": [f"ida ({exc.code}): {exc}"], "functions": []}
 
-    fn_page = fn_res.get("data") if isinstance(fn_res.get("data"), dict) else {}
+    fn_page = ida_helper.core_ida_sync.normalize_page_payload(fn_res.get("data"), item_key="data")
+    if fn_page.get("error"):
+        err = str(fn_page["error"])
+        code = ida_helper._classify_error_message(err)
+        return {"enabled": False, "errors": [f"ida ({code}): {err}"], "functions": []}
     fn_list = fn_page.get("data") if isinstance(fn_page.get("data"), list) else []
-    total = fn_page.get("total", len(fn_list))
-    fn_next = fn_page.get("next_offset")
-    if fn_next is None and isinstance(fn_page.get("cursor"), dict) and not fn_page["cursor"].get("done"):
-        fn_next = fn_page["cursor"].get("next")
+    raw_total = fn_page.get("total")
+    total = len(fn_list) if raw_total is None else raw_total
+    cursor_done = isinstance(fn_page.get("cursor"), dict) and fn_page["cursor"].get("done") is True
+    fn_next = None if cursor_done else ida_helper.core_ida_sync.next_disasm_offset(fn_page, 0)
     fn_trunc = (
         bool(fn_res.get("truncated"))
         or bool(fn_page.get("truncated"))
         or (fn_next is not None)
         or ida_helper.core_ida_sync.cursor_incomplete(fn_page, 0)
+        or (isinstance(total, int) and not isinstance(total, bool) and total > len(fn_list))
     )
     out_ida: Dict[str, Any] = {
         "enabled": True,
@@ -257,7 +262,12 @@ def collect_ida_code(ida_data: Dict[str, Any], chosen: List[Dict[str, Any]],
         return []
     out: List[Dict[str, Any]] = []
     for item in chosen[:limit]:
-        g_hex = _hex(item.get("address"))
+        raw_g_addr = str(item.get("address") or "").strip()
+        if ":" in raw_g_addr:
+            space = raw_g_addr.split(":", 1)[0].strip().lower()
+            if space and space != "ram":
+                continue
+        g_hex = _hex(raw_g_addr)
         if not g_hex:
             continue
         try:
@@ -292,6 +302,7 @@ def collect_ida_code(ida_data: Dict[str, Any], chosen: List[Dict[str, Any]],
                 total_lines = payload.get("total_lines")
             chunk = str(payload.get("code") or "")
             cursor = payload.get("cursor")
+            cursor_done = isinstance(cursor, dict) and cursor.get("done") is True
             cancelled = isinstance(cursor, dict) and cursor.get("cancelled") is True
             nxt = ida_helper.core_ida_sync.next_disasm_offset(payload, offset)
             incomplete = ida_helper.core_ida_sync.cursor_incomplete(payload, offset)
@@ -316,7 +327,7 @@ def collect_ida_code(ida_data: Dict[str, Any], chosen: List[Dict[str, Any]],
                 truncated = True
                 next_offset = offset
                 break
-            if offset == 0 and payload.get("truncated"):
+            if payload.get("truncated") and not cursor_done:
                 truncated = True
                 next_offset = None
                 break
@@ -355,9 +366,20 @@ def compare_ghidra_ida(ghidra: Dict[str, Any], ida_data: Dict[str, Any]) -> Dict
     if not g_base or not i_base:
         return {}
 
+    def _addr_hex(raw: Any) -> str:
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        if ":" in text:
+            space, rest = text.split(":", 1)
+            if space.strip().lower() != "ram":
+                return ""
+            text = rest.strip()
+        return _hex(text)
+
     ghidra_addresses: Dict[str, Dict[str, Any]] = {}
     for function in ghidra.get("functions") or []:
-        address = _hex(function.get("address"))
+        address = _addr_hex(function.get("address"))
         if address:
             ghidra_addresses[address] = function
 
@@ -493,9 +515,20 @@ def compare_tools(ghidra: Dict[str, Any], kuna_data: Dict[str, Any]) -> Dict[str
     a fact about the two tools rather than about the binary - and it is the
     fastest way to see where the two decompilers disagree.
     """
+    def _addr_hex(raw: Any) -> str:
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        if ":" in text:
+            space, rest = text.split(":", 1)
+            if space.strip().lower() != "ram":
+                return ""
+            text = rest.strip()
+        return _hex(text)
+
     ghidra_addresses: Dict[str, Dict[str, Any]] = {}
     for function in ghidra.get("functions") or []:
-        address = _hex(function.get("address"))
+        address = _addr_hex(function.get("address"))
         if address:
             ghidra_addresses[address] = function
     kuna_addresses = kuna_functions_by_address(kuna_data.get("index") or [])

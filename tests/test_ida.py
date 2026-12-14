@@ -305,9 +305,20 @@ def _make_handler(state: _FakeIDAState):
 
             if tool == "export_funcs":
                 fmt = (args or {}).get("format", "json")
+                funcs_out = []
+                if fmt == "prototypes":
+                    funcs_out = [
+                        {
+                            "addr": fn.get("addr", ""),
+                            "name": fn.get("name", ""),
+                            "prototype": fn.get("prototype") or "",
+                        }
+                        for fn in (getattr(state, "functions_list", None) or [])
+                        if isinstance(fn, dict)
+                    ]
                 self._send_json(200, {
                     "jsonrpc": "2.0", "id": req_id,
-                    "result": {"structuredContent": {"format": fmt, "functions": []}, "isError": False},
+                    "result": {"structuredContent": {"format": fmt, "functions": funcs_out}, "isError": False},
                 })
                 return
 
@@ -1677,7 +1688,10 @@ class CodexReviewRegressionTests(unittest.TestCase):
             if tool_name == "disasm":
                 return {"data": {"asm": {"lines": [{"addr": (args or {}).get("addr", ""), "instruction": "nop"}]}}}
             if tool_name == "export_funcs":
-                return {"data": {"format": "prototypes", "functions": []}}
+                return {"data": {"format": "prototypes", "functions": [
+                    {"addr": "0x140001000", "name": "sub_140001000", "prototype": ""},
+                    {"addr": "0x140001100", "name": "sub_140001100", "prototype": ""},
+                ]}}
             if tool_name == "rename":
                 return {"data": {
                     "func": [
@@ -2803,7 +2817,10 @@ class CodexReviewRegressionTests(unittest.TestCase):
             if tool_name == "disasm":
                 return {"data": {"asm": {"lines": [{"addr": (args or {}).get("addr", ""), "instruction": "nop"}]}}}
             if tool_name == "export_funcs":
-                return {"data": {"format": "prototypes", "functions": []}}
+                return {"data": {"format": "prototypes", "functions": [
+                    {"addr": "0x140001000", "name": "sub_140001000", "prototype": ""},
+                    {"addr": "0x140001100", "name": "sub_140001100", "prototype": ""},
+                ]}}
             if tool_name == "rename":
                 return {
                     "data": {"func": [{"addr": "0x140001000", "ok": True}], "summary": {"ok": 1, "failed": 1}},
@@ -4006,6 +4023,204 @@ class CodexReviewRegressionTests(unittest.TestCase):
                     report_mod.ReportRequest(binary=state.input_path),
                 )
             self.assertTrue(rep_ida["functions_truncated"])
+
+    def test_round16_recursive_hardening(self) -> None:
+        from click.testing import CliRunner
+        import bridge_mcp_hydra as bridge
+        from ghydra import doctor as doctor_mod
+        from ghydra import mcpconfig as mcpconfig_mod
+        from ghydra import report as report_mod
+        from ghydra.cli.mcp_config import mcp_config as mcp_config_cmd
+        from ghydra.core import ida_sync as core_ida_sync
+        from ghydra.formatters.table_formatter import TableFormatter
+        from ghydra.target import TargetDescriptor
+
+        # 1. Codex R16 Finding 1: omitted prototype entry marks _signature_unknown=True & addr=0 works
+        client_stub = mock.MagicMock()
+        client_stub.call_tool.return_value = {"data": {"format": "prototypes", "functions": []}}
+        fn_zero = [{"address": "0x0", "addr": 0, "name": "reset_vec", "signature": None}]
+        ida_helper._hydrate_ida_signatures(client_stub, fn_zero)
+        self.assertTrue(fn_zero[0]["_signature_unknown"])
+        actions_zero = core_ida_sync.plan_sync(
+            "ghidra-to-ida",
+            [{"address": "0x0", "name": "FUN_0", "signature": "void FUN_0(void)"}],
+            fn_zero,
+            0,
+            0,
+            include_signatures=True,
+            overwrite_named=False,
+        )
+        self.assertEqual([], actions_zero["signatures"])
+
+        # 2. Codex R16 Finding 2: wrapped result error list fails closed across MCP/report/export
+        wrapped_err = {"result": [{"error": "query failed"}]}
+        self.assertIn("query failed", ida_helper._extract_structured_error(wrapped_err) or "")
+        self.assertIn("query failed", bridge._ida_extract_structured_error(wrapped_err) or "")
+        bad_client = ida_helper.Client(url="http://127.0.0.1:13337/mcp")
+        with mock.patch.object(bad_client, "call_tool", return_value={"data": {"result": [{"error": "query failed"}]}}):
+            with self.assertRaises(ida_helper.IDAError):
+                bad_client.functions()
+            with self.assertRaises(ida_helper.IDAError):
+                ida_helper._collect_mcp_export_functions(bad_client, [], 10)
+
+        # Bridge ida_sync fail-closed on wrapped list_funcs error
+        with mock.patch.object(bridge, "_ida_select_endpoint", return_value=("http://127.0.0.1:13337/mcp", {"allow_remote": False, "allow_unsafe": False})), \
+                mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                mock.patch.object(bridge, "_ida_read_metadata", return_value={"module": "t.exe", "md5": "aa", "base": "0x400000"}), \
+                mock.patch.object(bridge, "safe_get", side_effect=lambda port, ep, params=None: (
+                    {"success": True, "result": {"name": "t.exe", "executableMD5": "aa", "imageBase": "400000"}}
+                    if ep == "program"
+                    else {"success": True, "result": [{"address": "401000", "name": "sub_401000", "signature": "int f(void)"}]}
+                )), \
+                mock.patch.object(bridge, "_ida_call_tool", side_effect=[
+                    {"data": {"status": "ok", "hexrays_ready": True}},
+                    {"data": {"result": [{"error": "query failed"}]}},
+                ]):
+            out_err = bridge.ida_sync.__wrapped__(port=8192, include_signatures=True)
+            self.assertFalse(out_err["success"])
+            self.assertIn("query failed", out_err["error"]["message"])
+
+        # 3. Codex R16 Finding 3: ASCII-only byte-bounded filenames in IDALIB_EXPORT_SCRIPT
+        self.assertIn('"A" <= c <= "Z"', core_ida_sync.IDALIB_EXPORT_SCRIPT)
+        self.assertIn("os.replace", core_ida_sync.IDALIB_EXPORT_SCRIPT)
+        cjk_name = "\u6f22\u5b57" * 100
+        cleaned = "".join(
+            c if ("A" <= c <= "Z" or "a" <= c <= "z" or "0" <= c <= "9" or c in "._-") else "_"
+            for c in f"0x1000_{cjk_name}"
+        ).strip("._-")
+        if len(cleaned) > 120:
+            cleaned = f"{cleaned[:111].rstrip('._-') or 'fn'}_deadbeef"
+        self.assertLessEqual(len(cleaned.encode("utf-8")), 120)
+        self.assertTrue(cleaned.isascii())
+
+        # 4. URL validation (?ext=UNSAFE, bad port ValueError, wildcard normalization)
+        for bad_url in (
+            "http://127.0.0.1:13337/output/a.json?ext=unsafe",
+            "http://127.0.0.1:notaport/mcp",
+            "http://[::bad",
+        ):
+            with self.assertRaises(ida_helper.IDAError):
+                ida_helper.validate_endpoint_url(bad_url)
+            with self.assertRaises(bridge._IdaFailure):
+                bridge._ida_validate_url(bad_url)
+        self.assertIn("127.0.0.1:13337", ida_helper.validate_endpoint_url("http://0.0.0.0:13337/mcp"))
+        self.assertIn("[::1]:13337", ida_helper.validate_endpoint_url("http://[::]:13337/mcp"))
+        self.assertIn("127.0.0.1:13337", bridge._ida_validate_url("http://0.0.0.0:13337/mcp"))
+        self.assertIn("[::1]:13337", bridge._ida_validate_url("http://[::]:13337/mcp"))
+
+        # 5. download_output blocks redirects & path traversal
+        c_dl = ida_helper.Client(url="http://127.0.0.1:13337/mcp")
+        with mock.patch.object(ida_helper.requests, "get", return_value=mock.MagicMock(status_code=302, headers={"Location": "http://127.0.0.1:9999/secret"})) as mock_get:
+            with self.assertRaises(ida_helper.IDAError):
+                c_dl.download_output("/output/a.json")
+            self.assertFalse(mock_get.call_args.kwargs.get("allow_redirects", True))
+        with self.assertRaises(ida_helper.IDAError):
+            c_dl.download_output("/output/%2e%2e/secret.json")
+
+        # 6. select_instance binary_path works without NameError & verify_binary_identity keeps base=0
+        inst = ida_helper.select_instance(
+            [{"port": 13337, "url": "http://127.0.0.1:13337/mcp", "reachable": True, "metadata": {"path": "C:/opt/bin/app", "module": "app"}}],
+            binary_path="C:\\opt\\bin\\app",
+        )
+        self.assertEqual(inst["port"], 13337)
+        core_ida_sync.verify_binary_identity(
+            {"name": "app", "imageBase": "0x0"},
+            {"module": "app", "base": 0},
+        )
+
+        # 7. Disasm inline `;` comments + _hydrate_ghidra_annotations plateComment & fail-closed
+        self.assertEqual(core_ida_sync.extract_disasm_entry_comment({"lines": ["0x1: nop ; hello world"]}), "hello world")
+        self.assertTrue(core_ida_sync.disasm_comment_hydration_incomplete({"data": [{"addr": "0x1", "error": "bad addr"}]}))
+
+        class _ErrGhidra:
+            def get(self, ep, params=None):
+                return {"result": {"error": "missing"}}
+
+        g_fn_err = {"address": "0x401000", "name": "f"}
+        ida_helper._hydrate_ghidra_annotations(_ErrGhidra(), [{"ghidra_addr": "0x401000", "ghidra": g_fn_err}], include_comments=True, include_signatures=False)
+        self.assertTrue(g_fn_err.get("_comment_unknown"))
+
+        class _OkPlateGhidra:
+            def get(self, ep, params=None):
+                return {"result": {"plateComment": "kept plate", "signature": "int f(void)"}}
+
+        g_fn_ok = {"address": "0x401000", "name": "f"}
+        ida_helper._hydrate_ghidra_annotations(_OkPlateGhidra(), [{"ghidra_addr": "0x401000", "ghidra": g_fn_ok}], include_comments=True, include_signatures=True)
+        self.assertEqual(g_fn_ok["comment"], "kept plate")
+        self.assertEqual(g_fn_ok["signature"], "int f(void)")
+
+        # 8. tally_ida_mutations unwrap + safe int
+        _, ok_cnt, fail_cnt = core_ida_sync.tally_ida_mutations("rename", {"result": [{"ok": True}, {"error": "dup"}], "summary": {"ok": "1", "failed": "1"}}, 2)
+        self.assertEqual((ok_cnt, fail_cnt), (1, 1))
+
+        # 9. Empty 0-byte .streaming reclamation vs opaque sentinel preservation, export_covers None & resolve_export_record slug
+        with tempfile.TemporaryDirectory() as tmp:
+            troot = Path(tmp) / "empty_marker_dir"
+            troot.mkdir()
+            (troot / ".streaming").write_text("", encoding="utf-8")
+            marker_path, token = ida_helper._claim_export_marker(troot)
+            self.assertTrue(marker_path.is_file())
+            self.assertTrue(bool(token))
+
+            ext_dir = Path(tmp) / "ext_marker_dir"
+            ext_dir.mkdir()
+            ext_marker = ext_dir / ".streaming"
+            ext_marker.write_text("external\n", encoding="utf-8")
+            with self.assertRaises(ida_helper.IDAError) as ext_exc:
+                ida_helper._claim_export_marker(ext_dir)
+            self.assertEqual("IDA_BUSY", ext_exc.exception.code)
+            self.assertTrue(ext_marker.is_file())
+
+            self.assertFalse(core_ida_sync.export_covers({"complete": False, "functions": 1, "max_functions": 1}, [], max_functions=None, include_disasm=False))
+            rec, ambig = core_ida_sync.resolve_export_record([{"addr": "0x1000", "name": "f", "slug": "my-slug"}], "my-slug")
+            self.assertIsNotNone(rec)
+            self.assertEqual(rec["slug"], "my-slug")
+            self.assertEqual([], ambig)
+
+        # 10. TargetDescriptor hex parsing & sha256 verification
+        with tempfile.NamedTemporaryFile("wb", delete=False) as tf:
+            tf.write(b"MZtest")
+            tpath = tf.name
+        try:
+            td_bad = TargetDescriptor.from_program_and_ida(
+                {"executablePath": tpath, "executableMD5": "aa" * 16, "executableSHA256": "0" * 64, "imageBase": "10000000"},
+                {"path": tpath, "md5": "aa" * 16, "sha256": "1" * 64, "base": "0x140000000"},
+            )
+            self.assertFalse(td_bad.same_binary())
+            self.assertEqual(td_bad.image_base, 0x10000000)
+        finally:
+            os.unlink(tpath)
+
+        # 11. doctor, mcpconfig, mcp-config --gateway --with-ida, report spaces/page2, formatter
+        cfg_bad_port = type("Cfg", (), {"ida_section": lambda self: {"enabled": True, "port": 70000}})()
+        doc_res_port = doctor_mod.check_ida(cfg_bad_port)
+        self.assertEqual(doc_res_port.status, doctor_mod.STATUS_FAIL)
+        cfg_bad_url = type("Cfg", (), {"ida_section": lambda self: {"enabled": True, "url": "http://127.0.0.1:notaport/mcp"}})()
+        doc_res_url = doctor_mod.check_ida(cfg_bad_url)
+        self.assertEqual(doc_res_url.status, doctor_mod.STATUS_FAIL)
+        entry_p, reason_p = mcpconfig_mod.ida_entry({"enabled": True, "port": 70000})
+        self.assertIsNone(entry_p)
+        self.assertIn("invalid IDA port", reason_p or "")
+        entry_u, reason_u = mcpconfig_mod.ida_entry({"enabled": True, "url": "http://127.0.0.1:notaport/mcp"})
+        self.assertIsNone(entry_u)
+        self.assertTrue(bool(reason_u))
+
+        runner = CliRunner()
+        res_cli = runner.invoke(mcp_config_cmd, ["--gateway", "--with-ida"])
+        self.assertNotEqual(res_cli.exit_code, 0)
+
+        diff = report_mod.compare_ghidra_ida(
+            {"functions": [{"address": "ram:10001000", "name": "f"}, {"address": "EXTERNAL:0001 foo", "name": "ext"}]},
+            {"enabled": True, "correlation": {"ghidra_image_base": "0x10000000", "ida_image_base": "0x10000000"}, "functions": [{"addr": "0x10001000", "name": "f"}]},
+        )
+        self.assertEqual(diff["both_count"], 1)
+        self.assertEqual([], diff["only_ghidra"])
+
+        tfmt = TableFormatter(use_colors=False)
+        rendered_call = bridge.format_ida_result({"success": True, "result": {"tool": "analyze", "data": {"ok": True}}}, tool="analyze")
+        self.assertIn("analyze", rendered_call)
+        rendered_asm = tfmt.format_ida({"kind": "disasm", "data": {"asm": {"lines": [{"addr": "0x1", "instruction": "nop"}], "cursor": {"next": 100}}}})
+        self.assertIn("100", rendered_asm)
 
 
 if __name__ == "__main__":
