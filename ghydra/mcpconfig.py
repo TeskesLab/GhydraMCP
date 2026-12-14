@@ -25,6 +25,7 @@ import os
 import shutil
 import sys
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
 from . import ida as ida_helper
 from . import x64dbg as debugger
@@ -124,13 +125,24 @@ def ida_entry(settings: Optional[dict] = None) -> Tuple[Optional[Dict[str, Any]]
         )
     raw_url = resolved.get("url")
     if not raw_url:
-        raw_port = resolved.get("port")
-        try:
-            port_num = int(raw_port if raw_port not in (None, "", 0) else ida_helper.DEFAULT_PORT)
-        except (TypeError, ValueError):
+        raw_env_port = os.environ.get(ida_helper.ENV_PORT)
+        if raw_env_port is not None and raw_env_port.strip() != "":
+            raw_port: Any = raw_env_port.strip()
+        elif isinstance(settings, dict) and "port" in settings:
+            raw_port = settings.get("port")
+        else:
+            raw_port = resolved.get("port")
+        if isinstance(raw_port, bool):
             return None, f"invalid IDA port {raw_port!r}"
-        if not (1 <= port_num <= 65535):
-            return None, f"invalid IDA port {port_num}; expected 1-65535"
+        if raw_port in (None, "") or (raw_port == 0 and not isinstance(raw_port, str)):
+            port_num = ida_helper.DEFAULT_PORT
+        else:
+            try:
+                port_num = int(raw_port)
+            except (TypeError, ValueError):
+                return None, f"invalid IDA port {raw_port!r}"
+            if not (1 <= port_num <= 65535):
+                return None, f"invalid IDA port {port_num}; expected 1-65535"
         raw_url = ida_helper.core_ida_sync.format_endpoint_url(
             ida_helper.connectable_host(resolved.get("host")),
             port_num,
@@ -206,6 +218,24 @@ def build(groups: Optional[List[str]] = None,
     return document
 
 
+def _redact_url_userinfo(url: str) -> str:
+    raw = str(url or "")
+    if "@" not in raw:
+        return raw
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return raw
+    if parts.username is None and parts.password is None:
+        return raw
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    hostport = f"{host}:{parts.port}" if parts.port is not None else host
+    netloc = f"{MASK}@{hostport}" if hostport else MASK
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
+
+
 def summary(document: Dict[str, Any], include_secrets: bool = False) -> List[str]:
     """The lines a terminal gets: what is registered, and why something is not."""
     lines = []
@@ -213,7 +243,7 @@ def summary(document: Dict[str, Any], include_secrets: bool = False) -> List[str
     for name in sorted(servers):
         entry = servers[name]
         if entry.get("url"):
-            url = entry["url"]
+            url = entry["url"] if include_secrets else _redact_url_userinfo(entry["url"])
             token = (entry.get("headers") or {}).get("Authorization", "")
             shown = token if include_secrets else (
                 token.split(" ", 1)[0] + " " + MASK if token else "")
@@ -231,9 +261,13 @@ def summary(document: Dict[str, Any], include_secrets: bool = False) -> List[str
 
 
 def mask(document: Dict[str, Any]) -> Dict[str, Any]:
-    """The same document with every bearer token replaced by the mask."""
+    """The same document with every bearer token and URL userinfo replaced by the mask."""
     masked = json.loads(json.dumps(document))
     for entry in (masked.get("mcpServers") or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("url"):
+            entry["url"] = _redact_url_userinfo(str(entry["url"]))
         headers = entry.get("headers")
         if isinstance(headers, dict) and "Authorization" in headers:
             scheme = str(headers["Authorization"]).split(" ", 1)[0]

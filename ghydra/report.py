@@ -170,9 +170,32 @@ def collect_ghidra(client: GhidraHTTPClient, request: ReportRequest) -> Dict[str
     program = safe("program", "program")
     out["program"] = _result(program) if program else {}
 
-    functions = safe("functions", "functions", {"limit": request.max_functions})
-    out["functions"] = _result(functions) if functions else []
-    out["function_total"] = _meta(functions).get("total", len(out["functions"]))
+    if request.max_functions <= 1000:
+        functions = safe("functions", "functions", {"limit": request.max_functions})
+        out["functions"] = _result(functions) if functions else []
+        out["function_total"] = _meta(functions).get("total", len(out["functions"]))
+    else:
+        fn_all: List[Dict[str, Any]] = []
+        fn_total: Optional[int] = None
+        offset = 0
+        while len(fn_all) < request.max_functions:
+            page_limit = min(request.max_functions - len(fn_all), 1000)
+            page_env = safe("functions", "functions", {"limit": page_limit, "offset": offset})
+            if not page_env:
+                break
+            batch = _result(page_env)
+            if fn_total is None:
+                raw_t = _meta(page_env).get("total")
+                if isinstance(raw_t, int) and not isinstance(raw_t, bool):
+                    fn_total = raw_t
+            if not isinstance(batch, list) or not batch:
+                break
+            fn_all.extend(batch)
+            if len(batch) < page_limit or (fn_total is not None and offset + len(batch) >= fn_total):
+                break
+            offset += len(batch)
+        out["functions"] = fn_all[:request.max_functions]
+        out["function_total"] = fn_total if fn_total is not None else len(out["functions"])
 
     strings = safe("strings", "strings", {"limit": request.max_strings})
     out["strings"] = _result(strings) if strings else []
@@ -209,27 +232,106 @@ def collect_ida(ghidra: Dict[str, Any], request: ReportRequest) -> Dict[str, Any
         health = client.health(require_idle=False)
         metadata = client.metadata()
         correlation = ida_helper.correlate_target(program, metadata, health)
-        fn_res = client.functions(offset=0, count=request.max_functions, fetch_full=True)
+        fn_list: List[Dict[str, Any]] = []
+        seen_fn_keys = set()
+        total: Any = None
+        offset = 0
+        fn_next: Any = None
+        fn_trunc = False
+        first_download_url = None
+        first_error = None
+        req_limit = max(0, int(request.max_functions))
+        prev_next: Any = None
+        for _page in range(500):
+            if len(fn_list) >= req_limit:
+                break
+            page_count = min(req_limit - len(fn_list), 1000)
+            try:
+                fn_res = client.functions(offset=offset, count=page_count, fetch_full=True)
+            except ida_helper.IDAError as exc:
+                if _page == 0:
+                    raise
+                fn_trunc = True
+                break
+            if _page == 0 and fn_res.get("download_url"):
+                first_download_url = fn_res.get("download_url")
+            fn_page = ida_helper.core_ida_sync.normalize_page_payload(fn_res.get("data"), item_key="data")
+            if fn_page.get("error"):
+                err = str(fn_page["error"])
+                code = ida_helper._classify_error_message(err)
+                if _page == 0:
+                    first_error = {"enabled": False, "errors": [f"ida ({code}): {err}"], "functions": []}
+                    break
+                fn_trunc = True
+                break
+            batch = fn_page.get("data") if isinstance(fn_page.get("data"), list) else []
+            raw_total = fn_page.get("total")
+            if total is None and isinstance(raw_total, int) and not isinstance(raw_total, bool):
+                total = raw_total
+            added_this_page = 0
+            for fn in batch:
+                if not isinstance(fn, dict):
+                    continue
+                raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
+                addr_key = str(raw_addr).strip().lower() if raw_addr not in (None, "") else ""
+                name_key = str(fn.get("name") or "").strip().lower()
+                key = (addr_key, name_key) if (addr_key or name_key) else None
+                if key is not None and key in seen_fn_keys:
+                    continue
+                if key is not None:
+                    seen_fn_keys.add(key)
+                fn_list.append(fn)
+                added_this_page += 1
+                if len(fn_list) >= req_limit:
+                    break
+            cursor_done = isinstance(fn_page.get("cursor"), dict) and fn_page["cursor"].get("done") is True
+            nxt = None if cursor_done else ida_helper.core_ida_sync.next_disasm_offset(fn_page, offset)
+            incomplete = ida_helper.core_ida_sync.cursor_incomplete(fn_page, offset)
+            resp_trunc = bool(fn_res.get("truncated"))
+            page_trunc = bool(fn_page.get("truncated")) and nxt is None and not cursor_done
+            if _page > 0 and batch and added_this_page == 0:
+                fn_trunc = True
+                fn_next = nxt if nxt is not None else prev_next
+                break
+            if resp_trunc or page_trunc or (nxt is None and incomplete):
+                fn_trunc = True
+                fn_next = nxt if nxt is not None else (offset + len(batch) if batch else None)
+                break
+            if len(fn_list) >= req_limit:
+                has_more = (nxt is not None) or (
+                    isinstance(total, int) and not isinstance(total, bool) and total > len(fn_list)
+                )
+                fn_trunc = has_more
+                fn_next = nxt if has_more else None
+                break
+            if nxt is not None:
+                if not batch:
+                    fn_trunc = True
+                    fn_next = nxt
+                    break
+                prev_next = nxt
+                offset = nxt
+                continue
+            if (
+                not cursor_done
+                and isinstance(total, int)
+                and not isinstance(total, bool)
+                and batch
+                and (offset + len(batch)) < total
+            ):
+                prev_next = offset + len(batch)
+                offset += len(batch)
+                continue
+            break
+        else:
+            fn_trunc = True
+        if first_error is not None:
+            return first_error
     except ida_helper.IDAError as exc:
         return {"enabled": False, "errors": [f"ida ({exc.code}): {exc}"], "functions": []}
 
-    fn_page = ida_helper.core_ida_sync.normalize_page_payload(fn_res.get("data"), item_key="data")
-    if fn_page.get("error"):
-        err = str(fn_page["error"])
-        code = ida_helper._classify_error_message(err)
-        return {"enabled": False, "errors": [f"ida ({code}): {err}"], "functions": []}
-    fn_list = fn_page.get("data") if isinstance(fn_page.get("data"), list) else []
-    raw_total = fn_page.get("total")
-    total = len(fn_list) if raw_total is None else raw_total
-    cursor_done = isinstance(fn_page.get("cursor"), dict) and fn_page["cursor"].get("done") is True
-    fn_next = None if cursor_done else ida_helper.core_ida_sync.next_disasm_offset(fn_page, 0)
-    fn_trunc = (
-        bool(fn_res.get("truncated"))
-        or bool(fn_page.get("truncated"))
-        or (fn_next is not None)
-        or ida_helper.core_ida_sync.cursor_incomplete(fn_page, 0)
-        or (isinstance(total, int) and not isinstance(total, bool) and total > len(fn_list))
-    )
+    if total is None:
+        total = len(fn_list)
     out_ida: Dict[str, Any] = {
         "enabled": True,
         "errors": [],
@@ -244,8 +346,8 @@ def collect_ida(ghidra: Dict[str, Any], request: ReportRequest) -> Dict[str, Any
     }
     if fn_next is not None:
         out_ida["functions_next_offset"] = fn_next
-    if fn_trunc and fn_res.get("download_url"):
-        out_ida["functions_download_url"] = fn_res["download_url"]
+    if fn_trunc and first_download_url:
+        out_ida["functions_download_url"] = first_download_url
     return out_ida
 
 
@@ -263,12 +365,15 @@ def collect_ida_code(ida_data: Dict[str, Any], chosen: List[Dict[str, Any]],
     out: List[Dict[str, Any]] = []
     for item in chosen[:limit]:
         raw_g_addr = str(item.get("address") or "").strip()
+        if "::" in raw_g_addr:
+            continue
         if ":" in raw_g_addr:
-            space = raw_g_addr.split(":", 1)[0].strip().lower()
-            if space and space != "ram":
+            space, rest = raw_g_addr.split(":", 1)
+            if space.strip().lower() != "ram":
                 continue
+            raw_g_addr = rest.strip()
         g_hex = _hex(raw_g_addr)
-        if not g_hex:
+        if not g_hex or not all(ch in "0123456789abcdef" for ch in g_hex):
             continue
         try:
             ida_addr = ida_helper.ghidra_to_ida_address(f"0x{g_hex}", g_base, i_base)
@@ -298,6 +403,8 @@ def collect_ida_code(ida_data: Dict[str, Any], chosen: List[Dict[str, Any]],
                     next_offset = offset
                 break
             payload = res.get("data") if isinstance(res.get("data"), dict) else {}
+            if "code" not in payload and isinstance(payload.get("result"), dict):
+                payload = payload["result"]
             if total_lines is None and payload.get("total_lines") is not None:
                 total_lines = payload.get("total_lines")
             chunk = str(payload.get("code") or "")
@@ -368,14 +475,20 @@ def compare_ghidra_ida(ghidra: Dict[str, Any], ida_data: Dict[str, Any]) -> Dict
 
     def _addr_hex(raw: Any) -> str:
         text = str(raw or "").strip()
-        if not text:
+        if not text or "::" in text:
             return ""
         if ":" in text:
             space, rest = text.split(":", 1)
             if space.strip().lower() != "ram":
                 return ""
             text = rest.strip()
-        return _hex(text)
+        if ":" in text:
+            return ""
+        candidate = text[2:] if text.lower().startswith("0x") else text
+        try:
+            return format(int(candidate, 16), "x")
+        except ValueError:
+            return ""
 
     ghidra_addresses: Dict[str, Dict[str, Any]] = {}
     for function in ghidra.get("functions") or []:
@@ -385,8 +498,10 @@ def compare_ghidra_ida(ghidra: Dict[str, Any], ida_data: Dict[str, Any]) -> Dict
 
     ida_addresses: Dict[str, Dict[str, Any]] = {}
     for function in ida_data.get("functions") or []:
-        raw_addr = function.get("addr") if isinstance(function, dict) else None
-        if not raw_addr:
+        if not isinstance(function, dict):
+            continue
+        raw_addr = function.get("addr") if function.get("addr") is not None else function.get("address")
+        if raw_addr in (None, ""):
             continue
         try:
             translated = ida_helper.ida_to_ghidra_address(raw_addr, i_base, g_base)

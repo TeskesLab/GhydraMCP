@@ -4064,11 +4064,12 @@ class CodexReviewRegressionTests(unittest.TestCase):
                 ida_helper._collect_mcp_export_functions(bad_client, [], 10)
 
         # Bridge ida_sync fail-closed on wrapped list_funcs error
-        with mock.patch.object(bridge, "_ida_select_endpoint", return_value=("http://127.0.0.1:13337/mcp", {"allow_remote": False, "allow_unsafe": False})), \
+        with mock.patch.object(bridge, "_ida_settings", return_value={"enabled": True, "allow_remote": False, "allow_unsafe": False, "host": "127.0.0.1", "port": 0, "url": ""}), \
+                mock.patch.object(bridge, "_ida_select_endpoint", return_value=("http://127.0.0.1:13337/mcp", {"allow_remote": False, "allow_unsafe": False})), \
                 mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
-                mock.patch.object(bridge, "_ida_read_metadata", return_value={"module": "t.exe", "md5": "aa", "base": "0x400000"}), \
+                mock.patch.object(bridge, "_ida_read_metadata", return_value={"module": "t.exe", "md5": "aa" * 16, "base": "0x400000"}), \
                 mock.patch.object(bridge, "safe_get", side_effect=lambda port, ep, params=None: (
-                    {"success": True, "result": {"name": "t.exe", "executableMD5": "aa", "imageBase": "400000"}}
+                    {"success": True, "result": {"name": "t.exe", "executableMD5": "aa" * 16, "imageBase": "400000"}}
                     if ep == "program"
                     else {"success": True, "result": [{"address": "401000", "name": "sub_401000", "signature": "int f(void)"}]}
                 )), \
@@ -4081,7 +4082,7 @@ class CodexReviewRegressionTests(unittest.TestCase):
             self.assertIn("query failed", out_err["error"]["message"])
 
         # 3. Codex R16 Finding 3: ASCII-only byte-bounded filenames in IDALIB_EXPORT_SCRIPT
-        self.assertIn('"A" <= c <= "Z"', core_ida_sync.IDALIB_EXPORT_SCRIPT)
+        self.assertIn('re.sub(r"[^A-Za-z0-9._-]+", "_"', core_ida_sync.IDALIB_EXPORT_SCRIPT)
         self.assertIn("os.replace", core_ida_sync.IDALIB_EXPORT_SCRIPT)
         cjk_name = "\u6f22\u5b57" * 100
         cleaned = "".join(
@@ -4124,8 +4125,8 @@ class CodexReviewRegressionTests(unittest.TestCase):
         )
         self.assertEqual(inst["port"], 13337)
         core_ida_sync.verify_binary_identity(
-            {"name": "app", "imageBase": "0x0"},
-            {"module": "app", "base": 0},
+            {"executablePath": "/opt/bin/app", "imageBase": "0x0"},
+            {"path": "/opt/bin/app", "base": 0},
         )
 
         # 7. Disasm inline `;` comments + _hydrate_ghidra_annotations plateComment & fail-closed
@@ -4221,6 +4222,240 @@ class CodexReviewRegressionTests(unittest.TestCase):
         self.assertIn("analyze", rendered_call)
         rendered_asm = tfmt.format_ida({"kind": "disasm", "data": {"asm": {"lines": [{"addr": "0x1", "instruction": "nop"}], "cursor": {"next": 100}}}})
         self.assertIn("100", rendered_asm)
+
+    def test_round17_recursive_hardening(self):
+        from click.testing import CliRunner
+        from ghydra import doctor as doctor_mod
+        from ghydra import mcpconfig as mcpconfig_mod
+        from ghydra import report as report_mod
+        from ghydra.cli.main import cli as cli_main
+        from ghydra.core import ida_sync as core_ida_sync
+        from ghydra.formatters.table_formatter import TableFormatter
+        from ghydra.target import TargetDescriptor, _function, _ghidra_int, _ghidra_space
+
+        # 1. Codex R17 Finding 1: non-image / overlay / external spaces must NOT alias RAM image addresses
+        self.assertEqual(core_ida_sync.parse_ea_with_space("bank1:00401000"), ("bank1", 0x401000))
+        self.assertEqual(core_ida_sync.parse_ea_with_space("overlay::00401000"), ("overlay::", 0x401000))
+        self.assertEqual(core_ida_sync.parse_ea_with_space("EXTERNAL:00000010"), ("EXTERNAL", 0x10))
+        self.assertEqual(core_ida_sync.parse_ea_with_space("ram:00401000"), ("ram", 0x401000))
+        self.assertIsNone(core_ida_sync.parse_ea("-0x10"))
+        self.assertTrue(core_ida_sync.is_image_address_space(None))
+        self.assertTrue(core_ida_sync.is_image_address_space("ram"))
+        self.assertFalse(core_ida_sync.is_image_address_space("bank1"))
+        self.assertFalse(core_ida_sync.is_image_address_space("overlay::"))
+        self.assertFalse(core_ida_sync.is_image_address_space("EXTERNAL"))
+
+        with self.assertRaises(ida_helper.IDAError):
+            ida_helper.parse_address_int("bank1:00401000")
+        with self.assertRaises(ida_helper.IDAError):
+            ida_helper.ghidra_to_ida_address("overlay::00401000", 0x400000, 0x10000000)
+
+        pairs = core_ida_sync.matched_pairs(
+            [
+                {"address": "ram:00401000", "name": "real_fn"},
+                {"address": "bank1:00402000", "name": "banked_fn"},
+                {"address": "overlay::00403000", "name": "overlay_fn"},
+                {"address": "EXTERNAL:00404000", "name": "ext_fn"},
+            ],
+            [
+                {"addr": "0x10001000", "name": "sub_10001000"},
+                {"addr": "0x10002000", "name": "sub_10002000"},
+                {"addr": "0x10003000", "name": "sub_10003000"},
+                {"addr": "0x10004000", "name": "sub_10004000"},
+            ],
+            0x400000,
+            0x10000000,
+        )
+        self.assertEqual(len(pairs), 1)
+        self.assertEqual(pairs[0]["ghidra_addr"], "0x401000")
+        self.assertEqual(pairs[0]["ghidra"]["address"], "ram:00401000")
+        self.assertEqual(pairs[0]["rva"], 0x1000)
+
+        # 2. Codex R17 Finding 2: disable redirects and bypass proxies on IDA JSON-RPC POST
+        c_post = ida_helper.Client(url="http://127.0.0.1:13337/mcp")
+        with mock.patch.object(
+            ida_helper.requests,
+            "post",
+            return_value=mock.MagicMock(status_code=307, headers={"Location": "http://127.0.0.1:9999/mcp"}),
+        ) as m_post:
+            with self.assertRaises(ida_helper.IDAError):
+                c_post._post({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
+            self.assertFalse(m_post.call_args.kwargs.get("allow_redirects", True))
+            self.assertEqual(m_post.call_args.kwargs.get("proxies"), {"http": None, "https": None})
+
+        with mock.patch.object(
+            bridge.requests,
+            "post",
+            return_value=mock.MagicMock(status_code=302, headers={"Location": "http://127.0.0.1:9999/mcp"}),
+        ) as m_bpost:
+            with self.assertRaises(bridge._IdaFailure):
+                bridge._ida_post("http://127.0.0.1:13337/mcp", "tools/list", {})
+            self.assertFalse(m_bpost.call_args.kwargs.get("allow_redirects", True))
+            self.assertEqual(m_bpost.call_args.kwargs.get("proxies"), {"http": None, "https": None})
+
+        # 3. Codex R17 Finding 3: paginate >1000 functions in sync_annotations, ida_sync, collect_ghidra, collect_ida
+        g_pages = [
+            [{"address": f"0x{0x401000 + i * 0x10:x}", "name": f"g_{i}"} for i in range(1000)],
+            [{"address": f"0x{0x401000 + i * 0x10:x}", "name": f"g_{i}"} for i in range(1000, 1200)],
+        ]
+        i_pages = [
+            [{"addr": f"0x{0x10001000 + i * 0x10:x}", "name": f"sub_{1000 + i}"} for i in range(1000)],
+            [{"addr": f"0x{0x10001000 + i * 0x10:x}", "name": f"sub_{1000 + i}"} for i in range(1000, 1200)],
+        ]
+
+        class _PagedGhidra:
+            def __init__(self):
+                self.calls = []
+
+            def get(self, ep, params=None):
+                self.calls.append((ep, dict(params or {})))
+                if ep == "program":
+                    return {"result": {"executablePath": "/opt/bin/app", "executableMD5": "aa" * 16, "imageBase": "400000"}}
+                if ep == "functions":
+                    off = int((params or {}).get("offset", 0))
+                    page = g_pages[0] if off == 0 else g_pages[1] if off == 1000 else []
+                    lim = int((params or {}).get("limit", 1000))
+                    return {"result": page[:lim], "meta": {"total": 1200}}
+                return {"result": []}
+
+        class _PagedIdaClient:
+            endpoint = "http://127.0.0.1:13337/mcp"
+
+            def __init__(self):
+                self.fn_calls = []
+
+            def health(self, require_idle=False):
+                return {"status": "ok", "hexrays_ready": True}
+
+            def metadata(self):
+                return {"path": "/opt/bin/app", "md5": "aa" * 16, "base": "0x10000000"}
+
+            def functions(self, offset=0, count=100, fetch_full=False):
+                self.fn_calls.append((offset, count))
+                if offset == 0:
+                    return {"data": {"data": i_pages[0], "total": 1200, "cursor": {"next": 1000, "done": False}}}
+                return {"data": {"data": i_pages[1], "total": 1200, "cursor": {"done": True}}}
+
+        sync_out = ida_helper.sync_annotations(
+            _PagedGhidra(), _PagedIdaClient(),
+            direction="ghidra-to-ida", apply=False,
+            include_comments=False, include_signatures=False,
+            max_functions=1200,
+        )
+        self.assertEqual(sync_out["summary"]["matched_functions"], 1200)
+        self.assertEqual(sync_out["summary"]["renames"], 1200)
+
+        pg_report = _PagedGhidra()
+        rep_g = report_mod.collect_ghidra(pg_report, report_mod.ReportRequest(binary="/opt/bin/app", max_functions=1200))
+        self.assertEqual(len(rep_g["functions"]), 1200)
+        self.assertEqual(rep_g["function_total"], 1200)
+
+        with mock.patch.object(ida_helper, "resolve_client", return_value=(_PagedIdaClient(), {"enabled": True})):
+            rep_i = report_mod.collect_ida(rep_g, report_mod.ReportRequest(binary="/opt/bin/app", max_functions=1200))
+        self.assertEqual(len(rep_i["functions"]), 1200)
+        self.assertFalse(rep_i["functions_truncated"])
+
+        with mock.patch.object(bridge, "_ida_settings", return_value={"enabled": True, "allow_remote": False, "allow_unsafe": False, "host": "127.0.0.1", "port": 0, "url": ""}), \
+                mock.patch.object(bridge, "_ida_select_endpoint", return_value=("http://127.0.0.1:13337/mcp", {"allow_remote": False, "allow_unsafe": False})), \
+                mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                mock.patch.object(bridge, "_ida_read_metadata", return_value={"path": "/opt/bin/app", "md5": "aa" * 16, "base": "0x10000000"}), \
+                mock.patch.object(bridge, "safe_get", side_effect=lambda port, ep, params=None: _PagedGhidra().get(ep, params)), \
+                mock.patch.object(bridge, "_ida_call_tool", side_effect=[
+                    {"data": {"status": "ok", "hexrays_ready": True}},
+                    {"data": {"data": i_pages[0], "total": 1200, "cursor": {"next": 1000, "done": False}}},
+                    {"data": {"data": i_pages[1], "total": 1200, "cursor": {"done": True}}},
+                ]):
+            b_sync = bridge.ida_sync.__wrapped__(
+                port=8192, direction="ghidra-to-ida", apply=False,
+                include_comments=False, include_signatures=False, max_functions=1200,
+            )
+            self.assertTrue(b_sync["success"])
+            self.assertEqual(b_sync["result"]["summary"]["matched_functions"], 1200)
+
+        # 4. SSRF userinfo backslash, empty loopback host, readOnlyHint bypass, JSON-RPC id mismatch
+        for bad_ssrf in (
+            "http://169.254.169.254\\@127.0.0.1:13337/mcp",
+            "http://user:pass@127.0.0.1:13337/mcp",
+        ):
+            with self.assertRaises(ida_helper.IDAError):
+                ida_helper.validate_endpoint_url(bad_ssrf)
+            with self.assertRaises(bridge._IdaFailure):
+                bridge._ida_validate_url(bad_ssrf)
+        self.assertFalse(ida_helper.is_loopback_host(""))
+        self.assertFalse(bridge._ida_is_loopback(""))
+
+        ro_client = ida_helper.Client(url="http://127.0.0.1:13337/mcp", allow_unsafe=False)
+        ro_client._read_only["set_comments"] = True
+        ro_client._read_only["py_eval"] = True
+        self.assertFalse(ro_client._is_read_only("set_comments"))
+        self.assertFalse(ro_client._is_read_only("py_eval"))
+        with self.assertRaises(ida_helper.IDAError) as ro_exc:
+            ro_client.call_tool("py_eval", {})
+        self.assertEqual(ro_exc.exception.code, "IDA_UNSAFE_REFUSED")
+
+        with mock.patch.object(
+            ida_helper.requests,
+            "post",
+            return_value=mock.MagicMock(status_code=200, text=json.dumps({"jsonrpc": "2.0", "id": 999, "result": {}}), json=lambda: {"jsonrpc": "2.0", "id": 999, "result": {}}),
+        ):
+            with self.assertRaises(ida_helper.IDAError):
+                ro_client._post("tools/list", {})
+
+        # 5. verify_binary_identity rejects name-only fallback & all-zero MD5
+        v_name = core_ida_sync.verify_binary_identity({"name": "app"}, {"module": "app"})
+        self.assertFalse(v_name["ok"])
+        self.assertEqual(v_name["code"], "IDA_NOT_SAME_BINARY")
+        v_zero = core_ida_sync.verify_binary_identity({"executableMD5": "0" * 32}, {"md5": "0" * 32})
+        self.assertFalse(v_zero["ok"])
+        self.assertEqual(v_zero["code"], "IDA_NOT_SAME_BINARY")
+        with self.assertRaises(ida_helper.IDAError):
+            ida_helper.correlate_target({"name": "app"}, {"module": "app"})
+
+        # 6. TargetDescriptor, doctor, mcpconfig, report.collect_ida_code, CLI, TableFormatter
+        td = TargetDescriptor.from_program_and_ida(
+            {"executablePath": "/opt/bin/app", "executableMD5": "aa" * 16, "executableSHA256": "ab" * 32, "imageBase": "400000"},
+            {"path": "/opt/bin/app", "md5": "aa" * 16, "sha256": "ab" * 32, "base": "0x10000000", "size": "1024"},
+        )
+        self.assertEqual(td.module_size, 1024)
+        self.assertEqual(td.identity()["match"], "sha256")
+        self.assertIsNone(_ghidra_int("-0x10"))
+        self.assertEqual(_ghidra_space("overlay::00401000"), "overlay::")
+
+        mock_g = mock.MagicMock()
+        mock_g.get.return_value = {"result": {"address": "ram:00401000", "name": "f"}}
+        _function(mock_g, "ram:00401000")
+        self.assertEqual(mock_g.get.call_args[0][0], "functions/ram%3A00401000")
+
+        cfg_bool_port = type("Cfg", (), {"ida_section": lambda self: {"enabled": True, "port": True}})()
+        self.assertEqual(doctor_mod.check_ida(cfg_bool_port).status, doctor_mod.STATUS_FAIL)
+        cfg_bad_host = type("Cfg", (), {"ida_section": lambda self: {"enabled": True, "host": "evil.example"}})()
+        self.assertEqual(doctor_mod.check_ida(cfg_bad_host).status, doctor_mod.STATUS_FAIL)
+
+        masked_doc = mcpconfig_mod.mask({"mcpServers": {"ida": {"type": "http", "url": "http://u:secret@127.0.0.1:13337/mcp"}}})
+        self.assertNotIn("secret", masked_doc["mcpServers"]["ida"]["url"])
+        self.assertNotIn("secret", "\n".join(mcpconfig_mod.summary({"mcpServers": {"ida": {"type": "http", "url": "http://u:secret@127.0.0.1:13337/mcp"}}})))
+        self.assertIsNone(mcpconfig_mod.ida_entry({"enabled": True, "port": True})[0])
+
+        mock_code_client = mock.MagicMock()
+        mock_code_client.decompile.return_value = {"data": {"code": "int f(void) { return 0; }", "cursor": {"done": True}}}
+        code_items = report_mod.collect_ida_code(
+            {"enabled": True, "_client": mock_code_client, "correlation": {"ghidra_image_base": "0x400000", "ida_image_base": "0x10000000"}},
+            [{"address": "ram:00401000", "name": "f"}, {"address": "overlay::00402000", "name": "ov"}],
+            limit=5,
+        )
+        self.assertEqual(len(code_items), 1)
+        self.assertEqual(code_items[0]["address"], "401000")
+
+        cli_runner = CliRunner()
+        dry = cli_runner.invoke(cli_main, ["--json", "--dry-run", "ida", "call", "   "])
+        self.assertNotEqual(dry.exit_code, 0)
+
+        tfmt = TableFormatter(use_colors=False)
+        out_idx = tfmt.format_ida({"kind": "export_read", "data": {"artifact": "index", "records": ["bad", {"addr": "0x1", "name": "f"}], "truncated": True}})
+        self.assertIn("export truncated", out_idx)
+        out_disasm = tfmt.format_ida({"kind": "disasm", "data": {"addr": "0x1", "asm": {"lines": ["0x1: nop"], "cursor": {"done": False}}}})
+        self.assertIn("partial", out_disasm)
+        self.assertFalse(ida_helper._pid_alive(99999999))
 
 
 if __name__ == "__main__":

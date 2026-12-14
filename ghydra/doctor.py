@@ -342,7 +342,8 @@ def check_x64dbg(config: GhidraConfig) -> Check:
 
 def check_ida(config: GhidraConfig) -> Check:
     """The optional IDA Pro MCP server."""
-    settings = ida_helper.resolve_config(config.ida_section())
+    raw_section = config.ida_section()
+    settings = ida_helper.resolve_config(raw_section)
     if not settings.get("enabled"):
         return Check(
             "ida", STATUS_WARN,
@@ -351,20 +352,59 @@ def check_ida(config: GhidraConfig) -> Check:
         )
 
     url = str(settings.get("url") or "").strip()
-    try:
+    raw_env_port = os.environ.get(ida_helper.ENV_PORT)
+    if raw_env_port is not None and raw_env_port.strip() != "":
+        raw_port: Any = raw_env_port.strip()
+    elif isinstance(raw_section, dict) and "port" in raw_section:
+        raw_port = raw_section.get("port")
+    else:
         raw_port = settings.get("port")
-        port = int(raw_port or 0) if not isinstance(raw_port, bool) else -1
-    except (TypeError, ValueError):
+
+    if isinstance(raw_port, bool):
         return Check(
             "ida", STATUS_FAIL,
-            f"IDA integration has invalid configured port {settings.get('port')!r}",
+            f"IDA integration has invalid configured port {raw_port!r}",
             "Update ida.port in ~/.ghydra/config.json to a valid TCP port (1-65535).",
         )
+    if raw_port is None or raw_port == "" or (raw_port == 0 and not isinstance(raw_port, str)):
+        port = 0
+    else:
+        try:
+            port = int(raw_port)
+        except (TypeError, ValueError):
+            return Check(
+                "ida", STATUS_FAIL,
+                f"IDA integration has invalid configured port {raw_port!r}",
+                "Update ida.port in ~/.ghydra/config.json to a valid TCP port (1-65535).",
+            )
+        if not (1 <= port <= 65535):
+            return Check(
+                "ida", STATUS_FAIL,
+                f"IDA integration has invalid configured port {raw_port!r}",
+                "Update ida.port in ~/.ghydra/config.json to a valid TCP port (1-65535).",
+            )
     host = str(settings.get("host") or ida_helper.DEFAULT_HOST)
     allow_remote = bool(settings.get("allow_remote"))
     allow_unsafe = bool(settings.get("allow_unsafe"))
+    if not url:
+        try:
+            ida_helper.validate_endpoint_url(
+                ida_helper.core_ida_sync.format_endpoint_url(
+                    ida_helper.connectable_host(host),
+                    port or ida_helper.DEFAULT_PORT,
+                ),
+                allow_remote=allow_remote,
+                allow_unsafe=allow_unsafe,
+            )
+        except (ida_helper.IDAError, ValueError) as exc:
+            code = getattr(exc, "code", "IDA_ERROR")
+            return Check(
+                "ida", STATUS_FAIL,
+                f"IDA integration has invalid host configuration ({code}: {exc})",
+                "Update ida.host / ida.allow_remote in ~/.ghydra/config.json.",
+            )
 
-    if url or settings.get("port") not in (None, "", 0):
+    if url or port:
         try:
             client = ida_helper.Client(
                 host=host,

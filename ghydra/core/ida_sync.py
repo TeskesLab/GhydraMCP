@@ -28,9 +28,25 @@ _GENERIC_NAME_RE = re.compile(
 _PATH_DRIVE_RE = re.compile(r"^[A-Za-z]:")
 
 IDALIB_EXPORT_SCRIPT = r'''
-import hashlib, json, os, sys
+import hashlib, json, os, re, sys
 target, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]
 claim_token = sys.argv[6] if len(sys.argv) > 6 else ""
+
+def _atomically_write_text(dest_path, content):
+    if os.path.islink(dest_path):
+        raise OSError(f"Refusing to overwrite symlink {dest_path}")
+    tmp_path = f"{dest_path}.tmp.{os.getpid()}"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as fh:
+            fh.write(content)
+        os.replace(tmp_path, dest_path)
+    except Exception:
+        try:
+            if os.path.lexists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+        raise
 
 def _verify_claim(record_worker=False):
     if not claim_token:
@@ -114,8 +130,7 @@ try:
         else:
             md5_hex = str(raw_md5 or "").strip().lower()
         if md5_hex:
-            with open(os.path.join(out_dir, ".idalib_md5"), "w", encoding="utf-8") as mf:
-                mf.write(md5_hex)
+            _atomically_write_text(os.path.join(out_dir, ".idalib_md5"), md5_hex)
     except Exception:
         pass
     all_eas = list(idautils.Functions())
@@ -172,10 +187,7 @@ try:
     _verify_claim()
     for ea, name, addr_hex in selected_entries:
         max_stem = 120
-        cleaned = "".join(
-            c if ("A" <= c <= "Z" or "a" <= c <= "z" or "0" <= c <= "9" or c in "._-") else "_"
-            for c in name
-        ).strip("._-")
+        cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "")).strip("._-")
         if not cleaned or cleaned in (".", ".."):
             cleaned = f"fn_{ea:x}"
         if cleaned.split(".", 1)[0].lower() in reserved_stems:
@@ -206,8 +218,7 @@ try:
             try:
                 cfunc = ida_hexrays.decompile(ea)
                 if cfunc:
-                    with open(os.path.join(out_dir, c_file), "w", encoding="utf-8") as fh:
-                        fh.write(str(cfunc) + "\n")
+                    _atomically_write_text(os.path.join(out_dir, c_file), str(cfunc) + "\n")
                     c_ok = True
             except Exception:
                 c_ok = False
@@ -219,8 +230,7 @@ try:
                     dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")
                     lines.append(f"{hex(item_ea)}: {dis}")
                 if lines:
-                    with open(os.path.join(out_dir, asm_file), "w", encoding="utf-8") as fh:
-                        fh.write("\n".join(lines) + "\n")
+                    _atomically_write_text(os.path.join(out_dir, asm_file), "\n".join(lines) + "\n")
                     asm_ok = True
             except Exception:
                 asm_ok = False
@@ -234,13 +244,16 @@ try:
             "file_asm": asm_file if asm_ok else None,
         })
     _verify_claim()
-    with open(os.path.join(out_dir, "index.jsonl"), "w", encoding="utf-8") as ih:
-        for rec in records:
-            ih.write(json.dumps(rec) + "\n")
+    _atomically_write_text(
+        os.path.join(out_dir, "index.jsonl"),
+        "".join(json.dumps(rec) + "\n" for rec in records),
+    )
     complete = (not wanted_lower) and (len(records) >= total_functions)
     try:
-        with open(os.path.join(out_dir, ".idalib_meta.json"), "w", encoding="utf-8") as mf:
-            json.dump({"md5": md5_hex, "total_functions": total_functions, "complete": complete}, mf)
+        _atomically_write_text(
+            os.path.join(out_dir, ".idalib_meta.json"),
+            json.dumps({"md5": md5_hex, "total_functions": total_functions, "complete": complete}),
+        )
     except Exception:
         pass
 finally:
@@ -298,28 +311,69 @@ def allocate_unique_slug(
     return candidate
 
 
-def parse_ea(value: Any) -> Optional[int]:
-    """Parse an integer, ``0x`` hex string, plain hex string, or ``ram:00401000``."""
+_NON_IMAGE_SPACES = frozenset({
+    "external", "other", "stack", "register", "const", "tbd", "unique", "join", "hash",
+    "extern", "abs",
+})
+
+
+def is_image_address_space(space: Optional[str], base_space: Optional[str] = None) -> bool:
+    """Return True if *space* belongs to the main image address space rather than an overlay or external space."""
+    if space is None:
+        return True
+    cleaned = str(space).strip()
+    if not cleaned or "::" in cleaned:
+        return False
+    low = cleaned.lower()
+    if low in _NON_IMAGE_SPACES:
+        return False
+    if base_space is not None:
+        b_clean = str(base_space).strip()
+        if not b_clean or "::" in b_clean or b_clean.lower() in _NON_IMAGE_SPACES:
+            return False
+        return low == b_clean.lower()
+    return low == "ram"
+
+
+def parse_ea_with_space(value: Any) -> Tuple[Optional[str], Optional[int]]:
+    """Parse an image or spaced address into ``(space, offset)``, rejecting negative or malformed values."""
     if isinstance(value, bool):
-        return None
+        return None, None
     if isinstance(value, int):
-        return value
+        return (None, value) if value >= 0 else (None, None)
     text = str(value or "").strip()
     if not text:
+        return None, None
+    space: Optional[str] = None
+    if "::" in text:
+        sp, rest = text.split("::", 1)
+        space = f"{sp.strip()}::" if sp.strip() else "::"
+        text = rest.strip()
+    elif ":" in text:
+        sp, rest = text.split(":", 1)
+        space = sp.strip() or None
+        text = rest.strip()
+    if not text or text.startswith(("-", "+")) or "_" in text or any(c.isspace() for c in text):
+        return space, None
+    low = text.lower()
+    if low.startswith(("0b", "0o")):
+        return space, None
+    if low.startswith("0x"):
+        hex_part = text[2:]
+        if not hex_part or not re.fullmatch(r"[0-9a-fA-F]+", hex_part):
+            return space, None
+        return space, int(hex_part, 16)
+    if re.fullmatch(r"[0-9a-fA-F]+", text):
+        return space, int(text, 16)
+    return space, None
+
+
+def parse_ea(value: Any) -> Optional[int]:
+    """Parse an integer, ``0x`` hex string, plain hex string, or ``ram:00401000``."""
+    space, offset = parse_ea_with_space(value)
+    if offset is None or offset < 0 or not is_image_address_space(space):
         return None
-    if ":" in text:
-        text = text.split(":", 1)[1].strip()
-    if not text:
-        return None
-    try:
-        if text.lower().startswith("0x"):
-            return int(text, 16)
-        return int(text, 16)
-    except ValueError:
-        try:
-            return int(text, 0)
-        except ValueError:
-            return None
+    return offset
 
 
 def normalize_binary_path(path: Any) -> str:
@@ -329,8 +383,8 @@ def normalize_binary_path(path: Any) -> str:
         return ""
     text = raw_text.replace("\\", "/")
     text = re.sub(r"^/+([A-Za-z]:)", r"\1", text)
-    windows = bool(_PATH_DRIVE_RE.match(text)) or "\\" in raw_text
     prefix = "//" if (text.startswith("//") and not text.startswith("///")) else ""
+    windows = bool(_PATH_DRIVE_RE.match(text)) or "\\" in raw_text or bool(prefix)
     body = text[2:] if prefix else text
     body = re.sub(r"/+", "/", body)
     if len(body) > 1:
@@ -341,11 +395,20 @@ def normalize_binary_path(path: Any) -> str:
 
 def format_endpoint_url(host: str, port: int, *, scheme: str = "http", path: str = "/mcp") -> str:
     """Build a canonical URL from *host* and *port*, bracketing bare IPv6 literals."""
+    if isinstance(port, bool):
+        raise ValueError("Port cannot be boolean.")
+    port_num = int(port)
+    if not (1 <= port_num <= 65535):
+        raise ValueError(f"Invalid port {port_num}; expected 1-65535.")
     cleaned = str(host or "").strip()
+    if not cleaned or any(ch in cleaned for ch in ("/", "\\", "?", "#", "@")) or any(ord(c) <= 0x20 or ord(c) == 0x7F for c in cleaned):
+        raise ValueError(f"Invalid IDA host {host!r}.")
     if cleaned.startswith("[") and cleaned.endswith("]"):
         cleaned = cleaned[1:-1]
+    if not cleaned or any(ch in cleaned for ch in ("[", "]")):
+        raise ValueError(f"Invalid IDA host {host!r}.")
     authority_host = f"[{cleaned}]" if ":" in cleaned else cleaned
-    return f"{scheme}://{authority_host}:{int(port)}{path}"
+    return f"{scheme}://{authority_host}:{port_num}{path}"
 
 
 def verify_binary_identity(
@@ -365,9 +428,17 @@ def verify_binary_identity(
                 return val
         return None
 
-    def _hash_match(g_hash: Any, i_hash: Any) -> Optional[bool]:
-        g_clean = str(g_hash or "").strip().lower()
-        i_clean = str(i_hash or "").strip().lower()
+    def _valid_hash(raw: Any, expected_len: int) -> str:
+        clean = str(raw or "").strip().lower()
+        if len(clean) != expected_len or not re.fullmatch(r"[0-9a-f]+", clean):
+            return ""
+        if set(clean) == {"0"}:
+            return ""
+        return clean
+
+    def _hash_match(g_hash: Any, i_hash: Any, expected_len: int) -> Optional[bool]:
+        g_clean = _valid_hash(g_hash, expected_len)
+        i_clean = _valid_hash(i_hash, expected_len)
         if g_clean and i_clean:
             return g_clean == i_clean
         return None
@@ -375,10 +446,12 @@ def verify_binary_identity(
     md5_check = _hash_match(
         _first(ghidra, "md5", "executableMD5", "executableMd5"),
         _first(meta, "md5"),
+        32,
     )
     sha256_check = _hash_match(
         _first(ghidra, "sha256", "executableSHA256", "executableSha256"),
         _first(meta, "sha256"),
+        64,
     )
     if md5_check is False or sha256_check is False:
         return {
@@ -387,17 +460,20 @@ def verify_binary_identity(
             "message": "IDA binary hash does not match the active Ghidra program.",
         }
 
+    def _is_full_path(norm: str) -> bool:
+        return bool(norm) and (norm.startswith("/") or bool(_PATH_DRIVE_RE.match(norm)))
+
     matched_by = ""
     if md5_check is True:
         matched_by = "md5"
     elif sha256_check is True:
         matched_by = "sha256"
     else:
-        g_path = _first(ghidra, "executablePath", "executable_path", "location", "path", "name", "programName")
-        i_path = _first(meta, "path") or _first(health, "input_path", "module", "idb_path")
+        g_path = _first(ghidra, "executablePath", "executable_path", "location", "path")
+        i_path = _first(meta, "path") or _first(health, "input_path")
         g_norm = normalize_binary_path(g_path) if g_path else ""
         i_norm = normalize_binary_path(i_path) if i_path else ""
-        if not g_norm or not i_norm or g_norm != i_norm:
+        if not (_is_full_path(g_norm) and _is_full_path(i_norm)) or g_norm != i_norm:
             return {
                 "ok": False,
                 "code": "IDA_NOT_SAME_BINARY",
@@ -419,9 +495,14 @@ def verify_binary_identity(
             "message": "Missing image base on Ghidra or IDA metadata; cannot correlate addresses.",
         }
 
-    g_base = parse_ea(g_base_raw)
-    i_base = parse_ea(i_base_raw)
-    if g_base is None or i_base is None:
+    g_space, g_base = parse_ea_with_space(g_base_raw)
+    i_space, i_base = parse_ea_with_space(i_base_raw)
+    if (
+        g_base is None or i_base is None
+        or g_base < 0 or i_base < 0
+        or (g_space is not None and ("::" in g_space or g_space.lower() in _NON_IMAGE_SPACES))
+        or (i_space is not None and ("::" in i_space or i_space.lower() in _NON_IMAGE_SPACES))
+    ):
         return {
             "ok": False,
             "code": "IDA_ERROR",
@@ -505,14 +586,14 @@ def tally_ida_mutations(
         summary_failed = None
         if failed_raw is not None and not isinstance(failed_raw, bool):
             try:
-                summary_failed = int(failed_raw)
+                summary_failed = max(0, int(failed_raw))
             except (TypeError, ValueError):
                 summary_failed = None
         ok_raw = summary.get("ok")
         summary_ok = None
         if ok_raw is not None and not isinstance(ok_raw, bool):
             try:
-                summary_ok = int(ok_raw)
+                summary_ok = max(0, int(ok_raw))
             except (TypeError, ValueError):
                 summary_ok = None
 
@@ -532,10 +613,12 @@ def tally_ida_mutations(
             elif is_truncated:
                 applied = item_ok
                 if summary_failed is None:
-                    failed = max(item_fail, exp - item_ok)
+                    failed = max(item_fail, max(0, exp - item_ok))
             else:
                 applied = item_ok
-            if is_truncated and (applied + failed) < exp:
+            if exp > 0 and (applied + failed) > exp:
+                applied = max(0, exp - failed)
+            elif exp > 0 and (applied + failed) < exp:
                 failed += exp - (applied + failed)
             if is_truncated and failed > item_fail:
                 outcomes.append({
@@ -553,6 +636,8 @@ def tally_ida_mutations(
                 applied = 0 if is_truncated else max(0, exp - failed)
             if is_truncated and (applied + failed) < exp:
                 failed += exp - (applied + failed)
+            if exp > 0 and (applied + failed) > exp:
+                applied = max(0, exp - failed)
             if is_truncated and failed > 0:
                 outcomes.append({
                     "addr": "?",
@@ -561,12 +646,19 @@ def tally_ida_mutations(
                 })
             return outcomes, applied, failed
 
-        if is_truncated:
+        explicit_empty_rename = (
+            isinstance(data.get("func"), list) and len(data.get("func") or []) == 0
+        ) or (isinstance(payload, list) and len(payload) == 0)
+        if is_truncated or (explicit_empty_rename and exp > 0):
             if exp > 0:
                 outcomes.append({
                     "addr": "?",
                     "ok": False,
-                    "error": f"Mutation response truncated; {exp} rename outcome(s) unverified",
+                    "error": (
+                        f"Mutation response truncated; {exp} rename outcome(s) unverified"
+                        if is_truncated
+                        else f"Mutation response returned an empty batch; {exp} rename outcome(s) unverified"
+                    ),
                 })
             return outcomes, 0, exp
         return outcomes, exp, 0
@@ -579,22 +671,37 @@ def tally_ida_mutations(
                 failed += 1
             else:
                 applied += 1
-        if is_truncated and (applied + failed) < exp:
+        if (applied + failed) < exp:
             unresolved = exp - (applied + failed)
             failed += unresolved
             outcomes.append({
                 "addr": "?",
                 "ok": False,
-                "error": f"Mutation response truncated; {unresolved} {kind} outcome(s) unverified",
+                "error": (
+                    f"Mutation response truncated; {unresolved} {kind} outcome(s) unverified"
+                    if is_truncated
+                    else f"Mutation response incomplete; {unresolved} {kind} outcome(s) missing"
+                ),
             })
         return outcomes, applied, failed
 
-    if is_truncated:
+    explicit_empty_list = isinstance(payload, list) or (
+        isinstance(payload, dict)
+        and (
+            isinstance(payload.get("result"), list)
+            or isinstance(payload.get("data"), list)
+        )
+    )
+    if is_truncated or (explicit_empty_list and exp > 0):
         if exp > 0:
             outcomes.append({
                 "addr": "?",
                 "ok": False,
-                "error": f"Mutation response truncated; {exp} {kind} outcome(s) unverified",
+                "error": (
+                    f"Mutation response truncated; {exp} {kind} outcome(s) unverified"
+                    if is_truncated
+                    else f"Mutation response returned an empty batch; {exp} {kind} outcome(s) unverified"
+                ),
             })
         return outcomes, 0, exp
 
@@ -607,29 +714,55 @@ def matched_pairs(
     ghidra_base: Any,
     ida_base: Any,
 ) -> List[Dict[str, Any]]:
-    """Pair Ghidra and IDA function records aligned by identical RVA."""
-    g_base = parse_ea(ghidra_base)
-    i_base = parse_ea(ida_base)
-    if g_base is None or i_base is None:
+    """Pair Ghidra and IDA function records aligned by identical image-space RVA."""
+    g_base_space, g_base = parse_ea_with_space(ghidra_base)
+    i_base_space, i_base = parse_ea_with_space(ida_base)
+    if (
+        g_base is None or i_base is None
+        or g_base < 0 or i_base < 0
+        or (g_base_space is not None and ("::" in g_base_space or g_base_space.lower() in _NON_IMAGE_SPACES))
+        or (i_base_space is not None and ("::" in i_base_space or i_base_space.lower() in _NON_IMAGE_SPACES))
+    ):
         raise ValueError("Both ghidra_base and ida_base must be valid addresses.")
 
     g_by_rva: Dict[int, Dict[str, Any]] = {}
+    g_dups: set = set()
     for item in ghidra_functions or []:
-        if not isinstance(item, dict):
+        if not isinstance(item, dict) or item.get("isExternal") is True:
             continue
-        ea = parse_ea(item.get("address"))
-        if ea is None:
+        f_space, ea = parse_ea_with_space(item.get("address"))
+        if ea is None or ea < 0 or not is_image_address_space(f_space, g_base_space):
             continue
-        g_by_rva[ea - g_base] = item
+        rva = ea - g_base
+        if rva < 0 or (i_base + rva) < 0:
+            continue
+        if rva in g_dups:
+            continue
+        if rva in g_by_rva:
+            g_by_rva.pop(rva, None)
+            g_dups.add(rva)
+            continue
+        g_by_rva[rva] = item
 
     i_by_rva: Dict[int, Dict[str, Any]] = {}
+    i_dups: set = set()
     for item in ida_functions or []:
         if not isinstance(item, dict):
             continue
-        ea = parse_ea(item.get("addr") if item.get("addr") is not None else item.get("address"))
-        if ea is None:
+        raw_addr = item.get("addr") if item.get("addr") is not None else item.get("address")
+        i_space, ea = parse_ea_with_space(raw_addr)
+        if ea is None or ea < 0 or not is_image_address_space(i_space, i_base_space):
             continue
-        i_by_rva[ea - i_base] = item
+        rva = ea - i_base
+        if rva < 0 or (g_base + rva) < 0:
+            continue
+        if rva in i_dups:
+            continue
+        if rva in i_by_rva:
+            i_by_rva.pop(rva, None)
+            i_dups.add(rva)
+            continue
+        i_by_rva[rva] = item
 
     pairs: List[Dict[str, Any]] = []
     for rva in sorted(set(g_by_rva) & set(i_by_rva)):
@@ -647,6 +780,8 @@ def extract_disasm_entry_comment(payload: Any) -> str:
     """Extract entry-point comment text from an ``ida-pro-mcp`` ``disasm`` response."""
     if not isinstance(payload, dict):
         return ""
+    if "comment" not in payload and "asm" not in payload and "lines" not in payload and isinstance(payload.get("result"), dict):
+        payload = payload["result"]
     top_cmt = str(payload.get("comment") or "").strip()
     if top_cmt:
         return top_cmt
@@ -748,6 +883,10 @@ def disasm_comment_hydration_incomplete(payload: Any) -> bool:
         return True
     if payload.get("truncated") or payload.get("error"):
         return True
+    if "comment" not in payload and "asm" not in payload and "lines" not in payload and isinstance(payload.get("result"), dict):
+        payload = payload["result"]
+        if payload.get("truncated") or payload.get("error"):
+            return True
     asm_obj = payload.get("asm")
     if isinstance(asm_obj, dict):
         if asm_obj.get("truncated") or asm_obj.get("error"):
@@ -758,7 +897,7 @@ def disasm_comment_hydration_incomplete(payload: Any) -> bool:
     cursor = payload.get("cursor")
     if isinstance(cursor, dict) and cursor.get("cancelled") is True:
         return True
-    if payload.get("comment") is not None:
+    if payload.get("comment") is not None and str(payload.get("comment") or "").strip():
         return False
     if isinstance(asm_obj, dict) and asm_obj.get("lines") is not None:
         lines = asm_obj.get("lines")
@@ -770,7 +909,7 @@ def disasm_comment_hydration_incomplete(payload: Any) -> bool:
             return bool(first.get("error") or first.get("truncated"))
         if isinstance(first, str):
             return not bool(first.strip())
-    return True
+    return payload.get("comment") is None
 
 
 def normalize_page_payload(payload: Any, *, item_key: str = "data") -> Dict[str, Any]:
@@ -780,9 +919,11 @@ def normalize_page_payload(payload: Any, *, item_key: str = "data") -> Dict[str,
             return False
         if isinstance(obj.get(item_key), list) or isinstance(obj.get("data"), list):
             return True
-        if any(obj.get(k) is not None for k in ("next_offset", "cursor", "total", "more", "truncated")):
+        if ("addr" not in obj and "address" not in obj) and any(
+            obj.get(k) is not None for k in ("next_offset", "cursor", "total", "more", "truncated")
+        ):
             return True
-        if obj.get("error") and "addr" not in obj and "name" not in obj:
+        if obj.get("error") and "addr" not in obj and "address" not in obj and "name" not in obj:
             return True
         return False
 
@@ -866,8 +1007,11 @@ def export_covers(
     cached_max = state.get("max_functions")
     if cached_max is None or isinstance(cached_max, bool):
         return False
+    cached_count = state.get("functions")
+    if cached_count is None or isinstance(cached_count, bool):
+        return False
     try:
-        return int(cached_max) >= req_max
+        return int(cached_max) >= req_max and int(cached_count) >= req_max
     except (TypeError, ValueError):
         return False
 

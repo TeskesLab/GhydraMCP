@@ -142,7 +142,7 @@ class TargetDescriptor:
             arch=str(program.get("language") or program.get("architecture") or ""),
             image_base=image_base or 0,
             module_base=ida_base,
-            module_size=_ghidra_int(ida_metadata.get("size")),
+            module_size=_as_int(ida_metadata.get("size")),
             module_path=str(ida_metadata.get("path") or ida_health.get("input_path") or ""),
             md5=str(program.get("executableMD5") or program.get("executableMd5") or program.get("md5") or ""),
             peer_md5=str(ida_metadata.get("md5") or ""),
@@ -183,7 +183,7 @@ class TargetDescriptor:
             if g_sha != p_sha:
                 return {"same_binary": False, "match": "different",
                         "reason": "the two sides report different binary SHA-256 digests"}
-            return {"same_binary": True, "match": "md5", "reason": None}
+            return {"same_binary": True, "match": "sha256", "reason": None}
         if g_md5 and p_md5:
             return {"same_binary": True, "match": "md5", "reason": None}
         left = normalize_path(self.binary)
@@ -351,7 +351,7 @@ def _function(ghidra_client, target: str) -> Tuple[Dict[str, Any], str]:
     text = str(target or "").strip()
     if not text:
         raise TargetError("no function was named", ERROR_NOT_FOUND)
-    candidates = [("address", f"functions/{text}"),
+    candidates = [("address", f"functions/{quote(text, safe='')}"),
                   ("name", f"functions/by-name/{quote(text, safe='')}")]
     for matched_by, endpoint in candidates:
         try:
@@ -600,7 +600,7 @@ def _ghidra_int(value: Any) -> Optional[int]:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return value
+        return value if value >= 0 else None
     text = str(value).strip()
     if not text:
         return None
@@ -608,10 +608,15 @@ def _ghidra_int(value: Any) -> Optional[int]:
         # `Address.toString()` prefixes the space only when it is not the default
         # one: `ram:00401000`. The offset is what the arithmetic needs.
         text = text.rsplit(":", 1)[-1].strip()
+    if text.startswith(("-", "+")):
+        return None
     if text.lower().startswith("0x"):
         text = text[2:]
+    if text.startswith(("-", "+")):
+        return None
     try:
-        return int(text, 16)
+        parsed = int(text, 16)
+        return parsed if parsed >= 0 else None
     except ValueError:
         return None
 
@@ -621,13 +626,17 @@ def _ghidra_space(value: Any) -> Optional[str]:
 
     `Address.toString()` prefixes the space only when it is not the default
     one: an ordinary address is `00401000`, an external symbol is
-    `EXTERNAL:00000010`, and a function in another space carries that space's
-    name. **Only the default space is in the image**, so only the default space
-    can be translated into a debugger address.
+    `EXTERNAL:00000010`, an overlay is `overlay::00401000`, and a function in
+    another space carries that space's name. **Only the default space is in the
+    image**, so only the default space can be translated into a debugger
+    address.
     """
     if value is None or isinstance(value, bool):
         return None
     text = str(value).strip()
+    if "::" in text:
+        space = text.split("::", 1)[0].strip()
+        return f"{space}::" if space else None
     if ":" not in text:
         return None
     space = text.rsplit(":", 1)[0].strip()

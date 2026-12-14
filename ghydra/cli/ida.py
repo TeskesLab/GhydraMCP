@@ -7,6 +7,7 @@ Ghidra. Disabled by default; enable with ``GHYDRA_IDA=1`` or
 """
 
 import json
+import math
 import sys
 from typing import Any, Dict, Tuple
 
@@ -501,18 +502,35 @@ def ida_call(
 ):
     """Call an ida-pro-mcp tool by name."""
     try:
+        clean_tool = str(tool or "").strip()
+        if not clean_tool:
+            raise ida_helper.IDAError("Tool name is required.", code="IDA_ERROR")
+        if isinstance(timeout, bool) or not math.isfinite(float(timeout)) or float(timeout) <= 0:
+            raise ida_helper.IDAError(
+                f"Invalid IDA request timeout {timeout!r}; expected a positive finite number.",
+                code="IDA_ERROR",
+            )
         call_args = _parse_call_arguments(args, json_args)
         if _dry_run(ctx):
             settings = ida_helper.resolve_config(_section(ctx))
             ida_helper.require_enabled(settings)
-            if tool in ida_helper.UNSAFE_TOOLS and not settings.get("allow_unsafe"):
+            if clean_tool in ida_helper.UNSAFE_TOOLS and not settings.get("allow_unsafe"):
                 raise ida_helper.IDAError(
-                    f"Refusing unsafe IDA tool {tool!r}; set allow_unsafe=true (?ext=unsafe) to opt in.",
+                    f"Refusing unsafe IDA tool {clean_tool!r}; set allow_unsafe=true (?ext=unsafe) to opt in.",
                     code="IDA_UNSAFE_REFUSED",
                 )
             preview_endpoint = None
             raw_url = str(ida_url or settings.get("url") or "").strip()
-            eff_port = int(ida_port) if ida_port else int(settings.get("port") or 0)
+            raw_cfg_port = settings.get("port")
+            if ida_port:
+                eff_port = int(ida_port)
+            elif isinstance(raw_cfg_port, bool):
+                raise ida_helper.IDAError(f"Invalid IDA port {raw_cfg_port!r}.", code="IDA_ERROR")
+            else:
+                try:
+                    eff_port = int(raw_cfg_port or 0)
+                except (TypeError, ValueError) as exc:
+                    raise ida_helper.IDAError(f"Invalid IDA port {raw_cfg_port!r}.", code="IDA_ERROR") from exc
             eff_host = str(ida_host or settings.get("host") or ida_helper.DEFAULT_HOST)
             if raw_url:
                 preview_endpoint = ida_helper.validate_endpoint_url(
@@ -531,7 +549,7 @@ def ida_call(
                 )
             preview_doc = {
                 "dry_run": True,
-                "tool": tool,
+                "tool": clean_tool,
                 "arguments": call_args,
             }
             if preview_endpoint:
@@ -541,7 +559,7 @@ def ida_call(
         client, _ = _client(
             ctx, host=ida_host, port=ida_port, url=ida_url, timeout=timeout
         )
-        res = client.call_tool(tool, call_args, fetch_full=full, timeout=timeout)
+        res = client.call_tool(clean_tool, call_args, fetch_full=full, timeout=timeout)
         _emit(ctx, "call", res)
     except ida_helper.IDAError as exc:
         _fail(ctx, exc)
