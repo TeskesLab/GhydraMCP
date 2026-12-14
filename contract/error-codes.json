@@ -616,21 +616,21 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:1270`"
+      "origin": "`ghydra/ida.py:1280`"
     },
     {
       "code": "IDA_BUSY",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:791`"
+      "origin": "`ghydra/ida.py:801`"
     },
     {
       "code": "IDA_DISABLED",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:269`"
+      "origin": "`ghydra/ida.py:279`"
     },
     {
       "code": "IDA_ERROR",
@@ -644,70 +644,70 @@
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:54`"
+      "origin": "`ghydra/ida.py:1783`"
     },
     {
       "code": "IDA_MISSING",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:171`"
+      "origin": "`ghydra/ida.py:181`"
     },
     {
       "code": "IDA_NOT_FOUND",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:977`"
+      "origin": "`ghydra/ida.py:987`"
     },
     {
       "code": "IDA_NOT_SAME_BINARY",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:423`"
+      "origin": "`ghydra/ida.py:433`"
     },
     {
       "code": "IDA_NO_HEXRAYS",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:53`"
+      "origin": "`ghydra/ida.py:63`"
     },
     {
       "code": "IDA_REMOTE_REFUSED",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:187`"
+      "origin": "`ghydra/ida.py:197`"
     },
     {
       "code": "IDA_TIMEOUT",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:582`"
+      "origin": "`ghydra/ida.py:592`"
     },
     {
       "code": "IDA_TRUNCATED",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:658`"
+      "origin": "`ghydra/ida.py:668`"
     },
     {
       "code": "IDA_UNCERTAIN",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:597`"
+      "origin": "`ghydra/ida.py:607`"
     },
     {
       "code": "IDA_UNSAFE_REFUSED",
       "side": "Python",
       "http_status": null,
       "message": null,
-      "origin": "`ghydra/ida.py:196`"
+      "origin": "`ghydra/ida.py:206`"
     },
     {
       "code": "INCOMPATIBLE_GHIDRA_BUILD",

@@ -36,7 +36,7 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 
 ## Every command
 
-`195` commands in `46` groups.
+`198` commands in `46` groups.
 
 | Command | What it does |
 | --- | --- |
@@ -132,6 +132,9 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 | `ghydra ida correlate` | Verify binary identity against Ghidra and compute RVA/imagebase delta. |
 | `ghydra ida decompile` | Decompile TARGET (address or function name) using Hex-Rays. |
 | `ghydra ida disasm` | Disassemble TARGET (address or function name) in IDA. |
+| `ghydra ida export` | Export IDA decompilation and disassembly into a persistent directory bundle. |
+| `ghydra ida export-read` | Read C, disassembly, index, or README from an IDA export directory/digest. |
+| `ghydra ida exports` | List cached persistent IDA exports under ~/.ghydra/ida/. |
 | `ghydra ida functions` | List functions from IDA via list_funcs. |
 | `ghydra ida instances` | List discovered ida-pro-mcp GUI and idalib worker instances. |
 | `ghydra ida status` | Show IDA Pro MCP server health and active IDB metadata. |

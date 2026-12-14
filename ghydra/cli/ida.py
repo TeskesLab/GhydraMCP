@@ -503,3 +503,93 @@ def ida_call(
         _emit(ctx, "call", res)
     except ida_helper.IDAError as exc:
         _fail(ctx, exc)
+
+
+@ida.command("export")
+@_ida_options
+@click.option("--output", "-o", default=None, help="Output directory (default: ~/.ghydra/ida/<digest>).")
+@click.option("--functions", default="", help="Comma-separated function names/addresses to export.")
+@click.option("--max-functions", type=int, default=500, show_default=True, help="Maximum functions to export.")
+@click.option("--no-disasm", is_flag=True, help="Skip writing .asm files.")
+@click.option(
+    "--backend",
+    type=click.Choice(["mcp", "idalib"]),
+    default="mcp",
+    show_default=True,
+    help="Export backend: running ida-pro-mcp server or offline idalib worker.",
+)
+@click.option("--idb", default="", help="Binary or .i64/.idb path (for --backend idalib).")
+@click.option("--force", is_flag=True, help="Re-export even if a matching cached export exists.")
+@click.pass_context
+def ida_export(
+    ctx,
+    output: str,
+    functions: str,
+    max_functions: int,
+    no_disasm: bool,
+    backend: str,
+    idb: str,
+    force: bool,
+    ida_host: str,
+    ida_port: int,
+    ida_url: str,
+):
+    """Export IDA decompilation and disassembly into a persistent directory bundle."""
+    try:
+        fn_list = [part.strip() for part in str(functions or "").split(",") if part.strip()]
+        client = None
+        if backend == "mcp":
+            client, _ = _client(ctx, host=ida_host, port=ida_port, url=ida_url, timeout=120.0)
+        else:
+            settings = ida_helper.resolve_config(_section(ctx))
+            ida_helper.require_enabled(settings)
+        res = ida_helper.export_database(
+            client,
+            output=output,
+            functions=fn_list or None,
+            max_functions=max_functions,
+            include_disasm=not no_disasm,
+            backend=backend,
+            idb_path=idb,
+            force=force,
+        )
+        _emit(ctx, "export", res)
+    except ida_helper.IDAError as exc:
+        _fail(ctx, exc)
+
+
+@ida.command("exports")
+@click.pass_context
+def ida_exports(ctx):
+    """List cached persistent IDA exports under ~/.ghydra/ida/."""
+    try:
+        exports = ida_helper.list_exports()
+        _emit(ctx, "exports", {"exports": exports, "count": len(exports), "root": str(ida_helper.export_root())})
+    except ida_helper.IDAError as exc:
+        _fail(ctx, exc)
+
+
+@ida.command("export-read")
+@click.argument("directory")
+@click.argument("function", required=False, default="")
+@click.option(
+    "--artifact",
+    type=click.Choice(["c", "asm", "index", "readme"]),
+    default="c",
+    show_default=True,
+    help="Artifact type to read.",
+)
+@click.option("--max-bytes", type=int, default=40000, show_default=True, help="Maximum bytes to read.")
+@click.pass_context
+def ida_export_read(ctx, directory: str, function: str, artifact: str, max_bytes: int):
+    """Read C, disassembly, index, or README from an IDA export directory/digest."""
+    try:
+        res = ida_helper.read_export(
+            directory,
+            function=function or None,
+            artifact=artifact,
+            max_bytes=max_bytes,
+        )
+        _emit(ctx, "export_read", res)
+    except ida_helper.IDAError as exc:
+        _fail(ctx, exc)

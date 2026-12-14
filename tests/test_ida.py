@@ -800,5 +800,97 @@ class Phase2SyncReportAndBridgeTests(unittest.TestCase):
         self.assertIn("ida-pro-mcp", cli_res.output)
 
 
+class Phase3DiskExportTests(unittest.TestCase):
+    def test_mcp_export_reuse_filtering_and_read(self):
+        state = _FakeIDAState()
+        with _ServerFixture(state) as srv, tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": tmp, "GHYDRA_IDA": "1"}, clear=False):
+                client = ida_helper.Client(port=srv.port)
+                res1 = ida_helper.export_database(client)
+                self.assertFalse(res1["reused"])
+                self.assertEqual(2, res1["functions"])
+                digest = res1["digest"]
+
+                # Second call reuses complete cache without talking to server again.
+                state.calls.clear()
+                res2 = ida_helper.export_database(client)
+                self.assertTrue(res2["reused"])
+                self.assertEqual(digest, res2["digest"])
+                self.assertEqual([], [c for c in state.calls if c["tool"] == "decompile"])
+
+                # Filtered export covers requested subset, forces rebuild only on uncovered function.
+                filt = ida_helper.export_database(client, functions=["sub_140001000"], force=True)
+                self.assertFalse(filt["reused"])
+                self.assertEqual(1, filt["functions"])
+                self.assertTrue(ida_helper.export_database(client, functions=["sub_140001000"])["reused"])
+
+                # Re-export unfiltered for complete reads + CLI tests.
+                full = ida_helper.export_database(client, force=True)
+                self.assertEqual(2, full["functions"])
+                listed = ida_helper.list_exports()
+                self.assertEqual(1, len(listed))
+                self.assertEqual(digest, listed[0]["digest"])
+
+                c_art = ida_helper.read_export(digest, "ida_custom_fn", artifact="c")
+                self.assertIn("return 0", c_art["text"])
+                asm_art = ida_helper.read_export(digest, "0x140001000", artifact="asm")
+                self.assertIn("push rbp", asm_art["text"])
+                idx_art = ida_helper.read_export(digest, artifact="index")
+                self.assertEqual(2, idx_art["total"])
+                readme_art = ida_helper.read_export(digest, artifact="readme")
+                self.assertIn("IDA Export", readme_art["text"])
+
+                with self.assertRaises(ida_helper.IDAError) as missing_fn:
+                    ida_helper.read_export(digest, "nonexistent_symbol", artifact="c")
+                self.assertEqual("IDA_NOT_FOUND", missing_fn.exception.code)
+
+                runner = CliRunner()
+                r_exp = runner.invoke(cli, ["--json", "ida", "export", "--ida-port", str(srv.port)])
+                self.assertEqual(0, r_exp.exit_code, r_exp.output)
+                self.assertTrue(json.loads(r_exp.output)["data"]["reused"])
+
+                r_list = runner.invoke(cli, ["--json", "ida", "exports"])
+                self.assertEqual(0, r_list.exit_code, r_list.output)
+                self.assertEqual(1, json.loads(r_list.output)["data"]["count"])
+
+                r_read = runner.invoke(cli, ["--json", "ida", "export-read", digest, "ida_custom_fn", "--artifact", "c"])
+                self.assertEqual(0, r_read.exit_code, r_read.output)
+                self.assertIn("main", json.loads(r_read.output)["data"]["text"])
+
+    def test_idalib_backend_missing_and_mocked_subprocess(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = os.path.join(tmp, "sample.exe")
+            Path(fake_bin).write_bytes(b"MZ")
+            out_dir = os.path.join(tmp, "out")
+
+            class _MissingProc:
+                returncode = 12
+                stdout = ""
+                stderr = "MISSING_IDAPRO: No module named 'idapro'"
+
+            with mock.patch("subprocess.run", return_value=_MissingProc()):
+                with self.assertRaises(ida_helper.IDAError) as miss:
+                    ida_helper.export_database(backend="idalib", idb_path=fake_bin, output=out_dir)
+                self.assertEqual("IDA_MISSING", miss.exception.code)
+
+            def _ok_subproc(cmd, **kwargs):
+                dest = cmd[4]
+                Path(dest, "sub_1000.c").write_text("int sub_1000(void) { return 1; }\n", encoding="utf-8")
+                Path(dest, "sub_1000.asm").write_text("0x1000: ret\n", encoding="utf-8")
+                Path(dest, "index.jsonl").write_text(
+                    json.dumps({"addr": "0x1000", "name": "sub_1000", "slug": "sub_1000", "file_c": "sub_1000.c", "file_asm": "sub_1000.asm"}) + "\n",
+                    encoding="utf-8",
+                )
+                return mock.Mock(returncode=0, stdout="", stderr="")
+
+            with mock.patch("subprocess.run", side_effect=_ok_subproc):
+                exp = ida_helper.export_database(backend="idalib", idb_path=fake_bin, output=out_dir)
+            self.assertFalse(exp["reused"])
+            self.assertEqual(1, exp["functions"])
+            self.assertEqual("idalib", exp["backend"])
+            c_read = ida_helper.read_export(out_dir, "sub_1000", artifact="c")
+            self.assertIn("return 1", c_read["text"])
+
+
 if __name__ == "__main__":
     unittest.main()

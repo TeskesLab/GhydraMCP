@@ -59,6 +59,9 @@ ghydra ida strings --pattern "password"
 ghydra ida correlate --ida-addr 0x140001000
 ghydra ida sync --direction ghidra-to-ida --with-signatures
 ghydra ida sync --direction ghidra-to-ida --with-signatures --apply
+ghydra ida export
+ghydra ida exports
+ghydra ida export-read <digest-or-dir> main --artifact c
 ghydra report build sample.exe --with-ida
 ghydra mcp-config --groups core,functions,ida --with-ida
 ```
@@ -66,6 +69,12 @@ ghydra mcp-config --groups core,functions,ida --with-ida
 When Hex-Rays output or JSON payloads exceed `ida-pro-mcp`'s 50,000-character
 cap (`_meta.ida_mcp.output_truncated`), pass `--full` to fetch the complete blob
 from `/output/<uuid>.json`.
+
+For offline batch workflows (`~/.ghydra/ida/<digest>/`), `ghydra ida export` writes
+`index.jsonl`, per-function `.c` and `.asm` files, `README.md`, and `.ghydra.json`,
+reusing existing complete exports automatically unless `--force` is passed. You
+can also pass `--backend idalib --idb <path> --output <dir>` (pointing
+`GHYDRA_IDA_PYTHON` at an environment with `idapro` installed when needed).
 
 ## Optional MCP Tool Group
 

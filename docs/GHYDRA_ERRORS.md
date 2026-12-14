@@ -167,20 +167,20 @@ user meets.
 
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
-| `IDA_AMBIGUOUS_INSTANCE` | Python | — | — | `ghydra/ida.py:1270` |
-| `IDA_BUSY` | Python | — | — | `ghydra/ida.py:791` |
-| `IDA_DISABLED` | Python | — | — | `ghydra/ida.py:269` |
+| `IDA_AMBIGUOUS_INSTANCE` | Python | — | — | `ghydra/ida.py:1280` |
+| `IDA_BUSY` | Python | — | — | `ghydra/ida.py:801` |
+| `IDA_DISABLED` | Python | — | — | `ghydra/ida.py:279` |
 | `IDA_ERROR` | Python | — | — | `bridge_mcp_hydra.py:11604` |
-| `IDA_IDB_LOCKED` | Python | — | — | `ghydra/ida.py:54` |
-| `IDA_MISSING` | Python | — | — | `ghydra/ida.py:171` |
-| `IDA_NOT_FOUND` | Python | — | — | `ghydra/ida.py:977` |
-| `IDA_NOT_SAME_BINARY` | Python | — | — | `ghydra/ida.py:423` |
-| `IDA_NO_HEXRAYS` | Python | — | — | `ghydra/ida.py:53` |
-| `IDA_REMOTE_REFUSED` | Python | — | — | `ghydra/ida.py:187` |
-| `IDA_TIMEOUT` | Python | — | — | `ghydra/ida.py:582` |
-| `IDA_TRUNCATED` | Python | — | — | `ghydra/ida.py:658` |
-| `IDA_UNCERTAIN` | Python | — | — | `ghydra/ida.py:597` |
-| `IDA_UNSAFE_REFUSED` | Python | — | — | `ghydra/ida.py:196` |
+| `IDA_IDB_LOCKED` | Python | — | — | `ghydra/ida.py:1783` |
+| `IDA_MISSING` | Python | — | — | `ghydra/ida.py:181` |
+| `IDA_NOT_FOUND` | Python | — | — | `ghydra/ida.py:987` |
+| `IDA_NOT_SAME_BINARY` | Python | — | — | `ghydra/ida.py:433` |
+| `IDA_NO_HEXRAYS` | Python | — | — | `ghydra/ida.py:63` |
+| `IDA_REMOTE_REFUSED` | Python | — | — | `ghydra/ida.py:197` |
+| `IDA_TIMEOUT` | Python | — | — | `ghydra/ida.py:592` |
+| `IDA_TRUNCATED` | Python | — | — | `ghydra/ida.py:668` |
+| `IDA_UNCERTAIN` | Python | — | — | `ghydra/ida.py:607` |
+| `IDA_UNSAFE_REFUSED` | Python | — | — | `ghydra/ida.py:206` |
 
 ## KUNA
 

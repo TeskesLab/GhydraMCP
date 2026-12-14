@@ -66,7 +66,7 @@ Formatter interface (`BaseFormatter`) and concrete JSON and Rich table renderers
 - [ghydra/formatters/table_formatter.py:TableFormatter.format_struct_suggestions] `format_struct_suggestions(self, data: Dict[str, Any]) -> str` renders per-base struct layout suggestion tables (`Offset`, `Size`, `Accesses`, `Type hint`)
 - [ghydra/formatters/table_formatter.py:TableFormatter.format_undo_state] `format_undo_state(self, data: Dict[str, Any]) -> str` renders undo/redo availability and numbered undo/redo transaction stacks
 - [ghydra/formatters/table_formatter.py:TableFormatter.format_undo_result] `format_undo_result(self, data: Dict[str, Any]) -> str` renders undone/redone transaction steps and remaining undo/redo flags
-- [ghydra/formatters/table_formatter.py:TableFormatter.format_ida] `format_ida(self, data: Dict[str, Any]) -> str` renders IDA Pro MCP payloads across instances, status, survey, functions, decompile, disasm, xrefs, strings, correlate, sync, and dry_run kinds
+- [ghydra/formatters/table_formatter.py:TableFormatter.format_ida] `format_ida(self, data: Dict[str, Any]) -> str` renders IDA Pro MCP payloads across instances, status, survey, functions, decompile, disasm, xrefs, strings, correlate, sync, export, exports, export_read, and dry_run kinds
 
 ## Invariants
 - BaseFormatter subclasses cannot be instantiated without implementing all 54 @abstractmethod hooks [ghydra/formatters/base.py:BaseFormatter]

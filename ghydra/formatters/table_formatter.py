@@ -2182,5 +2182,59 @@ class TableFormatter(BaseFormatter):
                 )
             return self._capture("\n".join(lines)) + "\n" + self._capture(table)
 
+        if kind == "export":
+            reused = "yes" if payload.get("reused") else "no"
+            lines = [
+                f"[cyan]IDA export:[/cyan] {escape(str(payload.get('dir', '?')))}",
+                f"  Digest:    {escape(str(payload.get('digest', '?')))}  "
+                f"(backend: {escape(str(payload.get('backend', 'mcp')))}, reused: {reused})",
+                f"  Binary:    {escape(str(payload.get('binary', '?')))}",
+                f"  Functions: {payload.get('functions', 0)}  (failed: {payload.get('failed', 0)})",
+            ]
+            return self._capture("\n".join(lines))
+
+        if kind == "exports":
+            exports = payload.get("exports") or []
+            if not exports:
+                return self._capture("[yellow]No cached IDA exports found[/yellow]")
+            table = Table(title=f"Cached IDA Exports ({len(exports)})", show_lines=False)
+            table.add_column("Digest", style="cyan", no_wrap=True)
+            table.add_column("Backend", style="yellow", no_wrap=True)
+            table.add_column("Functions", style="green", justify="right", no_wrap=True)
+            table.add_column("Binary", overflow="fold")
+            for exp in exports:
+                table.add_row(
+                    escape(str(exp.get("digest", "?"))),
+                    escape(str(exp.get("backend", "mcp"))),
+                    str(exp.get("functions", 0)),
+                    escape(str(exp.get("binary", ""))),
+                )
+            return self._capture(table)
+
+        if kind == "export_read":
+            art = payload.get("artifact", "c")
+            if art == "index":
+                records = payload.get("records") or []
+                table = Table(title=f"IDA Export Index ({len(records)})", show_lines=False)
+                table.add_column("Address", style="cyan", no_wrap=True)
+                table.add_column("Name", style="green", overflow="fold")
+                table.add_column("C", style="dim", no_wrap=True)
+                table.add_column("ASM", style="dim", no_wrap=True)
+                for rec in records[:100]:
+                    table.add_row(
+                        escape(str(rec.get("addr", "?"))),
+                        escape(str(rec.get("name", "?"))),
+                        escape(str(rec.get("file_c") or "-")),
+                        escape(str(rec.get("file_asm") or "-")),
+                    )
+                return self._capture(table)
+            header = f"[cyan]{escape(str(art))}[/cyan] ({escape(str(payload.get('function') or payload.get('digest', '?')))})"
+            if payload.get("truncated"):
+                header += "  [yellow](truncated)[/yellow]"
+            text = str(payload.get("text") or "")
+            if art == "c" and text:
+                return self._capture(header) + "\n" + self._capture(Syntax(text, "c", theme="monokai", line_numbers=False))
+            return self._capture(header) + "\n" + self._capture(escape(text))
+
         return self._capture(Syntax(json.dumps(payload, ensure_ascii=False, indent=2),
                                     "json", background_color="default", word_wrap=True))
