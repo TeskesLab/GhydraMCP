@@ -21,6 +21,7 @@ import subprocess
 import sys
 import threading
 import time
+import uuid
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 from difflib import SequenceMatcher, unified_diff
@@ -2438,14 +2439,14 @@ def _core_raw_import_arguments(options):
 # <<< end generated from ghydra/core/raw_import.py
 
 
-# >>> generated from ghydra/core/ida_sync.py (d76b8a5d1d63e41c) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/ida_sync.py (27afbad4c5a5f032) — edit the core, then run scripts/gen_core.py
 _CORE_IDA_SYNC_DIRECTIONS = ('ghidra-to-ida', 'ida-to-ghidra')
 
 _CORE_IDA_GENERIC_NAME_RE = re.compile('^(?:FUN_|sub_|LAB_|loc_|j_sub_|nullsub_)[0-9a-fA-F]+$', re.IGNORECASE)
 
 _CORE_IDA_PATH_DRIVE_RE = re.compile('^[A-Za-z]:')
 
-_CORE_IDALIB_EXPORT_SCRIPT = '\nimport json, os, sys\ntarget, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]\nwanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]\nwanted_set = set(wanted)\nwanted_lower = {w.lower() for w in wanted}\nmax_count = int(max_fns)\nwant_asm = include_disasm == "1"\ntry:\n    import idapro\nexcept ImportError as exc:\n    sys.stderr.write("MISSING_IDAPRO: " + str(exc) + "\\n")\n    sys.exit(12)\n\nrc = idapro.open_database(target, run_auto_analysis=True)\nif rc:\n    sys.stderr.write(f"OPEN_FAILED ({rc}): {target}\\n")\n    sys.exit(13)\n\ntry:\n    import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt\n    idaapi.auto_wait()\n    has_hexrays = bool(ida_hexrays.init_hexrays_plugin())\n    md5_hex = ""\n    try:\n        raw_md5 = ida_nalt.retrieve_input_file_md5()\n        if isinstance(raw_md5, (bytes, bytearray)):\n            md5_hex = raw_md5.hex().lower()\n        else:\n            md5_hex = str(raw_md5 or "").strip().lower()\n        if md5_hex:\n            with open(os.path.join(out_dir, ".idalib_md5"), "w", encoding="utf-8") as mf:\n                mf.write(md5_hex)\n    except Exception:\n        pass\n    all_eas = list(idautils.Functions())\n    total_functions = len(all_eas)\n    records = []\n    failed = 0\n    seen_slugs = set()\n    for ea in all_eas:\n        if max_count >= 0 and len(records) >= max_count:\n            break\n        name = ida_funcs.get_func_name(ea) or hex(ea)\n        addr_hex = hex(ea)\n        if wanted_lower and name not in wanted_set and name.lower() not in wanted_lower and addr_hex.lower() not in wanted_lower:\n            continue\n        slug = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-") or f"fn_{ea:x}"\n        if slug in seen_slugs:\n            slug = f"{slug}_{ea:x}"\n        seen_slugs.add(slug)\n        c_file = f"{slug}.c"\n        asm_file = f"{slug}.asm"\n        c_ok = False\n        if has_hexrays:\n            try:\n                cfunc = ida_hexrays.decompile(ea)\n                if cfunc:\n                    with open(os.path.join(out_dir, c_file), "w", encoding="utf-8") as fh:\n                        fh.write(str(cfunc) + "\\n")\n                    c_ok = True\n            except Exception:\n                c_ok = False\n        if not c_ok:\n            failed += 1\n        asm_ok = False\n        if want_asm:\n            lines = []\n            for item_ea in idautils.FuncItems(ea):\n                dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")\n                lines.append(f"{hex(item_ea)}: {dis}")\n            with open(os.path.join(out_dir, asm_file), "w", encoding="utf-8") as fh:\n                fh.write("\\n".join(lines) + "\\n")\n            asm_ok = True\n        records.append({\n            "addr": addr_hex,\n            "name": name,\n            "slug": slug,\n            "file_c": c_file if c_ok else None,\n            "file_asm": asm_file if asm_ok else None,\n        })\n    with open(os.path.join(out_dir, "index.jsonl"), "w", encoding="utf-8") as ih:\n        for rec in records:\n            ih.write(json.dumps(rec) + "\\n")\n    complete = (not wanted_lower) and (len(records) >= total_functions)\n    try:\n        with open(os.path.join(out_dir, ".idalib_meta.json"), "w", encoding="utf-8") as mf:\n            json.dump({"md5": md5_hex, "total_functions": total_functions, "complete": complete}, mf)\n    except Exception:\n        pass\nfinally:\n    idapro.close_database(save=False)\n'
+_CORE_IDALIB_EXPORT_SCRIPT = '\nimport json, os, sys\ntarget, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]\nwanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]\nwanted_set = set(wanted)\nwanted_lower = {w.lower() for w in wanted}\nmax_count = int(max_fns)\nwant_asm = include_disasm == "1"\ntry:\n    import idapro\nexcept ImportError as exc:\n    sys.stderr.write("MISSING_IDAPRO: " + str(exc) + "\\n")\n    sys.exit(12)\n\nrc = idapro.open_database(target, run_auto_analysis=True)\nif rc:\n    sys.stderr.write(f"OPEN_FAILED ({rc}): {target}\\n")\n    sys.exit(13)\n\ntry:\n    import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt\n    idaapi.auto_wait()\n    has_hexrays = bool(ida_hexrays.init_hexrays_plugin())\n    md5_hex = ""\n    try:\n        raw_md5 = ida_nalt.retrieve_input_file_md5()\n        if isinstance(raw_md5, (bytes, bytearray)):\n            md5_hex = raw_md5.hex().lower()\n        else:\n            md5_hex = str(raw_md5 or "").strip().lower()\n        if md5_hex:\n            with open(os.path.join(out_dir, ".idalib_md5"), "w", encoding="utf-8") as mf:\n                mf.write(md5_hex)\n    except Exception:\n        pass\n    all_eas = list(idautils.Functions())\n    total_functions = len(all_eas)\n    records = []\n    failed = 0\n    seen_slugs = set()\n    for ea in all_eas:\n        if max_count >= 0 and len(records) >= max_count:\n            break\n        name = ida_funcs.get_func_name(ea) or hex(ea)\n        addr_hex = hex(ea)\n        if wanted_lower and name not in wanted_set and name.lower() not in wanted_lower and addr_hex.lower() not in wanted_lower:\n            continue\n        base_slug = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-") or f"fn_{ea:x}"\n        slug = base_slug\n        if slug.lower() in seen_slugs:\n            slug = f"{base_slug}_{ea:x}"\n            suffix_idx = 1\n            while slug.lower() in seen_slugs:\n                slug = f"{base_slug}_{suffix_idx}"\n                suffix_idx += 1\n        seen_slugs.add(slug.lower())\n        c_file = f"{slug}.c"\n        asm_file = f"{slug}.asm"\n        c_ok = False\n        if has_hexrays:\n            try:\n                cfunc = ida_hexrays.decompile(ea)\n                if cfunc:\n                    with open(os.path.join(out_dir, c_file), "w", encoding="utf-8") as fh:\n                        fh.write(str(cfunc) + "\\n")\n                    c_ok = True\n            except Exception:\n                c_ok = False\n        if not c_ok:\n            failed += 1\n        asm_ok = False\n        if want_asm:\n            lines = []\n            for item_ea in idautils.FuncItems(ea):\n                dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")\n                lines.append(f"{hex(item_ea)}: {dis}")\n            with open(os.path.join(out_dir, asm_file), "w", encoding="utf-8") as fh:\n                fh.write("\\n".join(lines) + "\\n")\n            asm_ok = True\n        records.append({\n            "addr": addr_hex,\n            "name": name,\n            "slug": slug,\n            "file_c": c_file if c_ok else None,\n            "file_asm": asm_file if asm_ok else None,\n        })\n    with open(os.path.join(out_dir, "index.jsonl"), "w", encoding="utf-8") as ih:\n        for rec in records:\n            ih.write(json.dumps(rec) + "\\n")\n    complete = (not wanted_lower) and (len(records) >= total_functions)\n    try:\n        with open(os.path.join(out_dir, ".idalib_meta.json"), "w", encoding="utf-8") as mf:\n            json.dump({"md5": md5_hex, "total_functions": total_functions, "complete": complete}, mf)\n    except Exception:\n        pass\nfinally:\n    idapro.close_database(save=False)\n'
 
 def _core_ida_is_generic_name(name):
     """Return True if *name* is empty or an auto-generated placeholder name."""
@@ -2453,6 +2454,29 @@ def _core_ida_is_generic_name(name):
     if not text:
         return True
     return bool(_CORE_IDA_GENERIC_NAME_RE.match(text))
+
+def _core_ida_safe_function_slug(name, addr=''):
+    """Sanitize a function name into a safe single-segment filename stem."""
+    cleaned = re.sub('[^A-Za-z0-9._-]+', '_', str(name or '').strip()).strip('._-')
+    if not cleaned or cleaned in ('.', '..'):
+        addr_clean = re.sub('[^A-Za-z0-9_]+', '_', str(addr or '0').strip()) or '0'
+        return f'fn_{addr_clean}'
+    return cleaned
+
+def _core_ida_allocate_unique_slug(name, addr, seen_slugs):
+    """Allocate a case-insensitively unique filename stem and record it in *seen_slugs*."""
+    base = _core_ida_safe_function_slug(name, addr)
+    candidate = base
+    if candidate.lower() in seen_slugs:
+        addr_suffix = re.sub('[^0-9a-fA-F]+', '', str(addr or ''))
+        if addr_suffix:
+            candidate = f'{base}_{addr_suffix}'
+        counter = 1
+        while candidate.lower() in seen_slugs:
+            candidate = f'{base}_{counter}'
+            counter += 1
+    seen_slugs.add(candidate.lower())
+    return candidate
 
 def _core_ida_parse_ea(value):
     """Parse an integer, ``0x`` hex string, plain hex string, or ``ram:00401000``."""
@@ -12317,11 +12341,7 @@ def _ida_export_digest(binary_path: str, *, md5: str = "") -> str:
 
 
 def _ida_safe_slug(name: str, addr: str = "") -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "").strip()).strip("._-")
-    if not cleaned or cleaned in (".", ".."):
-        addr_clean = re.sub(r"[^A-Za-z0-9_]+", "_", str(addr or "0").strip()) or "0"
-        return f"fn_{addr_clean}"
-    return cleaned
+    return _core_ida_safe_function_slug(name, addr)
 
 
 def _ida_index_records(directory: str) -> list:
@@ -12631,17 +12651,103 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
     return selected, total_functions, complete
 
 
-def _ida_claim_export_marker(dest: str, job_id: str = "") -> str:
-    """Atomically create ``dest/.streaming`` or raise ``IDA_BUSY`` on collision."""
+def _ida_pid_alive(pid: int) -> bool:
+    if pid <= 0:
+        return False
+    if pid == os.getpid():
+        return True
+    if os.name == "nt":
+        try:
+            proc = subprocess.run(
+                ["tasklist", "/FI", f"PID eq {pid}", "/NH"],
+                capture_output=True, text=True, encoding="utf-8", errors="replace",
+                timeout=2, check=False,
+            )
+            return str(pid) in (proc.stdout or "")
+        except OSError:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+
+
+def _ida_claim_export_marker(dest: str, job_id: str = "") -> tuple[str, str]:
+    """Atomically claim ``dest/.streaming`` or reclaim an orphaned dead-PID marker."""
     os.makedirs(dest, exist_ok=True)
     marker = os.path.join(dest, ".streaming")
+    token = uuid.uuid4().hex
+    for _attempt in range(2):
+        try:
+            fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            owner_pid = None
+            try:
+                with open(marker, "r", encoding="utf-8") as handle:
+                    raw = json.load(handle)
+                if (
+                    isinstance(raw, dict)
+                    and isinstance(raw.get("pid"), int)
+                    and not isinstance(raw.get("pid"), bool)
+                ):
+                    owner_pid = int(raw["pid"])
+            except (OSError, ValueError):
+                owner_pid = None
+            if owner_pid is not None and owner_pid != os.getpid() and not _ida_pid_alive(owner_pid):
+                try:
+                    os.remove(marker)
+                except OSError:
+                    pass
+                continue
+            raise _IdaFailure(f"An IDA export is already in progress for {dest}.", "IDA_BUSY") from None
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({
+                "pid": os.getpid(), "token": token, "job_id": job_id, "started_at": time.time(),
+            }) + "\n")
+        return marker, token
+    raise _IdaFailure(f"An IDA export is already in progress for {dest}.", "IDA_BUSY")
+
+
+def _ida_release_export_marker(marker: str, token: str) -> None:
+    """Remove ``marker`` only if this owner's claim token still matches."""
     try:
-        fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-    except FileExistsError:
-        raise _IdaFailure(f"An IDA export is already in progress for {dest}.", "IDA_BUSY") from None
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps({"pid": os.getpid(), "job_id": job_id, "started_at": time.time()}) + "\n")
-    return marker
+        with open(marker, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError):
+        return
+    if isinstance(raw, dict) and raw.get("token") == token:
+        try:
+            os.remove(marker)
+        except OSError:
+            pass
+
+
+def _ida_invalidate_export_bundle(dest: str) -> None:
+    """Remove prior index/sidecar/artifact files before overwriting an export directory."""
+    root_real = os.path.realpath(dest)
+    for rec in _ida_index_records(dest):
+        for key in ("file_c", "file_asm"):
+            rel = rec.get(key)
+            if not rel:
+                continue
+            candidate = os.path.realpath(os.path.join(root_real, str(rel)))
+            if candidate.startswith(root_real + os.sep) and os.path.isfile(candidate):
+                try:
+                    os.remove(candidate)
+                except OSError:
+                    pass
+    for name in ("index.jsonl", ".ghydra.json", "README.md", ".idalib_meta.json", ".idalib_md5"):
+        path = os.path.join(dest, name)
+        if os.path.isfile(path):
+            try:
+                os.remove(path)
+            except OSError:
+                pass
 
 
 def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary: str,
@@ -12650,34 +12756,33 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
     selected, total_functions, complete = _ida_collect_mcp_export_functions(
         endpoint, settings, wanted, max_functions
     )
-    marker = os.path.join(dest, ".streaming") if marker_claimed else _ida_claim_export_marker(dest)
+    marker, claim_token = ("", "") if marker_claimed else _ida_claim_export_marker(dest)
     records = []
     failed = 0
     seen_slugs = set()
     batch_map: Dict[str, dict] = {}
     batch_addrs = [str(fn.get("addr") or "") for fn in selected if fn.get("addr")]
-    for idx in range(0, len(batch_addrs), 20):
-        chunk = batch_addrs[idx:idx + 20]
-        try:
-            bres = _ida_call_tool(
-                endpoint, "export_funcs", {"addrs": chunk, "format": "json"},
-                allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
-                fetch_full=True, timeout=120.0,
-            )
-        except _IdaFailure:
-            break
-        bdata = bres.get("data") if isinstance(bres.get("data"), dict) else {}
-        for entry in (bdata.get("functions") or []):
-            if isinstance(entry, dict) and entry.get("addr"):
-                batch_map[str(entry["addr"]).lower()] = entry
     try:
+        _ida_invalidate_export_bundle(dest)
+        for idx in range(0, len(batch_addrs), 20):
+            chunk = batch_addrs[idx:idx + 20]
+            try:
+                bres = _ida_call_tool(
+                    endpoint, "export_funcs", {"addrs": chunk, "format": "json"},
+                    allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
+                    fetch_full=True, timeout=120.0,
+                )
+            except _IdaFailure:
+                break
+            bdata = bres.get("data") if isinstance(bres.get("data"), dict) else {}
+            for entry in (bdata.get("functions") or []):
+                if isinstance(entry, dict) and entry.get("addr"):
+                    batch_map[str(entry["addr"]).lower()] = entry
+
         for fn in selected:
             addr = str(fn.get("addr") or "")
             name = str(fn.get("name") or addr)
-            slug = _ida_safe_slug(name, addr)
-            if slug in seen_slugs:
-                slug = f"{slug}_{len(records)}"
-            seen_slugs.add(slug)
+            slug = _core_ida_allocate_unique_slug(name, addr, seen_slugs)
             batched = batch_map.get(addr.lower())
             file_c = f"{slug}.c"
             if batched is not None and not batched.get("error"):
@@ -12779,17 +12884,16 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
         with open(os.path.join(dest, ".ghydra.json"), "w", encoding="utf-8") as mh:
             json.dump(meta_doc, mh, indent=2)
     finally:
-        try:
-            os.remove(marker)
-        except OSError:
-            pass
+        if not marker_claimed:
+            _ida_release_export_marker(marker, claim_token)
     return len(records), failed
 
 
 def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: int,
                            include_disasm: bool, *, marker_claimed: bool = False) -> tuple[int, int]:
-    marker = os.path.join(dest, ".streaming") if marker_claimed else _ida_claim_export_marker(dest)
+    marker, claim_token = ("", "") if marker_claimed else _ida_claim_export_marker(dest)
     try:
+        _ida_invalidate_export_bundle(dest)
         py_exe = os.environ.get("GHYDRA_IDA_PYTHON", "").strip() or sys.executable
         proc = subprocess.run(
             [
@@ -12860,10 +12964,8 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
             json.dump(meta_doc, mh, indent=2)
         return len(records), failed
     finally:
-        try:
-            os.remove(marker)
-        except OSError:
-            pass
+        if not marker_claimed:
+            _ida_release_export_marker(marker, claim_token)
 
 
 @mcp.tool()
@@ -12973,7 +13075,7 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
                 _IDA_JOBS[identifier] = job
                 return {"success": True, "result": dict(job)}
 
-            marker = _ida_claim_export_marker(dest, identifier)
+            marker, claim_token = _ida_claim_export_marker(dest, identifier)
             job = {
                 "id": identifier, "digest": digest, "dir": dest, "binary": source_binary,
                 "status": "running", "reused": False, "functions": 0, "failed": 0,
@@ -12995,18 +13097,12 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
                     job["error"] = str(exc)
                     job["finished_at"] = time.time()
             finally:
-                try:
-                    os.remove(marker)
-                except OSError:
-                    pass
+                _ida_release_export_marker(marker, claim_token)
 
         try:
             threading.Thread(target=_worker, daemon=True).start()
         except Exception as exc:
-            try:
-                os.remove(marker)
-            except OSError:
-                pass
+            _ida_release_export_marker(marker, claim_token)
             with _IDA_JOBS_LOCK:
                 job["status"] = "failed"
                 job["error"] = str(exc)

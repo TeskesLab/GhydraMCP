@@ -167,6 +167,8 @@ CORE_RENAMES = {
         "_PATH_DRIVE_RE": "_CORE_IDA_PATH_DRIVE_RE",
         "IDALIB_EXPORT_SCRIPT": "_CORE_IDALIB_EXPORT_SCRIPT",
         "is_generic_name": "_core_ida_is_generic_name",
+        "safe_function_slug": "_core_ida_safe_function_slug",
+        "allocate_unique_slug": "_core_ida_allocate_unique_slug",
         "parse_ea": "_core_ida_parse_ea",
         "normalize_binary_path": "_core_ida_normalize_binary_path",
         "verify_binary_identity": "_core_ida_verify_binary_identity",

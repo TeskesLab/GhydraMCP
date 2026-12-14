@@ -65,10 +65,15 @@ try:
         addr_hex = hex(ea)
         if wanted_lower and name not in wanted_set and name.lower() not in wanted_lower and addr_hex.lower() not in wanted_lower:
             continue
-        slug = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-") or f"fn_{ea:x}"
-        if slug in seen_slugs:
-            slug = f"{slug}_{ea:x}"
-        seen_slugs.add(slug)
+        base_slug = "".join(c if (c.isalnum() or c in "._-") else "_" for c in name).strip("._-") or f"fn_{ea:x}"
+        slug = base_slug
+        if slug.lower() in seen_slugs:
+            slug = f"{base_slug}_{ea:x}"
+            suffix_idx = 1
+            while slug.lower() in seen_slugs:
+                slug = f"{base_slug}_{suffix_idx}"
+                suffix_idx += 1
+        seen_slugs.add(slug.lower())
         c_file = f"{slug}.c"
         asm_file = f"{slug}.asm"
         c_ok = False
@@ -119,6 +124,31 @@ def is_generic_name(name: Any) -> bool:
     if not text:
         return True
     return bool(_GENERIC_NAME_RE.match(text))
+
+
+def safe_function_slug(name: str, addr: str = "") -> str:
+    """Sanitize a function name into a safe single-segment filename stem."""
+    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "").strip()).strip("._-")
+    if not cleaned or cleaned in (".", ".."):
+        addr_clean = re.sub(r"[^A-Za-z0-9_]+", "_", str(addr or "0").strip()) or "0"
+        return f"fn_{addr_clean}"
+    return cleaned
+
+
+def allocate_unique_slug(name: str, addr: str, seen_slugs: set) -> str:
+    """Allocate a case-insensitively unique filename stem and record it in *seen_slugs*."""
+    base = safe_function_slug(name, addr)
+    candidate = base
+    if candidate.lower() in seen_slugs:
+        addr_suffix = re.sub(r"[^0-9a-fA-F]+", "", str(addr or ""))
+        if addr_suffix:
+            candidate = f"{base}_{addr_suffix}"
+        counter = 1
+        while candidate.lower() in seen_slugs:
+            candidate = f"{base}_{counter}"
+            counter += 1
+    seen_slugs.add(candidate.lower())
+    return candidate
 
 
 def parse_ea(value: Any) -> Optional[int]:

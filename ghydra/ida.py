@@ -19,6 +19,7 @@ import re
 import subprocess
 import sys
 import time
+import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, urlencode, urlparse, urlunparse
@@ -1533,11 +1534,7 @@ def export_work_dir(binary_or_idb: str, *, md5: str = "") -> Path:
 
 def safe_function_slug(name: str, addr: str = "") -> str:
     """Sanitize a function name into a safe single-segment filename stem."""
-    cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "").strip()).strip("._-")
-    if not cleaned or cleaned in (".", ".."):
-        addr_clean = re.sub(r"[^A-Za-z0-9_]+", "_", str(addr or "0").strip()) or "0"
-        return f"fn_{addr_clean}"
-    return cleaned
+    return core_ida_sync.safe_function_slug(name, addr)
 
 
 def format_disasm_lines(payload: Any) -> List[str]:
@@ -1853,20 +1850,78 @@ def _write_export_readme(dest: Path, source_binary: str, md5: str, backend: str,
     )
 
 
-def _claim_export_marker(dest: Path) -> Path:
-    """Atomically claim ``dest/.streaming`` or raise ``IDA_BUSY`` if another export is active."""
+def _claim_export_marker(dest: Path) -> Tuple[Path, str]:
+    """Atomically claim ``dest/.streaming`` or raise ``IDA_BUSY`` if a live writer owns it."""
     dest.mkdir(parents=True, exist_ok=True)
     marker = dest / ".streaming"
+    token = uuid.uuid4().hex
+    for _attempt in range(2):
+        try:
+            fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+        except FileExistsError:
+            owner_pid: Optional[int] = None
+            try:
+                raw = json.loads(marker.read_text(encoding="utf-8"))
+                if (
+                    isinstance(raw, dict)
+                    and isinstance(raw.get("pid"), int)
+                    and not isinstance(raw.get("pid"), bool)
+                ):
+                    owner_pid = int(raw["pid"])
+            except (OSError, ValueError):
+                owner_pid = None
+            if owner_pid is not None and owner_pid != os.getpid() and not _pid_alive(owner_pid):
+                try:
+                    marker.unlink()
+                except OSError:
+                    pass
+                continue
+            raise IDAError(
+                f"An IDA export is already in progress for {dest}.",
+                code="IDA_BUSY",
+            ) from None
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            handle.write(json.dumps({"pid": os.getpid(), "token": token, "started_at": time.time()}) + "\n")
+        return marker, token
+    raise IDAError(
+        f"An IDA export is already in progress for {dest}.",
+        code="IDA_BUSY",
+    )
+
+
+def _release_export_marker(marker: Path, token: str) -> None:
+    """Remove ``marker`` only if this caller still owns the claim token."""
     try:
-        fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-    except FileExistsError as exc:
-        raise IDAError(
-            f"An IDA export is already in progress for {dest}.",
-            code="IDA_BUSY",
-        ) from exc
-    with os.fdopen(fd, "w", encoding="utf-8") as handle:
-        handle.write(json.dumps({"pid": os.getpid(), "started_at": time.time()}) + "\n")
-    return marker
+        raw = json.loads(marker.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return
+    if isinstance(raw, dict) and raw.get("token") == token:
+        try:
+            marker.unlink()
+        except OSError:
+            pass
+
+
+def _invalidate_export_bundle(dest: Path) -> None:
+    """Remove prior index/sidecar/artifact files before overwriting an export directory."""
+    for rec in index_records(dest):
+        for key in ("file_c", "file_asm"):
+            rel = rec.get(key)
+            if not rel:
+                continue
+            try:
+                artifact = _safe_export_file(dest, str(rel))
+                if artifact.is_file():
+                    artifact.unlink()
+            except (IDAError, OSError):
+                pass
+    for name in ("index.jsonl", EXPORT_META, "README.md", ".idalib_meta.json", ".idalib_md5"):
+        try:
+            p = dest / name
+            if p.is_file():
+                p.unlink()
+        except OSError:
+            pass
 
 
 def _collect_mcp_export_functions(
@@ -2051,8 +2106,9 @@ def export_database(
         ):
             return {**existing, "reused": True}
 
-        marker = _claim_export_marker(dest)
+        marker, claim_token = _claim_export_marker(dest)
         try:
+            _invalidate_export_bundle(dest)
             py_exe = os.environ.get(ENV_IDALIB_PYTHON, "").strip() or sys.executable
             proc = subprocess.run(
                 [
@@ -2118,10 +2174,7 @@ def export_database(
                 include_disasm=bool(include_disasm),
             )
         finally:
-            try:
-                marker.unlink()
-            except OSError:
-                pass
+            _release_export_marker(marker, claim_token)
         state = export_state(dest) or {
             "dir": str(dest), "digest": dest.name, "binary": target, "backend": "idalib",
             "functions": 0, "failed": 0, "filtered": bool(wanted),
@@ -2155,13 +2208,14 @@ def export_database(
 
     selected, total_functions, complete = _collect_mcp_export_functions(client, wanted, max_functions)
 
-    marker = _claim_export_marker(dest)
+    marker, claim_token = _claim_export_marker(dest)
     records: List[Dict[str, Any]] = []
     failed = 0
     seen_slugs: set[str] = set()
     batch_map: Dict[str, Dict[str, Any]] = {}
     batch_addrs = [str(fn.get("addr") or "") for fn in selected if fn.get("addr")]
     try:
+        _invalidate_export_bundle(dest)
         for idx in range(0, len(batch_addrs), 20):
             chunk = batch_addrs[idx:idx + 20]
             try:
@@ -2177,10 +2231,7 @@ def export_database(
         for fn in selected:
             addr = str(fn.get("addr") or "")
             name = str(fn.get("name") or addr)
-            slug = safe_function_slug(name, addr)
-            if slug in seen_slugs:
-                slug = f"{slug}_{re.sub(r'[^0-9a-fA-F]+', '', addr) or len(records)}"
-            seen_slugs.add(slug)
+            slug = core_ida_sync.allocate_unique_slug(name, addr, seen_slugs)
 
             batched = batch_map.get(addr.lower())
             file_c: Optional[str] = f"{slug}.c"
@@ -2255,10 +2306,7 @@ def export_database(
             include_disasm=bool(include_disasm),
         )
     finally:
-        try:
-            marker.unlink()
-        except OSError:
-            pass
+        _release_export_marker(marker, claim_token)
 
     state = export_state(dest) or {
         "dir": str(dest), "digest": dest.name, "binary": source_binary, "md5": md5,

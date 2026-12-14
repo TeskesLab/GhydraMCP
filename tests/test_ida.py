@@ -1692,6 +1692,163 @@ class CodexReviewRegressionTests(unittest.TestCase):
         # summary-only ok=0 must not fall back to len(batch).
         self.assertEqual(([], 0, 2), ida_sync_core.tally_ida_mutations("rename", {"summary": {"ok": 0, "failed": 2}}, 2))
 
+    def test_bundle_invalidation_marker_ownership_dead_pid_and_slug_collisions(self):
+        import time
+
+        # 1. Re-exporting binary B into populated dir invalidates A's index/sidecar before writing B's artifacts.
+        state_a = _FakeIDAState(module="a.exe", md5="11" * 16)
+        state_a.functions_list = [{"addr": "0x140001000", "name": "main", "size": "0x10"}]
+        state_b = _FakeIDAState(module="b.exe", md5="22" * 16)
+        state_b.functions_list = [{"addr": "0x140001000", "name": "main", "size": "0x10"}]
+
+        with tempfile.TemporaryDirectory() as tmp:
+            shared_dir = os.path.join(tmp, "shared")
+            with _ServerFixture(state_a) as srv_a:
+                client_a = ida_helper.Client(port=srv_a.port)
+                res_a = ida_helper.export_database(client_a, output=shared_dir, include_disasm=False)
+                self.assertFalse(res_a["reused"])
+                self.assertIn("return 0", ida_helper.read_export(shared_dir, "main", artifact="c")["text"])
+
+            with _ServerFixture(state_b) as srv_b:
+                client_b = ida_helper.Client(port=srv_b.port)
+
+                def _partial_fail(addrs, *, fmt="json", fetch_full=True):
+                    raise ida_helper.IDAError("no batch", code="IDA_ERROR")
+
+                with mock.patch.object(client_b, "export_funcs", side_effect=_partial_fail), \
+                        mock.patch.object(client_b, "decompile", return_value={"data": {"code": "int main(void) { return 2; }"}}), \
+                        mock.patch.object(ida_helper, "_fetch_full_disasm_lines", side_effect=OSError("disk fail")):
+                    with self.assertRaises(OSError):
+                        ida_helper.export_database(client_b, output=shared_dir, include_disasm=True)
+
+            # Old index & metadata were invalidated; export_state is None and A cannot falsely reuse B's file.
+            self.assertIsNone(ida_helper.export_state(shared_dir))
+            self.assertFalse(os.path.exists(os.path.join(shared_dir, ".streaming")))
+            with _ServerFixture(state_a) as srv_a:
+                client_a = ida_helper.Client(port=srv_a.port)
+                res_a2 = ida_helper.export_database(client_a, output=shared_dir, include_disasm=False)
+                self.assertFalse(res_a2["reused"])
+                self.assertIn("return 0", ida_helper.read_export(shared_dir, "main", artifact="c")["text"])
+
+            # Bridge _ida_run_mcp_export also invalidates old bundle metadata before overwriting.
+            b_shared = os.path.join(tmp, "bridge-shared")
+            with _ServerFixture(state_a) as srv_a:
+                cnt, _ = bridge._ida_run_mcp_export(
+                    f"http://127.0.0.1:{srv_a.port}/mcp",
+                    {"allow_remote": False, "allow_unsafe": False},
+                    b_shared, state_a.input_path, state_a.md5, [], 10, False,
+                )
+                self.assertEqual(1, cnt)
+            self.assertIsNotNone(bridge._ida_export_state(b_shared))
+            with mock.patch.object(bridge, "_ida_collect_mcp_export_functions", side_effect=lambda *a: (state_b.functions_list, 1, True)), \
+                    mock.patch.object(bridge, "_ida_call_tool", side_effect=RuntimeError("boom")):
+                with self.assertRaises(RuntimeError):
+                    bridge._ida_run_mcp_export(
+                        "http://127.0.0.1:1/mcp",
+                        {"allow_remote": False, "allow_unsafe": False},
+                        b_shared, state_b.input_path, state_b.md5, [], 10, False,
+                    )
+            self.assertIsNone(bridge._ida_export_state(b_shared))
+
+        # 2. Single-owner + token-verified marker cleanup: runner with marker_claimed=True never deletes caller's marker.
+        with tempfile.TemporaryDirectory() as tmp:
+            claim_dir = os.path.join(tmp, "claim")
+            marker, tok_a = bridge._ida_claim_export_marker(claim_dir, "job-a")
+            with _ServerFixture(state_a) as srv_a:
+                bridge._ida_run_mcp_export(
+                    f"http://127.0.0.1:{srv_a.port}/mcp",
+                    {"allow_remote": False, "allow_unsafe": False},
+                    claim_dir, state_a.input_path, state_a.md5, [], 10, False,
+                    marker_claimed=True,
+                )
+            self.assertTrue(os.path.isfile(marker))
+            # A wrong token cannot release the active owner's marker; only tok_a releases it.
+            bridge._ida_release_export_marker(marker, "wrong-token")
+            self.assertTrue(os.path.isfile(marker))
+            bridge._ida_release_export_marker(marker, tok_a)
+            self.assertFalse(os.path.isfile(marker))
+
+        # 3. Dead-PID orphaned .streaming claim is recovered automatically while live PID stays blocked.
+        with tempfile.TemporaryDirectory() as tmp:
+            stale_cli_dir = Path(tmp, "stale-cli")
+            stale_cli_dir.mkdir(parents=True, exist_ok=True)
+            stale_marker = stale_cli_dir / ".streaming"
+            stale_marker.write_text(json.dumps({"pid": 999998, "token": "dead", "started_at": 1.0}), encoding="utf-8")
+
+            with _ServerFixture(state_a) as srv_a:
+                client_a = ida_helper.Client(port=srv_a.port)
+                with mock.patch.object(ida_helper, "_pid_alive", return_value=True):
+                    with self.assertRaises(ida_helper.IDAError) as live_err:
+                        ida_helper.export_database(client_a, output=str(stale_cli_dir))
+                    self.assertEqual("IDA_BUSY", live_err.exception.code)
+                    self.assertTrue(stale_marker.is_file())
+
+                with mock.patch.object(ida_helper, "_pid_alive", return_value=False):
+                    recovered = ida_helper.export_database(client_a, output=str(stale_cli_dir), include_disasm=False)
+                self.assertEqual(1, recovered["functions"])
+                self.assertFalse(stale_marker.is_file())
+
+            with mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": tmp, "GHYDRA_IDA": "1"}, clear=False), \
+                    _ServerFixture(state_a) as srv_a:
+                b_digest = bridge._ida_export_digest(state_a.input_path, md5=state_a.md5)
+                b_dir = Path(tmp, "ida", b_digest)
+                b_dir.mkdir(parents=True, exist_ok=True)
+                b_marker = b_dir / ".streaming"
+                b_marker.write_text(json.dumps({"pid": 999997, "token": "dead", "started_at": 1.0}), encoding="utf-8")
+
+                with mock.patch.object(bridge, "_ida_pid_alive", return_value=False):
+                    job = bridge.ida_export_start.__wrapped__(
+                        include_disasm=False, force=True, ida_port=srv_a.port, job_id="reclaim-1",
+                    )
+                self.assertTrue(job["success"], job)
+                deadline = time.time() + 5.0
+                st = job
+                while st["result"]["status"] == "running" and time.time() < deadline:
+                    time.sleep(0.05)
+                    st = bridge.ida_export_status.__wrapped__(job_id="reclaim-1")
+                self.assertEqual("done", st["result"]["status"])
+                self.assertFalse(b_marker.is_file())
+
+        # 4. Slug collision recheck prevents third function `foo_4` from overwriting `foo_4_02` / `foo_4_1`.
+        seen_unit = set()
+        self.assertEqual("foo_4", ida_sync_core.allocate_unique_slug("foo@4", "0x1", seen_unit))
+        self.assertEqual("foo_4_02", ida_sync_core.allocate_unique_slug("foo_4_02", "0x2", seen_unit))
+        self.assertEqual("foo_4_1", ida_sync_core.allocate_unique_slug("foo_4", "0x2", seen_unit))
+        self.assertEqual("foo_4_2", ida_sync_core.allocate_unique_slug("foo_4", "0x2", seen_unit))
+        self.assertIn("while slug.lower() in seen_slugs:", ida_sync_core.IDALIB_EXPORT_SCRIPT)
+
+        colliding_state = _FakeIDAState(module="col.exe", md5="33" * 16)
+        colliding_state.functions_list = [
+            {"addr": "0x1", "name": "foo@4", "size": "0x10"},
+            {"addr": "0x2", "name": "foo_4_02", "size": "0x10"},
+            {"addr": "0x2", "name": "foo_4", "size": "0x10"},
+        ]
+        with _ServerFixture(colliding_state) as srv_c, tempfile.TemporaryDirectory() as tmp:
+            b_col = os.path.join(tmp, "b-col")
+            with mock.patch.object(bridge, "_ida_collect_mcp_export_functions", return_value=(colliding_state.functions_list, 3, True)), \
+                    mock.patch.object(bridge, "_ida_call_tool", side_effect=[
+                        {"data": {"functions": [
+                            {"addr": "0x1", "code": "void fn1(void) {}"},
+                            {"addr": "0x2", "code": "void fn2(void) {}"},
+                        ]}},
+                    ]):
+                cnt_c, _ = bridge._ida_run_mcp_export(
+                    f"http://127.0.0.1:{srv_c.port}/mcp",
+                    {"allow_remote": False, "allow_unsafe": False},
+                    b_col, colliding_state.input_path, colliding_state.md5, [], 10, False,
+                )
+            self.assertEqual(3, cnt_c)
+            b_recs = bridge._ida_index_records(b_col)
+            self.assertEqual(3, len({r["file_c"] for r in b_recs}))
+
+            cli_col = os.path.join(tmp, "cli-col")
+            client_c = ida_helper.Client(port=srv_c.port)
+            with mock.patch.object(ida_helper, "_collect_mcp_export_functions", return_value=(colliding_state.functions_list, 3, True)):
+                cli_res = ida_helper.export_database(client_c, output=cli_col, include_disasm=False)
+            self.assertEqual(3, cli_res["functions"])
+            c_recs = ida_helper.index_records(cli_col)
+            self.assertEqual(3, len({r["file_c"] for r in c_recs}))
+
 
 if __name__ == "__main__":
     unittest.main()
