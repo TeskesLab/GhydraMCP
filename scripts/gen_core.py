@@ -178,6 +178,7 @@ CORE_RENAMES = {
         "extract_disasm_entry_comment": "_core_ida_extract_disasm_entry_comment",
         "next_disasm_offset": "_core_ida_next_disasm_offset",
         "export_covers": "_core_ida_export_covers",
+        "resolve_export_record": "_core_ida_resolve_export_record",
         "plan_sync": "_core_ida_plan_sync",
     },
 }

@@ -10,6 +10,7 @@ MD5/path identity and imagebase deltas.
 
 from __future__ import annotations
 
+from contextlib import contextmanager
 import hashlib
 import importlib.util
 import ipaddress
@@ -1044,15 +1045,39 @@ def _hydrate_ida_signatures(ida_client: Client, ida_funcs: List[Dict[str, Any]])
         return
     by_name: Dict[str, str] = {}
     by_addr: Dict[str, str] = {}
+    failed_addrs: set[str] = set()
+    failed_names: set[str] = set()
     for idx in range(0, len(need_addrs), 100):
         chunk = need_addrs[idx:idx + 100]
         try:
             res = ida_client.export_funcs(chunk, fmt="prototypes", fetch_full=True)
         except IDAError:
+            failed_addrs.update(str(a).lower() for a in need_addrs[idx:])
+            for a in need_addrs[idx:]:
+                ea = core_ida_sync.parse_ea(a)
+                if ea is not None:
+                    failed_addrs.add(hex(ea))
             break
-        data = res.get("data") if isinstance(res.get("data"), dict) else {}
+        if not isinstance(res, dict) or not isinstance(res.get("data"), dict):
+            failed_addrs.update(str(a).lower() for a in chunk)
+            for a in chunk:
+                ea = core_ida_sync.parse_ea(a)
+                if ea is not None:
+                    failed_addrs.add(hex(ea))
+            continue
+        data = res["data"]
         for entry in (data.get("functions") or []):
             if not isinstance(entry, dict):
+                continue
+            if entry.get("error"):
+                e_addr = str(entry.get("addr") or "").strip()
+                if e_addr:
+                    failed_addrs.add(e_addr.lower())
+                    ea = core_ida_sync.parse_ea(e_addr)
+                    if ea is not None:
+                        failed_addrs.add(hex(ea))
+                if entry.get("name"):
+                    failed_names.add(str(entry["name"]))
                 continue
             proto = str(entry.get("prototype") or "").strip()
             if not proto:
@@ -1069,6 +1094,10 @@ def _hydrate_ida_signatures(ida_client: Client, ida_funcs: List[Dict[str, Any]])
         proto = by_addr.get(addr_key) or by_name.get(name_key)
         if proto:
             fn["prototype"] = proto
+            continue
+        addr_ea = core_ida_sync.parse_ea(addr_key)
+        if addr_key in failed_addrs or (addr_ea is not None and hex(addr_ea) in failed_addrs) or name_key in failed_names:
+            fn["_signature_unknown"] = True
 
 
 def _hydrate_ghidra_annotations(
@@ -1089,19 +1118,30 @@ def _hydrate_ghidra_annotations(
         need_sig = include_signatures and not str(g_fn.get("signature") or "").strip()
         if not (need_cmt or need_sig):
             continue
+
+        def _mark_unknown(fn: Dict[str, Any] = g_fn, cmt: bool = need_cmt, sig: bool = need_sig) -> None:
+            if cmt:
+                fn["_comment_unknown"] = True
+            if sig:
+                fn["_signature_unknown"] = True
+
         try:
             resp = ghidra_client.get(f"functions/{pair['ghidra_addr']}", params={})
         except TypeError:
             try:
                 resp = ghidra_client.get(f"functions/{pair['ghidra_addr']}")
             except Exception:
+                _mark_unknown()
                 continue
         except Exception:
+            _mark_unknown()
             continue
         if not isinstance(resp, dict) or not resp.get("success", True):
+            _mark_unknown()
             continue
-        detail = resp.get("result") if isinstance(resp.get("result"), dict) else resp
+        detail = resp.get("result") if isinstance(resp.get("result"), dict) else (resp if "result" not in resp else None)
         if not isinstance(detail, dict):
+            _mark_unknown()
             continue
         if need_cmt and detail.get("comment") is not None:
             g_fn["comment"] = detail.get("comment") or ""
@@ -1122,7 +1162,11 @@ def _hydrate_ida_comments(ida_client: Client, pairs: List[Dict[str, Any]]) -> No
             continue
         try:
             res = ida_client.disasm(target, max_instructions=1, offset=0)
-        except IDAError:
+        except (IDAError, OSError):
+            i_fn["_comment_unknown"] = True
+            continue
+        if not isinstance(res, dict) or res.get("data") is None:
+            i_fn["_comment_unknown"] = True
             continue
         cmt = core_ida_sync.extract_disasm_entry_comment(res.get("data"))
         if cmt:
@@ -1809,14 +1853,14 @@ def read_export(
     wanted = str(function or "").strip()
     if not wanted:
         raise IDAError(f"Function name or address is required for artifact {art!r}.", code="IDA_NOT_FOUND")
-    wanted_lower = wanted.lower()
-    match: Optional[Dict[str, Any]] = None
-    for rec in records:
-        r_name = str(rec.get("name") or "")
-        r_addr = str(rec.get("addr") or "").lower()
-        if r_name == wanted or r_name.lower() == wanted_lower or r_addr == wanted_lower:
-            match = rec
-            break
+    match, ambiguous = core_ida_sync.resolve_export_record(records, wanted)
+    if ambiguous:
+        candidates = ", ".join(f"{r.get('name')} ({r.get('addr')})" for r in ambiguous[:5])
+        raise IDAError(
+            f"Function {wanted!r} is ambiguous in IDA export {dest.name} (matches: {candidates}); "
+            "specify exact name or address.",
+            code="IDA_ERROR",
+        )
     if match is None:
         raise IDAError(f"Function {wanted!r} not found in IDA export {dest.name}.", code="IDA_NOT_FOUND")
 
@@ -1850,39 +1894,87 @@ def _write_export_readme(dest: Path, source_binary: str, md5: str, backend: str,
     )
 
 
+@contextmanager
+def _export_marker_lock(dest: Path):
+    """Serialize ``dest/.streaming`` claim, stale takeover, and release across threads and processes."""
+    dest.mkdir(parents=True, exist_ok=True)
+    lock_path = dest / ".streaming.lock"
+    fd = os.open(str(lock_path), os.O_CREAT | os.O_RDWR, 0o644)
+    locked = False
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"\0")
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            locked = True
+        except OSError:
+            raise IDAError(
+                f"An IDA export is already in progress for {dest}.",
+                code="IDA_BUSY",
+            ) from None
+        yield
+    finally:
+        if locked:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def _claim_export_marker(dest: Path) -> Tuple[Path, str]:
     """Atomically claim ``dest/.streaming`` or raise ``IDA_BUSY`` if a live writer owns it."""
     dest.mkdir(parents=True, exist_ok=True)
     marker = dest / ".streaming"
     token = uuid.uuid4().hex
-    for _attempt in range(2):
-        try:
-            fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-        except FileExistsError:
-            owner_pid: Optional[int] = None
+    with _export_marker_lock(dest):
+        for _attempt in range(2):
             try:
-                raw = json.loads(marker.read_text(encoding="utf-8"))
-                if (
-                    isinstance(raw, dict)
-                    and isinstance(raw.get("pid"), int)
-                    and not isinstance(raw.get("pid"), bool)
-                ):
-                    owner_pid = int(raw["pid"])
-            except (OSError, ValueError):
-                owner_pid = None
-            if owner_pid is not None and owner_pid != os.getpid() and not _pid_alive(owner_pid):
+                fd = os.open(str(marker), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            except FileExistsError:
+                owner_pid: Optional[int] = None
                 try:
-                    marker.unlink()
-                except OSError:
-                    pass
-                continue
-            raise IDAError(
-                f"An IDA export is already in progress for {dest}.",
-                code="IDA_BUSY",
-            ) from None
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({"pid": os.getpid(), "token": token, "started_at": time.time()}) + "\n")
-        return marker, token
+                    raw = json.loads(marker.read_text(encoding="utf-8"))
+                    if (
+                        isinstance(raw, dict)
+                        and isinstance(raw.get("pid"), int)
+                        and not isinstance(raw.get("pid"), bool)
+                    ):
+                        owner_pid = int(raw["pid"])
+                except (OSError, ValueError):
+                    owner_pid = None
+                if owner_pid is not None and owner_pid != os.getpid() and not _pid_alive(owner_pid):
+                    try:
+                        marker.unlink()
+                    except OSError:
+                        pass
+                    continue
+                raise IDAError(
+                    f"An IDA export is already in progress for {dest}.",
+                    code="IDA_BUSY",
+                ) from None
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps({"pid": os.getpid(), "token": token, "started_at": time.time()}) + "\n")
+            return marker, token
     raise IDAError(
         f"An IDA export is already in progress for {dest}.",
         code="IDA_BUSY",
@@ -1891,15 +1983,18 @@ def _claim_export_marker(dest: Path) -> Tuple[Path, str]:
 
 def _release_export_marker(marker: Path, token: str) -> None:
     """Remove ``marker`` only if this caller still owns the claim token."""
-    try:
-        raw = json.loads(marker.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    if not marker.parent.is_dir():
         return
-    if isinstance(raw, dict) and raw.get("token") == token:
+    with _export_marker_lock(marker.parent):
         try:
-            marker.unlink()
-        except OSError:
-            pass
+            raw = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return
+        if isinstance(raw, dict) and raw.get("token") == token:
+            try:
+                marker.unlink()
+            except OSError:
+                pass
 
 
 def _invalidate_export_bundle(dest: Path) -> None:

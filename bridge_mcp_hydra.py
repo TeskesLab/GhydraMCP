@@ -8,6 +8,7 @@
 # GhydraMCP Bridge for Ghidra HATEOAS API - Optimized for MCP integration
 # Provides namespaced tools for interacting with Ghidra's reverse engineering capabilities
 import base64
+from contextlib import contextmanager
 import functools
 import hashlib
 import ipaddress
@@ -2439,7 +2440,7 @@ def _core_raw_import_arguments(options):
 # <<< end generated from ghydra/core/raw_import.py
 
 
-# >>> generated from ghydra/core/ida_sync.py (27afbad4c5a5f032) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/ida_sync.py (c55d11807b3bc4ee) — edit the core, then run scripts/gen_core.py
 _CORE_IDA_SYNC_DIRECTIONS = ('ghidra-to-ida', 'ida-to-ghidra')
 
 _CORE_IDA_GENERIC_NAME_RE = re.compile('^(?:FUN_|sub_|LAB_|loc_|j_sub_|nullsub_)[0-9a-fA-F]+$', re.IGNORECASE)
@@ -2720,6 +2721,42 @@ def _core_ida_export_covers(state, functions, *, max_functions=None, include_dis
             return False
     return True
 
+def _core_ida_resolve_export_record(records, query):
+    """Resolve an export record preferring exact name/address before case-insensitive fallback."""
+    wanted = str(query or '').strip()
+    if not wanted:
+        return (None, [])
+    wanted_lower = wanted.lower()
+    wanted_ea = _core_ida_parse_ea(wanted) if wanted_lower.startswith('0x') or ':' in wanted else None
+    rows = [rec for rec in records or [] if isinstance(rec, dict)]
+    exact_name = [rec for rec in rows if str(rec.get('name') or '') == wanted]
+    if len(exact_name) == 1:
+        return (exact_name[0], [])
+    if len(exact_name) > 1:
+        return (None, exact_name)
+    exact_addr = []
+    for rec in rows:
+        r_addr = str(rec.get('addr') or '').strip()
+        if not r_addr:
+            continue
+        if r_addr.lower() == wanted_lower:
+            exact_addr.append(rec)
+            continue
+        if wanted_ea is not None:
+            r_ea = _core_ida_parse_ea(r_addr)
+            if r_ea is not None and r_ea == wanted_ea:
+                exact_addr.append(rec)
+    if len(exact_addr) == 1:
+        return (exact_addr[0], [])
+    if len(exact_addr) > 1:
+        return (None, exact_addr)
+    ci_name = [rec for rec in rows if str(rec.get('name') or '').lower() == wanted_lower]
+    if len(ci_name) == 1:
+        return (ci_name[0], [])
+    if len(ci_name) > 1:
+        return (None, ci_name)
+    return (None, [])
+
 def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base, ida_base, *, include_comments=True, include_signatures=False, overwrite_named=False):
     """Build a non-mutating RVA-aligned rename, comment, and signature sync plan."""
     if direction not in _CORE_IDA_SYNC_DIRECTIONS:
@@ -2745,15 +2782,21 @@ def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base,
         i_cmt = str(i_fn.get('comment') or '').strip()
         g_sig = str(g_fn.get('signature') or '').strip()
         i_sig = str(i_fn.get('signature') or i_fn.get('prototype') or i_fn.get('type') or '').strip()
+        g_cmt_unknown = bool(g_fn.get('_comment_unknown'))
+        i_cmt_unknown = bool(i_fn.get('_comment_unknown'))
+        g_sig_unknown = bool(g_fn.get('_signature_unknown'))
+        i_sig_unknown = bool(i_fn.get('_signature_unknown'))
         if direction == 'ghidra-to-ida':
             src_name, dst_name = (g_name, i_name)
             src_cmt, dst_cmt = (g_cmt, i_cmt)
             src_sig, dst_sig = (g_sig, i_sig)
+            dst_cmt_unknown, dst_sig_unknown = (i_cmt_unknown, i_sig_unknown)
             src_addr, dst_addr = (ghidra_addr, ida_addr)
         else:
             src_name, dst_name = (i_name, g_name)
             src_cmt, dst_cmt = (i_cmt, g_cmt)
             src_sig, dst_sig = (i_sig, g_sig)
+            dst_cmt_unknown, dst_sig_unknown = (g_cmt_unknown, g_sig_unknown)
             src_addr, dst_addr = (ida_addr, ghidra_addr)
         if not _core_ida_is_generic_name(src_name) and src_name != dst_name:
             if overwrite_named or _core_ida_is_generic_name(dst_name):
@@ -2761,12 +2804,16 @@ def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base,
             else:
                 conflicts.append({'kind': 'name', 'rva': hex(rva), 'ghidra_addr': ghidra_addr, 'ida_addr': ida_addr, 'ghidra_name': g_name, 'ida_name': i_name})
         if include_comments and src_cmt and (src_cmt != dst_cmt):
-            if overwrite_named or not dst_cmt:
+            if dst_cmt_unknown and (not overwrite_named):
+                conflicts.append({'kind': 'comment', 'reason': 'destination_unhydrated', 'rva': hex(rva), 'ghidra_addr': ghidra_addr, 'ida_addr': ida_addr, 'ghidra_comment': g_cmt, 'ida_comment': i_cmt})
+            elif overwrite_named or not dst_cmt:
                 comments.append({'rva': hex(rva), 'source_addr': src_addr, 'target_addr': dst_addr, 'comment': src_cmt})
             else:
                 conflicts.append({'kind': 'comment', 'rva': hex(rva), 'ghidra_addr': ghidra_addr, 'ida_addr': ida_addr, 'ghidra_comment': g_cmt, 'ida_comment': i_cmt})
         if include_signatures and src_sig and (src_sig != dst_sig):
-            if overwrite_named or not dst_sig:
+            if dst_sig_unknown and (not overwrite_named):
+                conflicts.append({'kind': 'signature', 'reason': 'destination_unhydrated', 'rva': hex(rva), 'ghidra_addr': ghidra_addr, 'ida_addr': ida_addr, 'ghidra_signature': g_sig, 'ida_signature': i_sig})
+            elif overwrite_named or not dst_sig:
                 signatures.append({'rva': hex(rva), 'source_addr': src_addr, 'target_addr': dst_addr, 'signature': src_sig})
             else:
                 conflicts.append({'kind': 'signature', 'rva': hex(rva), 'ghidra_addr': ghidra_addr, 'ida_addr': ida_addr, 'ghidra_signature': g_sig, 'ida_signature': i_sig})
@@ -12108,11 +12155,22 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                 need_sig = include_signatures and not str(g_fn.get("signature") or "").strip()
                 if not (need_cmt or need_sig):
                     continue
-                resp = safe_get(ghidra_port, f"functions/{pair['ghidra_addr']}")
+                try:
+                    resp = safe_get(ghidra_port, f"functions/{pair['ghidra_addr']}")
+                except Exception:
+                    resp = None
                 if not isinstance(resp, dict) or not resp.get("success", True):
+                    if need_cmt:
+                        g_fn["_comment_unknown"] = True
+                    if need_sig:
+                        g_fn["_signature_unknown"] = True
                     continue
-                detail = resp.get("result") if isinstance(resp.get("result"), dict) else resp
+                detail = resp.get("result") if isinstance(resp.get("result"), dict) else (resp if "result" not in resp else None)
                 if not isinstance(detail, dict):
+                    if need_cmt:
+                        g_fn["_comment_unknown"] = True
+                    if need_sig:
+                        g_fn["_signature_unknown"] = True
                     continue
                 if need_cmt and detail.get("comment") is not None:
                     g_fn["comment"] = detail.get("comment") or ""
@@ -12132,6 +12190,8 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
             ]
             by_name = {}
             by_addr = {}
+            failed_addrs = set()
+            failed_names = set()
             for i in range(0, len(need_addrs), 100):
                 chunk = need_addrs[i:i + 100]
                 try:
@@ -12141,10 +12201,32 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                         fetch_full=True, timeout=120.0,
                     )
                 except _IdaFailure:
+                    for a in need_addrs[i:]:
+                        failed_addrs.add(str(a).lower())
+                        ea = _core_ida_parse_ea(a)
+                        if ea is not None:
+                            failed_addrs.add(hex(ea))
                     break
-                p_data = p_res.get("data") if isinstance(p_res.get("data"), dict) else {}
+                p_data = p_res.get("data") if isinstance(p_res, dict) and isinstance(p_res.get("data"), dict) else None
+                if p_data is None:
+                    for a in chunk:
+                        failed_addrs.add(str(a).lower())
+                        ea = _core_ida_parse_ea(a)
+                        if ea is not None:
+                            failed_addrs.add(hex(ea))
+                    continue
                 for entry in (p_data.get("functions") or []):
                     if not isinstance(entry, dict):
+                        continue
+                    if entry.get("error"):
+                        e_addr = str(entry.get("addr") or "").strip()
+                        if e_addr:
+                            failed_addrs.add(e_addr.lower())
+                            ea = _core_ida_parse_ea(e_addr)
+                            if ea is not None:
+                                failed_addrs.add(hex(ea))
+                        if entry.get("name"):
+                            failed_names.add(str(entry["name"]))
                         continue
                     proto = str(entry.get("prototype") or "").strip()
                     if not proto:
@@ -12161,6 +12243,10 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                 proto = by_addr.get(addr_key) or by_name.get(name_key)
                 if proto:
                     fn["prototype"] = proto
+                    continue
+                addr_ea = _core_ida_parse_ea(addr_key)
+                if addr_key in failed_addrs or (addr_ea is not None and hex(addr_ea) in failed_addrs) or name_key in failed_names:
+                    fn["_signature_unknown"] = True
 
         if include_comments and pairs:
             for pair in pairs:
@@ -12176,7 +12262,11 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                         {"addr": target_ea, "max_instructions": 1, "offset": 0},
                         allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
                     )
-                except _IdaFailure:
+                except (_IdaFailure, OSError):
+                    i_fn["_comment_unknown"] = True
+                    continue
+                if not isinstance(d_res, dict) or d_res.get("data") is None:
+                    i_fn["_comment_unknown"] = True
                     continue
                 cmt = _core_ida_extract_disasm_entry_comment(d_res.get("data"))
                 if cmt:
@@ -12677,54 +12767,103 @@ def _ida_pid_alive(pid: int) -> bool:
         return False
 
 
+@contextmanager
+def _ida_export_marker_lock(dest: str):
+    """Serialize ``dest/.streaming`` claim, stale takeover, and release across threads and processes."""
+    os.makedirs(dest, exist_ok=True)
+    lock_path = os.path.join(dest, ".streaming.lock")
+    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)
+    locked = False
+    try:
+        try:
+            if os.name == "nt":
+                import msvcrt
+
+                if os.fstat(fd).st_size == 0:
+                    os.write(fd, b"\0")
+                os.lseek(fd, 0, os.SEEK_SET)
+                msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+            else:
+                import fcntl
+
+                fcntl.flock(fd, fcntl.LOCK_EX)
+            locked = True
+        except OSError:
+            raise _IdaFailure(f"An IDA export is already in progress for {dest}.", "IDA_BUSY") from None
+        yield
+    finally:
+        if locked:
+            try:
+                if os.name == "nt":
+                    import msvcrt
+
+                    os.lseek(fd, 0, os.SEEK_SET)
+                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)
+                else:
+                    import fcntl
+
+                    fcntl.flock(fd, fcntl.LOCK_UN)
+            except OSError:
+                pass
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+
 def _ida_claim_export_marker(dest: str, job_id: str = "") -> tuple[str, str]:
     """Atomically claim ``dest/.streaming`` or reclaim an orphaned dead-PID marker."""
     os.makedirs(dest, exist_ok=True)
     marker = os.path.join(dest, ".streaming")
     token = uuid.uuid4().hex
-    for _attempt in range(2):
-        try:
-            fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
-        except FileExistsError:
-            owner_pid = None
+    with _ida_export_marker_lock(dest):
+        for _attempt in range(2):
             try:
-                with open(marker, "r", encoding="utf-8") as handle:
-                    raw = json.load(handle)
-                if (
-                    isinstance(raw, dict)
-                    and isinstance(raw.get("pid"), int)
-                    and not isinstance(raw.get("pid"), bool)
-                ):
-                    owner_pid = int(raw["pid"])
-            except (OSError, ValueError):
+                fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
+            except FileExistsError:
                 owner_pid = None
-            if owner_pid is not None and owner_pid != os.getpid() and not _ida_pid_alive(owner_pid):
                 try:
-                    os.remove(marker)
-                except OSError:
-                    pass
-                continue
-            raise _IdaFailure(f"An IDA export is already in progress for {dest}.", "IDA_BUSY") from None
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            handle.write(json.dumps({
-                "pid": os.getpid(), "token": token, "job_id": job_id, "started_at": time.time(),
-            }) + "\n")
-        return marker, token
+                    with open(marker, "r", encoding="utf-8") as handle:
+                        raw = json.load(handle)
+                    if (
+                        isinstance(raw, dict)
+                        and isinstance(raw.get("pid"), int)
+                        and not isinstance(raw.get("pid"), bool)
+                    ):
+                        owner_pid = int(raw["pid"])
+                except (OSError, ValueError):
+                    owner_pid = None
+                if owner_pid is not None and owner_pid != os.getpid() and not _ida_pid_alive(owner_pid):
+                    try:
+                        os.remove(marker)
+                    except OSError:
+                        pass
+                    continue
+                raise _IdaFailure(f"An IDA export is already in progress for {dest}.", "IDA_BUSY") from None
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(json.dumps({
+                    "pid": os.getpid(), "token": token, "job_id": job_id, "started_at": time.time(),
+                }) + "\n")
+            return marker, token
     raise _IdaFailure(f"An IDA export is already in progress for {dest}.", "IDA_BUSY")
 
 
 def _ida_release_export_marker(marker: str, token: str) -> None:
     """Remove ``marker`` only if this owner's claim token still matches."""
-    try:
-        with open(marker, "r", encoding="utf-8") as handle:
-            raw = json.load(handle)
-    except (OSError, ValueError):
+    parent = os.path.dirname(marker)
+    if not parent or not os.path.isdir(parent):
         return
-    if isinstance(raw, dict) and raw.get("token") == token:
+    with _ida_export_marker_lock(parent):
         try:
-            os.remove(marker)
-        except OSError:
-            pass
+            with open(marker, "r", encoding="utf-8") as handle:
+                raw = json.load(handle)
+        except (OSError, ValueError):
+            return
+        if isinstance(raw, dict) and raw.get("token") == token:
+            try:
+                os.remove(marker)
+            except OSError:
+                pass
 
 
 def _ida_invalidate_export_bundle(dest: str) -> None:
@@ -13164,11 +13303,13 @@ def ida_export_read(directory_or_digest: str, function: str | None = None,
         wanted = str(function or "").strip()
         if not wanted:
             return _ida_error(f"Function is required for artifact {art!r}.", code="IDA_NOT_FOUND")
-        w_low = wanted.lower()
-        match = next(
-            (r for r in records if str(r.get("name") or "") == wanted or str(r.get("name") or "").lower() == w_low or str(r.get("addr") or "").lower() == w_low),
-            None,
-        )
+        match, ambiguous = _core_ida_resolve_export_record(records, wanted)
+        if ambiguous:
+            candidates = ", ".join(f"{r.get('name')} ({r.get('addr')})" for r in ambiguous[:5])
+            return _ida_error(
+                f"Function {wanted!r} is ambiguous in IDA export (matches: {candidates}); specify exact name or address.",
+                code="IDA_ERROR",
+            )
         if match is None:
             return _ida_error(f"Function {wanted!r} not found in IDA export.", code="IDA_NOT_FOUND")
         filename = match.get("file_c" if art == "c" else "file_asm")
@@ -13227,11 +13368,13 @@ def _ida_resource_function(digest: str, function: str, artifact: str) -> str:
         directory = _ida_export_dir_for(digest)
         name = unquote(function)
         records = _ida_index_records(directory)
-        n_low = name.lower()
-        match = next(
-            (r for r in records if str(r.get("name") or "") == name or str(r.get("name") or "").lower() == n_low or str(r.get("addr") or "").lower() == n_low),
-            None,
-        )
+        match, ambiguous = _core_ida_resolve_export_record(records, name)
+        if ambiguous:
+            candidates = ", ".join(f"{r.get('name')} ({r.get('addr')})" for r in ambiguous[:5])
+            raise ValueError(
+                f"Function {name!r} is ambiguous in IDA export {digest} (matches: {candidates}); "
+                "specify exact name or address"
+            )
         if match is None:
             raise ValueError(f"Function {name!r} not in IDA export {digest}")
         rel = match.get("file_c" if artifact == "c" else "file_asm")

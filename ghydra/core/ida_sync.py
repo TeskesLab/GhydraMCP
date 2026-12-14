@@ -490,6 +490,48 @@ def export_covers(
     return True
 
 
+def resolve_export_record(
+    records: List[Dict[str, Any]], query: str
+) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
+    """Resolve an export record preferring exact name/address before case-insensitive fallback."""
+    wanted = str(query or "").strip()
+    if not wanted:
+        return None, []
+    wanted_lower = wanted.lower()
+    wanted_ea = parse_ea(wanted) if (wanted_lower.startswith("0x") or ":" in wanted) else None
+    rows = [rec for rec in (records or []) if isinstance(rec, dict)]
+
+    exact_name = [rec for rec in rows if str(rec.get("name") or "") == wanted]
+    if len(exact_name) == 1:
+        return exact_name[0], []
+    if len(exact_name) > 1:
+        return None, exact_name
+
+    exact_addr = []
+    for rec in rows:
+        r_addr = str(rec.get("addr") or "").strip()
+        if not r_addr:
+            continue
+        if r_addr.lower() == wanted_lower:
+            exact_addr.append(rec)
+            continue
+        if wanted_ea is not None:
+            r_ea = parse_ea(r_addr)
+            if r_ea is not None and r_ea == wanted_ea:
+                exact_addr.append(rec)
+    if len(exact_addr) == 1:
+        return exact_addr[0], []
+    if len(exact_addr) > 1:
+        return None, exact_addr
+
+    ci_name = [rec for rec in rows if str(rec.get("name") or "").lower() == wanted_lower]
+    if len(ci_name) == 1:
+        return ci_name[0], []
+    if len(ci_name) > 1:
+        return None, ci_name
+    return None, []
+
+
 def plan_sync(
     direction: str,
     ghidra_functions: List[Dict[str, Any]],
@@ -530,16 +572,22 @@ def plan_sync(
         i_cmt = str(i_fn.get("comment") or "").strip()
         g_sig = str(g_fn.get("signature") or "").strip()
         i_sig = str(i_fn.get("signature") or i_fn.get("prototype") or i_fn.get("type") or "").strip()
+        g_cmt_unknown = bool(g_fn.get("_comment_unknown"))
+        i_cmt_unknown = bool(i_fn.get("_comment_unknown"))
+        g_sig_unknown = bool(g_fn.get("_signature_unknown"))
+        i_sig_unknown = bool(i_fn.get("_signature_unknown"))
 
         if direction == "ghidra-to-ida":
             src_name, dst_name = g_name, i_name
             src_cmt, dst_cmt = g_cmt, i_cmt
             src_sig, dst_sig = g_sig, i_sig
+            dst_cmt_unknown, dst_sig_unknown = i_cmt_unknown, i_sig_unknown
             src_addr, dst_addr = ghidra_addr, ida_addr
         else:
             src_name, dst_name = i_name, g_name
             src_cmt, dst_cmt = i_cmt, g_cmt
             src_sig, dst_sig = i_sig, g_sig
+            dst_cmt_unknown, dst_sig_unknown = g_cmt_unknown, g_sig_unknown
             src_addr, dst_addr = ida_addr, ghidra_addr
 
         if not is_generic_name(src_name) and src_name != dst_name:
@@ -562,7 +610,17 @@ def plan_sync(
                 })
 
         if include_comments and src_cmt and src_cmt != dst_cmt:
-            if overwrite_named or not dst_cmt:
+            if dst_cmt_unknown and not overwrite_named:
+                conflicts.append({
+                    "kind": "comment",
+                    "reason": "destination_unhydrated",
+                    "rva": hex(rva),
+                    "ghidra_addr": ghidra_addr,
+                    "ida_addr": ida_addr,
+                    "ghidra_comment": g_cmt,
+                    "ida_comment": i_cmt,
+                })
+            elif overwrite_named or not dst_cmt:
                 comments.append({
                     "rva": hex(rva),
                     "source_addr": src_addr,
@@ -580,7 +638,17 @@ def plan_sync(
                 })
 
         if include_signatures and src_sig and src_sig != dst_sig:
-            if overwrite_named or not dst_sig:
+            if dst_sig_unknown and not overwrite_named:
+                conflicts.append({
+                    "kind": "signature",
+                    "reason": "destination_unhydrated",
+                    "rva": hex(rva),
+                    "ghidra_addr": ghidra_addr,
+                    "ida_addr": ida_addr,
+                    "ghidra_signature": g_sig,
+                    "ida_signature": i_sig,
+                })
+            elif overwrite_named or not dst_sig:
                 signatures.append({
                     "rva": hex(rva),
                     "source_addr": src_addr,

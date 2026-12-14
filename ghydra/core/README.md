@@ -5,7 +5,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 
 ## Interface
 <details>
-<summary>Expand interface (67 items)</summary>
+<summary>Expand interface (68 items)</summary>
 
 - [ghydra/core/bsim_compare.py:BSimComparisonError] Exception (ValueError subclass) with `.code` (default 'BSIM_COMPARISON_INVALID')
 - [ghydra/core/bsim_compare.py:compare_match] compare_match(selection, target, reference) -> Dict[str, Any] non-mutating BSim comparison report
@@ -51,6 +51,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/ida_sync.py:extract_disasm_entry_comment] extract_disasm_entry_comment(payload) -> str extracts entry comments from disasm responses
 - [ghydra/core/ida_sync.py:next_disasm_offset] next_disasm_offset(payload, current_offset) -> Optional[int] follows disasm cursor pagination
 - [ghydra/core/ida_sync.py:export_covers] export_covers(state, functions, *, max_functions=None, include_disasm=False) -> bool checks export cache coverage
+- [ghydra/core/ida_sync.py:resolve_export_record] resolve_export_record(records, query) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]] resolves exact names/addresses before unambiguous case-insensitive fallbacks
 - [ghydra/core/ida_sync.py:plan_sync] plan_sync(direction, ghidra_functions, ida_functions, ghidra_base, ida_base, *, include_comments=True, include_signatures=False, overwrite_named=False) -> Dict[str, Any]
 - [ghydra/core/mission.py:MISSION_VERSION] Version integer constant (1) and defaults DEFAULT_CALLS (60), DEFAULT_TOKENS (200_000), DEFAULT_SECONDS (900)
 - [ghydra/core/mission.py:ERROR_NO_PROGRAM] Error code constants ERROR_NO_PROGRAM, ERROR_BUDGET, ERROR_BAD_FILE and status constants STATUS_OPEN, STATUS_VERIFIED, STATUS_UNVERIFIED, STATUS_UNKNOWN
@@ -96,7 +97,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/fleet.py:program_identity_of] Returns the first non-blank stripped string among IDENTITY_FIELDS in a dict, or '' if non-dict or none found
 - [ghydra/core/fleet.py:merge_answers] Skips entries without truthy identity; groups by identity preserving first-seen order; records disagreements when subsequent ports for the same identity differ on answer.get('present'); result['ok'] is True only when both partial and unreachable are empty
 - [ghydra/core/hints.py:parse_goal] Performs case-insensitive first-match regex extraction per key in HINT_PATTERNS without raising on None/non-string inputs
-- [ghydra/core/ida_sync.py:plan_sync] Aligns Ghidra and IDA functions by RVA (address - base), validates direction in SYNC_DIRECTIONS and numeric base addresses, skips generic source placeholders, optionally syncs C signatures when include_signatures=True, records non-generic destination mismatches as conflicts unless overwrite_named=True, and never performs I/O
+- [ghydra/core/ida_sync.py:plan_sync] Aligns Ghidra and IDA functions by RVA (address - base), validates direction in SYNC_DIRECTIONS and numeric base addresses, skips generic source placeholders, optionally syncs C signatures when include_signatures=True, records non-generic destination mismatches and unhydrated destination annotations (when overwrite_named=False) as conflicts without planning writes, and never performs I/O
 - [ghydra/core/ida_sync.py:export_covers] Requires include_disasm coverage when requested, checks exact or case-insensitive subset inclusion against recorded names and addresses when filtered, and checks complete flag or max_functions >= requested limit when unfiltered
 - [ghydra/core/ida_sync.py:verify_binary_identity] Compares MD5/SHA-256 first and otherwise compares full normalized paths (including Ghidra's path field) via normalize_binary_path(), rejecting mismatches with IDA_NOT_SAME_BINARY
 - [ghydra/core/ida_sync.py:tally_ida_mutations] Counts actual per-item error/ok entries and summary.ok/summary.failed (preserving ok=0) rather than assuming full-batch success on RPC 200

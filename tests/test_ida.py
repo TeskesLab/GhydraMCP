@@ -1849,6 +1849,246 @@ class CodexReviewRegressionTests(unittest.TestCase):
             c_recs = ida_helper.index_records(cli_col)
             self.assertEqual(3, len({r["file_c"] for r in c_recs}))
 
+    def test_round4_fail_closed_hydration_serialized_takeover_and_exact_lookup(self):
+        import threading
+
+        # 1. Fail closed when destination annotation hydration fails (CLI + bridge, both directions).
+        state = _FakeIDAState()
+
+        class _FailHydrateGhidra:
+            def __init__(self, *, fail_detail=False):
+                self.fail_detail = fail_detail
+                self.patched = []
+
+            def get(self, endpoint, params=None):
+                if endpoint in ("program", "/program"):
+                    return {"success": True, "result": {
+                        "name": "sample.exe", "executablePath": state.input_path,
+                        "executableMD5": state.md5, "imageBase": "0x10000000",
+                    }}
+                if endpoint == "functions":
+                    if self.fail_detail:
+                        return {"success": True, "result": [
+                            {"address": "0x10001000", "name": "sub_10001000"},
+                        ]}
+                    return {"success": True, "result": [
+                        {
+                            "address": "0x10001000",
+                            "name": "decrypt_payload",
+                            "comment": "ghidra comment",
+                            "signature": "int decrypt_payload(int a1)",
+                        },
+                    ]}
+                if endpoint == "functions/0x10001000" and self.fail_detail:
+                    return {"success": False, "error": "Ghidra busy"}
+                return {"success": True, "result": {}}
+
+            def patch(self, endpoint, data):
+                self.patched.append((endpoint, dict(data)))
+                return {"success": True}
+
+        with _ServerFixture(state) as srv:
+            g_to_ida = _FailHydrateGhidra(fail_detail=False)
+            i_client = ida_helper.Client(port=srv.port)
+            with mock.patch.object(i_client, "disasm", side_effect=ida_helper.IDAError("busy", code="IDA_BUSY")), \
+                    mock.patch.object(i_client, "export_funcs", side_effect=ida_helper.IDAError("timeout", code="IDA_TIMEOUT")):
+                res_g2i = ida_helper.sync_annotations(
+                    g_to_ida, i_client, direction="ghidra-to-ida",
+                    include_comments=True, include_signatures=True,
+                    overwrite_named=False, apply=True,
+                )
+            self.assertEqual([], res_g2i["comments"])
+            self.assertEqual([], res_g2i["signatures"])
+            self.assertEqual(0, res_g2i["results"]["applied_comments"])
+            self.assertEqual(0, res_g2i["results"]["applied_signatures"])
+            self.assertEqual([], state.comments_applied)
+            self.assertEqual([], state.types_applied)
+            self.assertEqual(
+                {"comment", "signature"},
+                {c["kind"] for c in res_g2i["conflicts"] if c.get("reason") == "destination_unhydrated"},
+            )
+
+            g_from_ida = _FailHydrateGhidra(fail_detail=True)
+            with mock.patch.object(
+                i_client, "disasm",
+                return_value={"data": {"addr": "0x140001000", "asm": {"lines": [{"comments": ["ida note"]}]}}},
+            ), mock.patch.object(
+                i_client, "export_funcs",
+                return_value={"data": {"functions": [{"addr": "0x140001000", "name": "ida_renamed", "prototype": "int fn(void)"}]}},
+            ):
+                res_i2g = ida_helper.sync_annotations(
+                    g_from_ida, i_client, direction="ida-to-ghidra",
+                    include_comments=True, include_signatures=True,
+                    overwrite_named=False, apply=True,
+                )
+            self.assertEqual([], res_i2g["comments"])
+            self.assertEqual([], res_i2g["signatures"])
+            self.assertEqual(
+                {"comment", "signature"},
+                {c["kind"] for c in res_i2g["conflicts"] if c.get("reason") == "destination_unhydrated"},
+            )
+            self.assertFalse(any("comment" in d or "signature" in d for _, d in g_from_ida.patched))
+
+            def _bridge_tool_g2i(endpoint, tool_name, args=None, **kwargs):
+                if tool_name == "server_health":
+                    return {"data": {"status": "ok", "input_path": state.input_path, "imagebase": state.imagebase}}
+                if tool_name == "list_funcs":
+                    return {"data": [{"data": [state.functions_list[0]], "next_offset": None, "total": 1}]}
+                if tool_name == "disasm":
+                    raise bridge._IdaFailure("busy", "IDA_BUSY")
+                if tool_name == "export_funcs":
+                    raise bridge._IdaFailure("timeout", "IDA_TIMEOUT")
+                if tool_name == "rename":
+                    return {"data": {"ok": 1, "failed": 0}}
+                raise AssertionError(f"unexpected IDA write {tool_name}: {args}")
+
+            with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False), \
+                    mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                    mock.patch.object(bridge, "safe_get", side_effect=lambda p, ep, params=None: g_to_ida.get(ep, params)), \
+                    mock.patch.object(bridge, "_ida_call_tool", side_effect=_bridge_tool_g2i), \
+                    mock.patch.object(bridge, "_ida_read_resource", return_value={"md5": state.md5, "base": state.imagebase}):
+                b_g2i = bridge.ida_sync.__wrapped__(
+                    direction="ghidra-to-ida", include_comments=True, include_signatures=True,
+                    overwrite_named=False, apply=True, ida_port=srv.port,
+                )
+            self.assertTrue(b_g2i["success"], b_g2i)
+            self.assertEqual([], b_g2i["result"]["comments"])
+            self.assertEqual([], b_g2i["result"]["signatures"])
+            self.assertEqual(
+                {"comment", "signature"},
+                {c["kind"] for c in b_g2i["result"]["conflicts"] if c.get("reason") == "destination_unhydrated"},
+            )
+
+            patched_bridge = []
+
+            def _bridge_tool_i2g(endpoint, tool_name, args=None, **kwargs):
+                if tool_name == "server_health":
+                    return {"data": {"status": "ok", "input_path": state.input_path, "imagebase": state.imagebase}}
+                if tool_name == "list_funcs":
+                    return {"data": [{"data": [{"addr": "0x140001000", "name": "ida_renamed", "size": "0x10"}], "next_offset": None, "total": 1}]}
+                if tool_name == "disasm":
+                    return {"data": {"addr": "0x140001000", "asm": {"lines": [{"comments": ["ida note"]}]}}}
+                if tool_name == "export_funcs":
+                    return {"data": {"functions": [{"addr": "0x140001000", "name": "ida_renamed", "prototype": "int fn(void)"}]}}
+                return {"data": {}}
+
+            with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False), \
+                    mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                    mock.patch.object(bridge, "safe_get", side_effect=lambda p, ep, params=None: g_from_ida.get(ep, params)), \
+                    mock.patch.object(bridge, "safe_patch", side_effect=lambda p, ep, data: patched_bridge.append((ep, dict(data))) or {"success": True}), \
+                    mock.patch.object(bridge, "_ida_call_tool", side_effect=_bridge_tool_i2g), \
+                    mock.patch.object(bridge, "_ida_read_resource", return_value={"md5": state.md5, "base": state.imagebase}):
+                b_i2g = bridge.ida_sync.__wrapped__(
+                    direction="ida-to-ghidra", include_comments=True, include_signatures=True,
+                    overwrite_named=False, apply=True, ida_port=srv.port,
+                )
+            self.assertTrue(b_i2g["success"], b_i2g)
+            self.assertEqual([], b_i2g["result"]["comments"])
+            self.assertEqual([], b_i2g["result"]["signatures"])
+            self.assertEqual(
+                {"comment", "signature"},
+                {c["kind"] for c in b_i2g["result"]["conflicts"] if c.get("reason") == "destination_unhydrated"},
+            )
+            self.assertFalse(any("comment" in d or "signature" in d for _, d in patched_bridge))
+
+        # 2. Stale-marker takeover is serialized across concurrent CLI/bridge claimants.
+        with tempfile.TemporaryDirectory() as tmp:
+            claim_dir = Path(tmp, "race")
+            claim_dir.mkdir(parents=True, exist_ok=True)
+            marker_path = claim_dir / ".streaming"
+            with mock.patch.object(ida_helper, "_pid_alive", side_effect=lambda p: p != 999996), \
+                    mock.patch.object(bridge, "_ida_pid_alive", side_effect=lambda p: p != 999996):
+                for idx in range(5):
+                    marker_path.write_text(
+                        json.dumps({"pid": 999996, "token": f"dead-{idx}", "started_at": 1.0}),
+                        encoding="utf-8",
+                    )
+                    barrier = threading.Barrier(2)
+                    winners = []
+                    busy_errors = []
+                    lock = threading.Lock()
+
+                    def _cli_claim():
+                        barrier.wait()
+                        try:
+                            m, tok = ida_helper._claim_export_marker(claim_dir)
+                            with lock:
+                                winners.append(("cli", m, tok))
+                        except ida_helper.IDAError as exc:
+                            with lock:
+                                busy_errors.append(exc.code)
+
+                    def _bridge_claim():
+                        barrier.wait()
+                        try:
+                            m, tok = bridge._ida_claim_export_marker(str(claim_dir), f"job-{idx}")
+                            with lock:
+                                winners.append(("bridge", m, tok))
+                        except bridge._IdaFailure as exc:
+                            with lock:
+                                busy_errors.append(exc.code)
+
+                    t1 = threading.Thread(target=_cli_claim)
+                    t2 = threading.Thread(target=_bridge_claim)
+                    t1.start()
+                    t2.start()
+                    t1.join(timeout=5.0)
+                    t2.join(timeout=5.0)
+                    self.assertEqual(1, len(winners), (winners, busy_errors))
+                    self.assertEqual(["IDA_BUSY"], busy_errors)
+                    kind, m, tok = winners[0]
+                    on_disk = json.loads(marker_path.read_text(encoding="utf-8"))
+                    self.assertEqual(tok, on_disk["token"])
+                    if kind == "cli":
+                        ida_helper._release_export_marker(m, tok)
+                    else:
+                        bridge._ida_release_export_marker(m, tok)
+                    self.assertFalse(marker_path.exists())
+
+        # 3. Exact name/address matches win over earlier case-insensitive matches.
+        digest = "ab" * 6
+        with tempfile.TemporaryDirectory() as tmp:
+            exp_dir = Path(tmp, "ida", digest)
+            exp_dir.mkdir(parents=True, exist_ok=True)
+            (exp_dir / "foo.c").write_text("int foo(void) { return 1; }\n", encoding="utf-8")
+            (exp_dir / "Foo_02.c").write_text("int Foo(void) { return 2; }\n", encoding="utf-8")
+            (exp_dir / "Bar.c").write_text("int Bar(void) { return 3; }\n", encoding="utf-8")
+            (exp_dir / "index.jsonl").write_text(
+                "\n".join([
+                    json.dumps({"addr": "0x1", "name": "foo", "file_c": "foo.c", "file_asm": None}),
+                    json.dumps({"addr": "0x2", "name": "Foo", "file_c": "Foo_02.c", "file_asm": None}),
+                    json.dumps({"addr": "0x3", "name": "Bar", "file_c": "Bar.c", "file_asm": None}),
+                ]) + "\n",
+                encoding="utf-8",
+            )
+            (exp_dir / ".ghydra.json").write_text(
+                json.dumps({"binary": "/bins/case.exe", "md5": "44" * 16, "complete": True, "count": 3}),
+                encoding="utf-8",
+            )
+
+            self.assertIn("return 2", ida_helper.read_export(str(exp_dir), "Foo", artifact="c")["text"])
+            self.assertIn("return 1", ida_helper.read_export(str(exp_dir), "foo", artifact="c")["text"])
+            self.assertIn("return 2", ida_helper.read_export(str(exp_dir), "0x2", artifact="c")["text"])
+            self.assertIn("return 3", ida_helper.read_export(str(exp_dir), "bar", artifact="c")["text"])
+            with self.assertRaises(ida_helper.IDAError) as amb_cli:
+                ida_helper.read_export(str(exp_dir), "FOO", artifact="c")
+            self.assertEqual("IDA_ERROR", amb_cli.exception.code)
+
+            with mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": tmp}, clear=False):
+                self.assertIn("return 2", bridge.ida_export_read.__wrapped__(digest, "Foo", artifact="c")["result"]["text"])
+                self.assertIn("return 1", bridge.ida_export_read.__wrapped__(digest, "foo", artifact="c")["result"]["text"])
+                self.assertIn("return 2", bridge.ida_export_read.__wrapped__(digest, "0x2", artifact="c")["result"]["text"])
+                self.assertIn("return 3", bridge.ida_export_read.__wrapped__(digest, "bar", artifact="c")["result"]["text"])
+                amb_bridge = bridge.ida_export_read.__wrapped__(digest, "FOO", artifact="c")
+                self.assertFalse(amb_bridge["success"])
+                self.assertEqual("IDA_ERROR", amb_bridge["error"]["code"])
+
+                self.assertIn("return 2", bridge.ida_export_c_resource(digest, "Foo"))
+                self.assertIn("return 1", bridge.ida_export_c_resource(digest, "foo"))
+                self.assertIn("return 3", bridge.ida_export_c_resource(digest, "bar"))
+                with self.assertRaises(ValueError):
+                    bridge.ida_export_c_resource(digest, "FOO")
+
 
 if __name__ == "__main__":
     unittest.main()
