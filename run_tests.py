@@ -215,6 +215,32 @@ def run_x64dbg_tests():
         return False
 
 
+def run_ida_tests():
+    """Run the IDA Pro MCP offline integration tests."""
+    print_header("Running IDA Pro MCP Integration Tests")
+
+    try:
+        result = subprocess.run(
+            suite_script("test_ida.py"),
+            capture_output=True,
+            text=True,
+            timeout=SUITE_TIMEOUT
+        )
+
+        if result.stdout:
+            print("STDOUT:")
+            print(result.stdout)
+
+        if result.stderr:
+            print("STDERR:")
+            print(result.stderr)
+
+        return result.returncode == 0
+    except Exception as e:
+        print(f"Error running IDA tests: {str(e)}")
+        return False
+
+
 def run_headless_tests():
     """Run the headless runner, report and annotation tests."""
     print_header("Running Headless Tests")
@@ -1337,7 +1363,7 @@ def run_connection_tests():
 
 
 NO_GHIDRA_SUITES = (
-    "--kuna", "--x64dbg", "--surface",
+    "--kuna", "--x64dbg", "--ida", "--surface",
     "--capabilities", "--scripts", "--compatibility", "--runner", "--docs",
     "--capability-summary", "--tasks", "--errors", "--context-pack", "--tool-groups", "--telemetry",
     "--assertions", "--read-only", "--runbook", "--taint", "--mission", "--cache", "--fleet", "--core", "--twin", "--examples",
@@ -1365,6 +1391,7 @@ SUITES = {
     "--port": run_port_tests,
     "--kuna": run_kuna_tests,
     "--x64dbg": run_x64dbg_tests,
+    "--ida": run_ida_tests,
     "--headless": run_headless_tests,
     "--evidence": run_evidence_tests,
     "--triage": run_triage_tests,

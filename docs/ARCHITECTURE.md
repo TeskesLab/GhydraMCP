@@ -154,9 +154,9 @@ somewhere else.
 
 ## Testing as architecture
 
-23 suites, split by what they need:
+47 suites, split by what they need:
 
-- **contract suites** (22) run with **no Ghidra**: they exercise the bridge, the
+- **contract suites** (38) run with **no Ghidra**: they exercise the bridge, the
   CLI, the formatters, the protocols, the local integrations against fakes, the
   generated core, the twin, the docs guards. CI runs exactly these.
 - **live suites** need an instance and **skip** themselves without one: HTTP, MCP,

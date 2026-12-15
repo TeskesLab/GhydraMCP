@@ -25,7 +25,9 @@ import os
 import shutil
 import sys
 from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import urlsplit, urlunsplit
 
+from . import ida as ida_helper
 from . import x64dbg as debugger
 
 #: The workflow groups the bridge can register (`GHYDRA_TOOL_GROUPS`).
@@ -34,7 +36,7 @@ from . import x64dbg as debugger
 #: that is added to the bridge and not here fails the build instead of producing a
 #: configuration that silently drops tools.
 TOOL_GROUPS = ("core", "functions", "data", "types", "scripts", "headless",
-               "kuna", "x64dbg", "runbook", "fleet")
+               "kuna", "x64dbg", "ida", "runbook", "fleet")
 
 #: The bridge, next to the package.
 BRIDGE_NAME = "bridge_mcp_hydra.py"
@@ -113,6 +115,38 @@ def debugger_entry(settings: Optional[dict] = None) -> Tuple[Optional[Dict[str, 
             "headers": {"Authorization": f"Bearer {token}"}}, None
 
 
+def ida_entry(settings: Optional[dict] = None) -> Tuple[Optional[Dict[str, Any]], Optional[str]]:
+    """The HTTP entry for ``mrexodia/ida-pro-mcp``, or the reason it was omitted."""
+    resolved = ida_helper.resolve_config(settings)
+    if not resolved.get("enabled"):
+        return None, (
+            'the IDA integration is disabled: enable it with GHYDRA_IDA=1 or '
+            '"ida": {"enabled": true} in ~/.ghydra/config.json'
+        )
+    raw_url = resolved.get("url")
+    if not raw_url:
+        raw_port: Any = ida_helper.raw_port_for_validation(settings)
+        try:
+            port_num = ida_helper.validate_raw_port(raw_port)
+        except ida_helper.IDAError as exc:
+            return None, str(exc)
+        if port_num == 0:
+            port_num = ida_helper.DEFAULT_PORT
+        raw_url = ida_helper.core_ida_sync.format_endpoint_url(
+            ida_helper.connectable_host(resolved.get("host")),
+            port_num,
+        )
+    try:
+        endpoint = ida_helper.validate_endpoint_url(
+            raw_url,
+            allow_remote=bool(resolved.get("allow_remote")),
+            allow_unsafe=bool(resolved.get("allow_unsafe")),
+        )
+    except (ida_helper.IDAError, ValueError) as exc:
+        return None, str(exc)
+    return {"type": "http", "url": endpoint}, None
+
+
 #: The console script the gateway is served by. It is its own entry point on
 #: purpose: an MCP server on stdio must own stdout, and the CLI's root command
 #: discovers instances and prints.
@@ -137,6 +171,8 @@ def gateway_entry(host: Optional[str] = None) -> Dict[str, Any]:
 def build(groups: Optional[List[str]] = None,
           settings: Optional[dict] = None,
           include_debugger: bool = True,
+          include_ida: bool = False,
+          ida_settings: Optional[dict] = None,
           gateway: bool = False,
           host: Optional[str] = None,
           state_dir: Optional[str] = None) -> Dict[str, Any]:
@@ -158,11 +194,35 @@ def build(groups: Optional[List[str]] = None,
             document["mcpServers"]["x64dbg"] = entry
         elif reason:
             notes.append(reason)
+    if include_ida:
+        entry, reason = ida_entry(ida_settings)
+        if entry is not None:
+            document["mcpServers"]["ida-pro-mcp"] = entry
+        elif reason:
+            notes.append(reason)
     if notes:
         # A note is not part of the client's schema; it travels beside it, and the
         # human-facing summary prints it.
         document["_notes"] = notes
     return document
+
+
+def _redact_url_userinfo(url: str) -> str:
+    raw = str(url or "")
+    if "@" not in raw:
+        return raw
+    try:
+        parts = urlsplit(raw)
+    except ValueError:
+        return raw
+    if parts.username is None and parts.password is None:
+        return raw
+    host = parts.hostname or ""
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    hostport = f"{host}:{parts.port}" if parts.port is not None else host
+    netloc = f"{MASK}@{hostport}" if hostport else MASK
+    return urlunsplit((parts.scheme, netloc, parts.path, parts.query, parts.fragment))
 
 
 def summary(document: Dict[str, Any], include_secrets: bool = False) -> List[str]:
@@ -172,7 +232,7 @@ def summary(document: Dict[str, Any], include_secrets: bool = False) -> List[str
     for name in sorted(servers):
         entry = servers[name]
         if entry.get("url"):
-            url = entry["url"]
+            url = entry["url"] if include_secrets else _redact_url_userinfo(entry["url"])
             token = (entry.get("headers") or {}).get("Authorization", "")
             shown = token if include_secrets else (
                 token.split(" ", 1)[0] + " " + MASK if token else "")
@@ -190,9 +250,13 @@ def summary(document: Dict[str, Any], include_secrets: bool = False) -> List[str
 
 
 def mask(document: Dict[str, Any]) -> Dict[str, Any]:
-    """The same document with every bearer token replaced by the mask."""
+    """The same document with every bearer token and URL userinfo replaced by the mask."""
     masked = json.loads(json.dumps(document))
     for entry in (masked.get("mcpServers") or {}).values():
+        if not isinstance(entry, dict):
+            continue
+        if entry.get("url"):
+            entry["url"] = _redact_url_userinfo(str(entry["url"]))
         headers = entry.get("headers")
         if isinstance(headers, dict) and "Authorization" in headers:
             scheme = str(headers["Authorization"]).split(" ", 1)[0]

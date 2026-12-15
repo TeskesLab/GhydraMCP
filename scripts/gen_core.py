@@ -46,6 +46,7 @@ CORE_MODULES = (
     "ghydra/core/mission.py",
     "ghydra/core/bsim_compare.py",
     "ghydra/core/raw_import.py",
+    "ghydra/core/ida_sync.py",
 )
 
 #: Per module, the public name -> the private name the bridge uses.
@@ -159,6 +160,37 @@ CORE_RENAMES = {
     "ghydra/core/raw_import.py": {
         "normalize_raw_import": "_core_normalize_raw_import",
         "raw_import_arguments": "_core_raw_import_arguments",
+    },
+    "ghydra/core/ida_sync.py": {
+        "SYNC_DIRECTIONS": "_CORE_IDA_SYNC_DIRECTIONS",
+        "MAX_EXPORT_STEM_LEN": "_CORE_IDA_MAX_EXPORT_STEM_LEN",
+        "WINDOWS_RESERVED_STEMS": "_CORE_IDA_WINDOWS_RESERVED_STEMS",
+        "_GENERIC_NAME_RE": "_CORE_IDA_GENERIC_NAME_RE",
+        "_PATH_DRIVE_RE": "_CORE_IDA_PATH_DRIVE_RE",
+        "IDALIB_EXPORT_SCRIPT": "_CORE_IDALIB_EXPORT_SCRIPT",
+        "_NON_IMAGE_SPACES": "_CORE_IDA_NON_IMAGE_SPACES",
+        "is_image_address_space": "_core_ida_is_image_address_space",
+        "parse_ea_with_space": "_core_ida_parse_ea_with_space",
+        "is_generic_name": "_core_ida_is_generic_name",
+        "safe_function_slug": "_core_ida_safe_function_slug",
+        "allocate_unique_slug": "_core_ida_allocate_unique_slug",
+        "existing_export_stems": "_core_ida_existing_export_stems",
+        "parse_ea": "_core_ida_parse_ea",
+        "normalize_binary_path": "_core_ida_normalize_binary_path",
+        "format_endpoint_url": "_core_ida_format_endpoint_url",
+        "verify_binary_identity": "_core_ida_verify_binary_identity",
+        "render_export_readme": "_core_ida_render_export_readme",
+        "tally_ida_mutations": "_core_ida_tally_ida_mutations",
+        "matched_pairs": "_core_ida_matched_pairs",
+        "extract_disasm_entry_comment": "_core_ida_extract_disasm_entry_comment",
+        "next_disasm_offset": "_core_ida_next_disasm_offset",
+        "cursor_incomplete": "_core_ida_cursor_incomplete",
+        "disasm_comment_hydration_incomplete": "_core_ida_disasm_comment_hydration_incomplete",
+        "normalize_page_payload": "_core_ida_normalize_page_payload",
+        "export_covers": "_core_ida_export_covers",
+        "select_filtered_functions": "_core_ida_select_filtered_functions",
+        "resolve_export_record": "_core_ida_resolve_export_record",
+        "plan_sync": "_core_ida_plan_sync",
     },
 }
 

@@ -57,6 +57,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- IDA disassembly normalization preserves plural instruction `comments` arrays:
+  the CLI and the MCP bridge render every annotation (deduplicated against the
+  singular `comment`) in text output and in exported `.asm` artifacts instead of
+  silently dropping the notes.
 - A failure that carries its own HTTP status (404, 400, 409, 503) keeps it when it
   happens inside a transaction, instead of being answered as 409
   `TRANSACTION_FAILED` — adding a field to a struct that does not exist is 404
@@ -78,6 +82,40 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A partially started HTTP server is stopped and its decompiler disposed when the
   start fails, so a failed instance no longer leaks a bound port and a native
   decompiler process.
+- IDA export bundles no longer delete unowned files: invalidation removes only
+  artifacts listed by the previous `index.jsonl`, files created by the current
+  attempt (tracked per write, and by the idalib worker's `.ghydra_attempt`
+  manifest), and the bundle's own sidecars. Exporting into a directory that
+  never held an export and contains `.c`/`.asm` files or a `README.md` is
+  refused unless `force=True`; slug allocation avoids every existing filename,
+  and an unowned user `README.md` is preserved as `README.md.user` before the
+  bundle publishes its own, so user sources and documents are never overwritten.
+- Loading a config file no longer coerces an invalid IDA port into a valid one:
+  `"ida": {"port": true}` (or an unparseable value) is kept raw through
+  `GhidraConfig.from_dict`, so the boolean-port validation in `mcp-config`,
+  `doctor` and the client still reports it instead of connecting to port 1.
+  Runtime endpoint selection (`resolve_client`, bridge `_ida_select_endpoint`)
+  now validates the winning raw port before falling back to instance discovery,
+  so an invalid configured endpoint is refused instead of silently selecting a
+  discovered IDB.
+- `ghydra --dry-run ida call` previews the endpoint with the same precedence
+  execution uses (explicit URL > explicit port > explicit host > configured URL
+  > configured port > discovery), so `--ida-port` is no longer shadowed by a
+  configured `ida.url` in the plan.
+- IDA instance discovery honors a configured `ida.host` / `GHYDRA_IDA_HOST`:
+  `resolve_client` and the bridge `_ida_select_endpoint` filter discovered
+  instances to the configured host and refuse with `IDA_MISSING` when none
+  match, instead of silently selecting an instance on another host.
+- `"ida": {"port": false}` is retained raw through `GhidraConfig.from_dict` and
+  `ida_section()` (like `true`), so the boolean-port validation refuses it
+  instead of falling through to instance discovery.
+- Loopback IDA JSON-RPC and overflow downloads clear the `all` proxy entry as
+  well as `http`/`https`, so an ambient `ALL_PROXY`/`all_proxy` can no longer
+  receive annotation bodies or supply responses when `allow_remote` is off.
+- `ghydra mcp-config --with-ida` and `ghydra doctor` validate the IDA port from
+  the source that wins configuration resolution (config file over
+  `GHYDRA_IDA_PORT`), so the generated MCP endpoint targets the same instance
+  as the CLI and bridge.
 
 ### Changed
 

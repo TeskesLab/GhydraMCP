@@ -1,6 +1,6 @@
 # Introducing the Elephant-and-Goldfish Model (EGM) for Directory Contracts and Automated Verification
 
-**Status:** Proposal
+**Status:** Phases 1–2 landed; remaining phases proposed
 
 ## Executive Summary
 
@@ -23,6 +23,7 @@ Because `bridge_mcp_hydra.py` spans 16,107 lines and the codebase spans two runt
 3. **Automated CI verification ([`scripts/check_egm_contracts.py`](../../scripts/check_egm_contracts.py), wired into [`scripts/check_docs.py`](../../scripts/check_docs.py)):**
    - Runs automatically under `python run_tests.py --docs` and `python run_tests.py --no-ghidra` in both GitHub Actions and Gitea Actions.
    - Verifies that every non-ignored code/intermediate directory (and root `.`) has a `README.md` with the required EGM headings, balanced code fences, valid local relative Markdown links, and valid `[file:symbol]` citations against on-disk `.py`, `.java`, and `.sh` sources.
+    - Also verifies the extracted root blueprint in [`docs/GHYDRA_CONTRACTS.md`](../GHYDRA_CONTRACTS.md), so the README can stay user-facing without losing citation checking.
 
 ## Design Decisions and Trade-Offs for Maintainer Review
 

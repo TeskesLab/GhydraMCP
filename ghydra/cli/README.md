@@ -1,13 +1,16 @@
 # Ghydra CLI (`ghydra/cli`)
 
 ## Overview
-Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg, Kuna, sessions, and local workflows.
+Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg, IDA Pro MCP, Kuna, sessions, and local workflows.
 
 ## Interface
+<details>
+<summary>Expand interface (107 items)</summary>
+
 - Lazy CLI export `__all__ = ["cli"]` and `__getattr__(name)` returning `.main.cli` [ghydra/cli/__init__.py:__getattr__]
 - Module entry point `python -m ghydra.cli` invoking `cli()` when `__name__ == "__main__"` [ghydra/cli/__main__.py:cli]
 - Root Click group `GhydraCLI(click.Group)` and `cli(ctx, host, port, output_json, dry_run, no_color, verbose)` with `--host`/`-h` (`GHYDRA_HOST`), `--port`/`-p` (`GHYDRA_PORT`), `--json` (`GHYDRA_JSON`), `--dry-run`, `--no-color`, `--verbose`/`-v`, `--version` [ghydra/cli/main.py:GhydraCLI], [ghydra/cli/main.py:cli]
-- `version` subcommand `version_cmd()` and 44 registered subcommands/groups on `cli` (`instances`, `functions`, `memory`, `data`, `structs`, `xrefs`, `scalars`, `scripts`, `analysis`, `ui`, `comments`, `project`, `classes`, `symbols`, `segments`, `namespaces`, `variables`, `datatypes`, `raw_image`, `kuna`, `x64dbg`, `headless`, `report`, `doctor`, `evidence`, `session`, `inspect`, `stats`, `assert`, `audit`, `runbook`, `mission`, `cache`, `fleet`, `bsim`, `twin`, `mcp_config`, `target_group`, `inspect_address`, `connections`, `repositories`, `search`, `batch`, `program`) [ghydra/cli/main.py:version_cmd], [ghydra/cli/main.py:cli]
+- `version` subcommand `version_cmd()` and 45 registered subcommands/groups on `cli` (`instances`, `functions`, `memory`, `data`, `structs`, `xrefs`, `scalars`, `scripts`, `analysis`, `ui`, `comments`, `project`, `classes`, `symbols`, `segments`, `namespaces`, `variables`, `datatypes`, `raw_image`, `kuna`, `x64dbg`, `ida`, `headless`, `report`, `doctor`, `evidence`, `session`, `inspect`, `stats`, `assert`, `audit`, `runbook`, `mission`, `cache`, `fleet`, `bsim`, `twin`, `mcp_config`, `target_group`, `inspect_address`, `connections`, `repositories`, `search`, `batch`, `program`) [ghydra/cli/main.py:version_cmd], [ghydra/cli/main.py:cli]
 - `analysis` Click group with subcommands: `run` (`POST analysis/run`), `get-callgraph` (`GET analysis/callgraph`), `trace-call-path` (`GET analysis/call-path`), `callers` (`GET analysis/callers/{address}`), `callees` (`GET analysis/callees/{address}`), `overview` (`GET program`, `segments`, `symbols/imports`), `get-dataflow` (`GET analysis/dataflow`), `context-pack` (composes `program`, `functions/*`, `analysis/*`, `inspect/address/*`, `xrefs`, `segments`, `symbols/imports`), `status` (`GET analysis/status`), `capabilities-summary` (`GET program`, `symbols/imports`, `strings`), `diff` (two-instance snapshot diff via `GhydraHTTPClient`), `taint` (`find_hypotheses`) [ghydra/cli/analysis.py:analysis], [ghydra/cli/analysis.py:run_analysis], [ghydra/cli/analysis.py:get_callgraph], [ghydra/cli/analysis.py:trace_call_path], [ghydra/cli/analysis.py:callers], [ghydra/cli/analysis.py:callees], [ghydra/cli/analysis.py:overview], [ghydra/cli/analysis.py:get_dataflow], [ghydra/cli/analysis.py:context_pack], [ghydra/cli/analysis.py:status], [ghydra/cli/analysis.py:capabilities_summary], [ghydra/cli/analysis.py:diff_cmd], [ghydra/cli/analysis.py:taint_cmd]
 - `assert` Click command `assert_cmd` (`--file`/`-f`, `--format`/`-F` in `text|junit|sarif`, `--output`/`-o`) [ghydra/cli/assertions_cmd.py:assert_cmd]
 - `audit` Click command `audit_cmd` (`--path`, `--tail`, `--failures-only`) plus helpers `default_path() -> str` and `read_entries(path: str) -> list` [ghydra/cli/audit.py:audit_cmd], [ghydra/cli/audit.py:default_path], [ghydra/cli/audit.py:read_entries]
@@ -65,13 +68,14 @@ Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg,
 - [ghydra/cli/headless.py:start] CLI command 'headless start' (BINARY, --port/-p, --project-dir, --project-name, --ghidra-home, --java-home, --timeout, --repository-profile, --program, --connections-dir, --writable, --commit, --raw, --language-id, --image-base, --compiler-spec).
 - [ghydra/cli/headless.py:status_cmd] CLI command 'headless status' (--port/-p) reporting headless instance status.
 - [ghydra/cli/headless.py:stop] CLI command 'headless stop' (--port/-p, --timeout) stopping a running headless instance.
+- Click group `ida` (`ghydra/cli/ida.py:ida`) with subcommands `instances`, `status`, `survey`, `functions`, `decompile`, `disasm`, `xrefs`, `strings`, `correlate`, `sync` (`--direction`, `--apply`, `--no-comments`, `--with-signatures`, `--overwrite-named`, `--max-functions`), `call`, `export` (`--output/-o`, `--functions`, `--max-functions`, `--no-disasm`, `--backend`, `--idb`, `--force`), `exports`, `export-read` (`DIRECTORY`, `[FUNCTION]`, `--artifact`, `--max-bytes`) sharing `_ida_options` (`--ida-host`, `--ida-port`, `--ida-url`) [ghydra/cli/ida.py:ida], [ghydra/cli/ida.py:_ida_options], [ghydra/cli/ida.py:ida_sync], [ghydra/cli/ida.py:ida_export], [ghydra/cli/ida.py:ida_exports], [ghydra/cli/ida.py:ida_export_read]
 - [ghydra/cli/inspect.py:inspect] Click command 'inspect' taking TARGET (click.Path(exists=False, dir_okay=True)) and --facts-only flag; runs local byte-level triage via overview(target).
 - [ghydra/cli/inspect.py:_render_details] Helper formatting nested detail dicts/lists into indented text lines.
 - [ghydra/cli/inspect_address.py:inspect_address] Click command 'inspect-address' taking ADDRESS; queries GET inspect/address/{address} and renders via formatter.format_address_context.
 - [ghydra/cli/instances.py:instances] Click group 'instances' with subcommands: list (list_instances), discover (--host, --start-port=8192, --end-port=8201), register (--port/-p, --url), capabilities, unregister (--port/-p), use (--port/-p), and current.
 - [ghydra/cli/instances.py:_discover_instances,_discover_instances_on_host] Concurrent port-scanning helpers probing GET plugin-version and GET program across host/port ranges.
 - [ghydra/cli/kuna.py:kuna] Click group 'kuna' (local Kuna decompiler CLI driver) with subcommands: status, summary (BINARY, --mode), functions (BINARY, --name, --offset=0, --limit=100), decompile (BINARY, FUNCTION, --addr, --mode), disassemble (BINARY, TARGET, --count, --bytes, --addr, --mode), read (BINARY, TARGET, --bytes=64, --addr), strings (BINARY, PATTERN, --limit=50, --min-length=5, --encoding='ascii', --section), crypto (BINARY, --algorithm, --section), xrefs (BINARY, TARGET, --direction='from'|'to', --kind), unpack (BINARY, --output/-o), export (BINARY, --output/-o, --functions, --jobs='auto'), and export-read (DIRECTORY, optional FUNCTION, --artifact='c'|'asm'|'index'|'readme', --max-bytes=40000).
-- [ghydra/cli/mcp_config.py:mcp_config] Click command 'mcp-config' with options --groups, --host, --output/-o, --no-x64dbg, --gateway, and --show-secrets; builds combined MCP client configuration via mcpconfig.build.
+- [ghydra/cli/mcp_config.py:mcp_config] Click command 'mcp-config' with options --groups, --host, --output/-o, --no-x64dbg, --with-ida, --gateway, and --show-secrets; builds combined MCP client configuration via mcpconfig.build.
 - [ghydra/cli/memory.py:memory] Click group 'memory' with subcommands: read (read_memory: --address/-a, --length=16, --format='hex'|'base64'|'string', --segment/-s -> GET memory/{addr}), disassemble (disassemble_at: --address/-a, --limit/-l=50, --offset/-o=0 -> GET memory/{addr}/disassembly), and write (write_memory: --address/-a, --bytes-data, --format='hex'|'base64'|'string' -> PATCH programs/current/memory/{addr}).
 - [ghydra/cli/mission_cmd.py:mission] Click group 'mission' with subcommands: start (start_cmd: --goal/-g, --max-calls=60, --max-tokens=200000, --max-seconds=900, --output/-o, --no-verify), resume (resume_cmd: PATH, --output/-o, --no-verify, --max-calls, --max-tokens, --max-seconds), and show (show_cmd: PATH).
 - [ghydra/cli/mission_cmd.py:_emit] Formats/saves mission dossier and controls final process exit code based on verification status.
@@ -79,7 +83,7 @@ Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg,
 - CLI group `program` with commands `undo-state` -> GET `program/undo-state`, `undo` (`--steps`) -> POST `program/undo`, and `redo` (`--steps`) -> POST `program/redo` [ghydra/cli/program.py:program, undo_state, undo, redo]
 - CLI group `project` with commands `info` -> GET `project`, `list-files` (`--folder`, `--recursive/--no-recursive`, `--offset`, `--limit`) -> GET `project/files`, `open-file` (`--path`) -> POST `project/open`, `list-projects` -> GET `projects`, `get-project` (`--name`) -> GET `projects/{name}`, `list-programs` (`--project-name`, `--name-contains`, `--offset`, `--limit`) -> GET `programs`, `get-program` (`--program-id`) -> GET `programs/{id|current}`, `delete-program` (`--program-id`, `--force`) -> DELETE `programs/{id|current}`, and `save-program` (`--all`) -> POST `program/save` [ghydra/cli/project.py:project, info, list_files, open_file, list_projects, get_project, list_programs, get_program, delete_program, save_program]
 - CLI group `raw-image` with commands `define` (`--address`/`-a`, `--width`, `--height`, `--format`, `--endian`) -> POST `raw-image/define` and `cleanup` (`--address`/`-a`, `--all`) -> POST `raw-image/cleanup` [ghydra/cli/raw_image.py:raw_image, define, cleanup]
-- CLI group `report` with command `build` (`BINARY`, `--output`/`-o`, `--host`, `--port`/`-p`, `--ghidra-home`, `--java-home`, `--timeout`, `--no-kuna`, `--no-headless`, `--keep`, `--max-functions`, `--max-strings`, `--max-decompile`, `--max-annotations`, `--annotate`, `--bookmarks`, `--mode`) plus helpers `target_endpoint` and `_annotate` [ghydra/cli/report.py:report, build, target_endpoint, _annotate]
+- CLI group `report` with command `build` (`BINARY`, `--output`/`-o`, `--host`, `--port`/`-p`, `--ghidra-home`, `--java-home`, `--timeout`, `--no-kuna`, `--no-headless`, `--keep`, `--max-functions`, `--max-strings`, `--max-decompile`, `--max-annotations`, `--annotate`, `--bookmarks`, `--mode`, `--with-ida`, `--ida-host`, `--ida-port`, `--ida-url`) plus helpers `target_endpoint` and `_annotate` [ghydra/cli/report.py:report, build, target_endpoint, _annotate]
 - CLI group `repositories` with commands `status` (`--profile`) -> GET `repositories`, `list-files` (`--profile`, `--path`, `--limit`, `--offset`) -> GET `repositories/files`, `open` (`--profile`, `--path`, `--version`) -> POST `repositories/open`, `checkout` (`--profile`, `--path`, `--exclusive/--no-exclusive`) -> POST `repositories/checkout`, and `checkin` (`--profile`, `--path`, `--comment`, `--keep-checked-out/--no-keep-checked-out`) -> POST `repositories/checkin`, plus `_request` helper [ghydra/cli/repositories.py:repositories, status, list_files, open_program, checkout, checkin, _request]
 - CLI group `runbook` with commands `record` (`--steps`/`-s`, `--output`/`-o`), `replay` (`PATH`, `--fail-on-change`), and `show` (`PATH`), plus `default_path` helper [ghydra/cli/runbook_cmd.py:runbook, record_cmd, replay_cmd, show_cmd, default_path]
 - CLI group `scalars` with command `search` (`VALUE`, `--in-function`, `--to-function`, `--offset`, `--limit`) -> GET `scalars` [ghydra/cli/scalars.py:scalars, search_scalars]
@@ -111,7 +115,12 @@ Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg,
 - 'ghydra xrefs to <address>' (--type, --offset default 0, --limit default 100) — GET xrefs with to_addr [ghydra/cli/xrefs.py:xrefs_to]
 - 'ghydra xrefs from <address>' (--type, --offset default 0, --limit default 100) — GET xrefs with from_addr [ghydra/cli/xrefs.py:xrefs_from]
 
+</details>
+
 ## Invariants
+<details>
+<summary>Expand invariants (69 items)</summary>
+
 - `ghydra.cli` avoids eager import of `.main` to prevent Python `runpy` double-execution `RuntimeWarning` when invoked as `python -m ghydra.cli.main` [ghydra/cli/__init__.py:__getattr__], [ghydra/cli/__main__.py]
 - `GhydraCLI.main` accepts `--json` in any argv position by lifting it into `os.environ["GHYDRA_JSON"] = "1"` and stripping it before Click parses subcommands [ghydra/cli/main.py:GhydraCLI.main]
 - `cli` initializes `ctx.obj` with `config` (falling back to `GhidraConfig()` on load error), `verbose`, `client` (`GhydraHTTPClient`), `formatter` (`JSONFormatter(pretty=True)` or `TableFormatter`), `output_json`, and `dry_run` [ghydra/cli/main.py:cli]
@@ -182,7 +191,12 @@ Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg,
 - Address arguments in xrefs list/to/from are validated via validate_address, and name in find_by_name is URL-encoded via quote(name) [ghydra/cli/xrefs.py:list_xrefs] [ghydra/cli/xrefs.py:find_by_name] [ghydra/cli/xrefs.py:xrefs_to] [ghydra/cli/xrefs.py:xrefs_from]
 - xrefs commands route output through page_output when should_page(config, ctx.obj['output_json']) is true and exit 1 after formatting GhidraError to stderr [ghydra/cli/xrefs.py:list_xrefs] [ghydra/cli/xrefs.py:find_by_name] [ghydra/cli/xrefs.py:xrefs_to] [ghydra/cli/xrefs.py:xrefs_from]
 
+</details>
+
 ## Side Effects
+<details>
+<summary>Expand side effects (53 items)</summary>
+
 - Mutates `os.environ["GHYDRA_JSON"]` when `--json` is passed, reconfigures `sys.stdout`/`sys.stderr` to UTF-8 (`errors="replace"`), loads config via `ConfigManager.load`, and prints to stdout/stderr [ghydra/cli/main.py:GhydraCLI.main], [ghydra/cli/main.py:cli], [ghydra/cli/main.py:version_cmd]
 - `analysis run` triggers remote program analysis via `POST analysis/run`; other `analysis` subcommands execute HTTP GET requests against Ghidra instance(s) and write formatted output to stdout/pager or errors to stderr with exit code 1 [ghydra/cli/analysis.py:run_analysis], [ghydra/cli/analysis.py:diff_cmd]
 - `assert_cmd` reads the JSON assertions file, queries the Ghidra REST API via `evaluate`, and writes the rendered report to `--output` (UTF-8 file) or stdout [ghydra/cli/assertions_cmd.py:assert_cmd]
@@ -206,6 +220,7 @@ Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg,
 - [ghydra/cli/headless.py:start] Spawns a persistent background headless Ghidra server process via HeadlessRunner(...).start(timeout=timeout) and writes formatted result or HeadlessError to stdout/stderr.
 - [ghydra/cli/headless.py:status_cmd] Queries headless instance state for the given port via status(port) and prints formatted output to stdout.
 - [ghydra/cli/headless.py:stop] Reads persisted headless state via load_state(port), stops and saves the headless Ghidra process via HeadlessRunner.from_instance(instance).stop(timeout), and prints formatted result or errors to stdout/stderr.
+- `ida` commands discover `instance_*.json` files or connect to `--ida-host`/`--ida-port`/`--ida-url` over `POST /mcp`, optionally query `GET program` (`correlate`/`sync`), honor `--dry-run` in `call`/`sync`, write/read disk exports under `~/.ghydra/ida/` (`export`/`exports`/`export-read`), and exit 1 on `IDAError`/`GhidraError` via `_fail` [ghydra/cli/ida.py:ida_instances], [ghydra/cli/ida.py:ida_correlate], [ghydra/cli/ida.py:ida_call], [ghydra/cli/ida.py:ida_export], [ghydra/cli/ida.py:ida_export_read], [ghydra/cli/ida.py:_fail]
 - [ghydra/cli/inspect.py:inspect] Reads target file/directory metadata and bytes locally via triage.overview(target) and writes formatted triage output to stdout or error to stderr.
 - [ghydra/cli/inspect_address.py:inspect_address] Sends HTTP GET to inspect/address/{addr} via ctx.obj['client'] and writes formatted context or error output.
 - [ghydra/cli/instances.py:list_instances,discover,register,capabilities,use,current,_discover_instances_on_host] Performs HTTP GET requests (plugin-version, capabilities, program) across single or multiple ports; use mutates ctx.obj['client'].port and ctx.obj['client'].base_url in memory; list_instances and discover may invoke page_output.
@@ -235,6 +250,8 @@ Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg,
 - x64dbg commands write formatted output to stdout, errors to stderr, and terminate via ctx.exit(0/1) [ghydra/cli/x64dbg.py:_emit] [ghydra/cli/x64dbg.py:_fail] [ghydra/cli/x64dbg.py:_preview]
 - HTTP GET requests via ctx.obj['client'].get to 'xrefs' and 'xrefs/to-name/<name>' [ghydra/cli/xrefs.py:list_xrefs] [ghydra/cli/xrefs.py:find_by_name] [ghydra/cli/xrefs.py:xrefs_to] [ghydra/cli/xrefs.py:xrefs_from]
 - xrefs commands write results to stdout or pager, errors to stderr, and call ctx.exit(1) on missing filter or GhidraError [ghydra/cli/xrefs.py:list_xrefs] [ghydra/cli/xrefs.py:find_by_name] [ghydra/cli/xrefs.py:xrefs_to] [ghydra/cli/xrefs.py:xrefs_from]
+
+</details>
 
 ## Verification
 - Run: `python3 run_tests.py --no-ghidra`

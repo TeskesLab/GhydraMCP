@@ -4,6 +4,9 @@
 Build, version-consistency, doc/contract codegen, drift guards, benchmarking, and Ghidra instance setup scripts.
 
 ## Interface
+<details>
+<summary>Expand interface (30 items)</summary>
+
 - [scripts/__init__.py] Empty package marker enabling `scripts.*` imports
 - [scripts/bench_kuna.py:main] CLI benchmarking Kuna CLI commands and export flow with `--binary` (repeatable), `--repeat` (default 3), `--with-export`
 - [scripts/bench_kuna.py:resolve_install,find_kuna,kuna_version,run,median,first_function,count_functions,measure,measure_export,human_size,default_binaries] Kuna binary discovery, command timing, and export helpers
@@ -21,7 +24,7 @@ Build, version-consistency, doc/contract codegen, drift guards, benchmarking, an
 - [scripts/gen_cheatsheet.py:MOST_USED,PREAMBLE,DOCUMENT,render] Cheat sheet Markdown renderer and pinned high-frequency command list
 - [scripts/gen_contract.py:CONTRACT_VERSION,NAME_PATTERN,RESERVED_PARAMETERS,TOOLS_DOCUMENT,ERRORS_DOCUMENT] Constants defining contract schema v1, snake_case tool naming regex, reserved MCP parameter ('arguments',), and output paths contract/tools.json and contract/error-codes.json
 - [scripts/gen_contract.py:collect_tools,collect_errors,render_tools,render_errors,main] Public functions and CLI (--check) generating/verifying contract/tools.json from bridge_mcp_hydra.py and contract/error-codes.json from Java/Python sources
-- [scripts/gen_core.py:CORE_MODULES,CORE_RENAMES,BEGIN,END] Ordered tuple of 13 ghydra/core/*.py modules, per-module public-to-private bridge rename map, and marker templates for bridge_mcp_hydra.py
+- [scripts/gen_core.py:CORE_MODULES,CORE_RENAMES,BEGIN,END] Ordered tuple of 14 ghydra/core/*.py modules, per-module public-to-private bridge rename map, and marker templates for bridge_mcp_hydra.py
 - [scripts/gen_core.py:main] CLI entry point (--check) regenerating or verifying spliced core module regions inside bridge_mcp_hydra.py
 - [scripts/gen_errors_doc.py:DOMAIN_PREFIXES,NOT_CODES,DOCUMENT,collect_java,collect_python,render,main] Public constants, Java/Python error extractors, Markdown renderer, and CLI (--check) targeting docs/GHYDRA_ERRORS.md
 - [scripts/gen_toc.py:INDEXED,BEGIN,END,build_toc,apply,main] Indexed docs mapping (10 docs/*.md files with depths 2 or 3), <!-- toc -->/<!-- /toc --> markers, TOC builder/applicator, and CLI (--check)
@@ -35,7 +38,12 @@ Build, version-consistency, doc/contract codegen, drift guards, benchmarking, an
 - [scripts/release_notes.py:ROOT,CHANGELOG,extract,main] Functions and CLI (`--version`, `--out`) to extract a version's release notes from CHANGELOG.md
 - [scripts/version.py:ROOT,LOCATIONS,API_LOCATIONS,VERSION_RE,normalize,read_version,read_api_version,write_version,check,main] Version management functions and CLI (`--get`, `--check [--expect X.Y.Z]`, `--set X.Y.Z`) across the 5 version files and 2 API version files
 
+</details>
+
 ## Invariants
+<details>
+<summary>Expand invariants (27 items)</summary>
+
 - [scripts/bench_kuna.py:find_kuna,resolve_install] Resolves Scoop shims (`shims/<exe>`) to `apps/<app>/current/<exe>`; checks `GHYDRA_KUNA_BINARY`, `PATH`, then `~/scoop/apps/kuna/current/kuna.exe` on Windows
 - [scripts/bench_kuna.py:run] Decodes subprocess stdout/stderr as UTF-8 (`errors="replace"`), raises `RuntimeError` on non-zero exit code (default timeout 1800s)
 - [scripts/bench_kuna.py:measure,measure_export] Requires `summary.entry.name` in JSON summary to select decompile target; requires first `ghydra.kuna.export` call to have falsy `reused` and subsequent repeats to have truthy `reused`
@@ -64,7 +72,12 @@ Build, version-consistency, doc/contract codegen, drift guards, benchmarking, an
 - [scripts/release_notes.py:extract,main] Strips leading `v` from `--version` and exits 1 if `CHANGELOG.md` is missing or the `## [<version>]` body is empty
 - [scripts/version.py:VERSION_RE,LOCATIONS,API_LOCATIONS,write_version,check] Release version must match `^\\d+\\.\\d+\\.\\d+(?:-[0-9A-Za-z.-]+)?$` and agree across all 5 `LOCATIONS`; `API_VERSION` and `REQUIRED_API_VERSION` must agree in `check()` and are untouched by `write_version()`; `write_version()` validates `count == 1` for all 5 targets before writing any file
 
+</details>
+
 ## Side Effects
+<details>
+<summary>Expand side effects (18 items)</summary>
+
 - [scripts/bench_kuna.py:run,measure_export] Spawns `kuna` subprocesses; `measure_export` sets `os.environ["GHYDRA_KUNA"] = "1"` (via `setdefault`), creates and cleans up temp dir `ghydra-bench-kuna-*`, invokes `ghydra.kuna.export` writing export artifacts there, and prints tables/status to stdout/stderr
 - [scripts/bench_twin.py:main] Sends HTTP GET requests to `host:port` (`/program`, `/functions`, and twin-building endpoints); creates temp dir `ghydra-twin-bench-*` (left on disk) and writes/reads `twin.json` via `ghydra.twin`
 - [scripts/build_extension.py:compile_sources,merge_jar,assemble,main] Runs `javac` and `scripts/make_uberjar.py` subprocesses; creates build directories (`--work` or temp `ghydra-extension-*`), copies dependency jars, writes compiled classes and `Ghydra.jar`, deletes and recreates `--out` (`extension.properties`, `Module.manifest`, `ghidra_scripts/`, `lib/Ghydra.jar`), and removes temp work dir unless `--work` or `--keep-work` is specified
@@ -83,6 +96,8 @@ Build, version-consistency, doc/contract codegen, drift guards, benchmarking, an
 - [scripts/prepare_release.py:prepare] Rewrites `CHANGELOG.md` and the 5 version files via `version.write_version` unless `--dry-run` is set
 - [scripts/release_notes.py:main] Reads `CHANGELOG.md` and, when `--out` is provided, writes the extracted notes file
 - [scripts/version.py:write_version,main] Rewrites modified files among the 5 `LOCATIONS` in place when `--set` is passed
+
+</details>
 
 ## Verification
 - Run: `python3 run_tests.py --docs --contract --runner`

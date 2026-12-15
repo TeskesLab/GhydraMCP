@@ -4,9 +4,12 @@
 Formatter interface (`BaseFormatter`) and concrete JSON and Rich table renderers for CLI output.
 
 ## Interface
+<details>
+<summary>Expand interface (63 items)</summary>
+
 - __all__ exports BaseFormatter, JSONFormatter, TableFormatter [ghydra/formatters/__init__.py:__all__]
-- class BaseFormatter(ABC) with 53 abstract methods: format_functions_list, format_function_info, format_decompiled_code, format_disassembly, format_memory, format_xrefs, format_xrefs_by_name, format_batch_decompile, format_address_context, format_call_path, format_callers, format_callees, format_function_analysis, format_overview, format_data_list, format_strings_list, format_structs_list, format_struct_info, format_project_info, format_instances_list, format_capabilities, format_context_pack, format_capabilities_summary, format_simple_result, format_kuna, format_x64dbg, format_callgraph, format_classes_list, format_dataflow, format_datatypes_list, format_namespaces_list, format_scalars, format_segments_list, format_symbols_list, format_variables_list, format_error, format_connections, format_repository, format_bsim_overview, format_bsim_batch_query, format_bsim_comparison, format_bsim_prepare_apply, format_bsim_apply_match, format_search_results, format_batch_result, format_programs_list, format_patch_result, format_snapshot_info, format_decompile_diff, format_decompile_job, format_struct_suggestions, format_undo_state, format_undo_result [ghydra/formatters/base.py:BaseFormatter]
-- class JSONFormatter(BaseFormatter) with __init__(self, pretty: bool = True), _format_json(self, data: Any) -> str, and concrete implementations of all 53 BaseFormatter methods [ghydra/formatters/json_formatter.py:JSONFormatter]
+- class BaseFormatter(ABC) with 54 abstract methods: format_functions_list, format_function_info, format_decompiled_code, format_disassembly, format_memory, format_xrefs, format_xrefs_by_name, format_batch_decompile, format_address_context, format_call_path, format_callers, format_callees, format_function_analysis, format_overview, format_data_list, format_strings_list, format_structs_list, format_struct_info, format_project_info, format_instances_list, format_capabilities, format_context_pack, format_capabilities_summary, format_simple_result, format_kuna, format_x64dbg, format_callgraph, format_classes_list, format_dataflow, format_datatypes_list, format_namespaces_list, format_scalars, format_segments_list, format_symbols_list, format_variables_list, format_error, format_connections, format_repository, format_bsim_overview, format_bsim_batch_query, format_bsim_comparison, format_bsim_prepare_apply, format_bsim_apply_match, format_search_results, format_batch_result, format_programs_list, format_patch_result, format_snapshot_info, format_decompile_diff, format_decompile_job, format_struct_suggestions, format_undo_state, format_undo_result, format_ida [ghydra/formatters/base.py:BaseFormatter]
+- class JSONFormatter(BaseFormatter) with __init__(self, pretty: bool = True), _format_json(self, data: Any) -> str, and concrete implementations of all 54 BaseFormatter methods [ghydra/formatters/json_formatter.py:JSONFormatter]
 - def _page_total(data: Dict[str, Any]) -> int | None [ghydra/formatters/table_formatter.py:_page_total]
 - def _page_note(data: Dict[str, Any], items: list) -> str [ghydra/formatters/table_formatter.py:_page_note]
 - class TableFormatter(BaseFormatter) with __init__(use_colors: bool = True) and _capture(renderable) -> str [ghydra/formatters/table_formatter.py:TableFormatter]
@@ -66,9 +69,17 @@ Formatter interface (`BaseFormatter`) and concrete JSON and Rich table renderers
 - [ghydra/formatters/table_formatter.py:TableFormatter.format_struct_suggestions] `format_struct_suggestions(self, data: Dict[str, Any]) -> str` renders per-base struct layout suggestion tables (`Offset`, `Size`, `Accesses`, `Type hint`)
 - [ghydra/formatters/table_formatter.py:TableFormatter.format_undo_state] `format_undo_state(self, data: Dict[str, Any]) -> str` renders undo/redo availability and numbered undo/redo transaction stacks
 - [ghydra/formatters/table_formatter.py:TableFormatter.format_undo_result] `format_undo_result(self, data: Dict[str, Any]) -> str` renders undone/redone transaction steps and remaining undo/redo flags
+- [ghydra/formatters/table_formatter.py:TableFormatter.format_ida] `format_ida(self, data: Dict[str, Any]) -> str` renders IDA Pro MCP payloads across instances, status, survey, functions, decompile, disasm, xrefs, strings, correlate, sync, export, exports, export_read, and dry_run kinds
+
+</details>
+
+</details>
 
 ## Invariants
-- BaseFormatter subclasses cannot be instantiated without implementing all 53 @abstractmethod hooks [ghydra/formatters/base.py:BaseFormatter]
+<details>
+<summary>Expand invariants (21 items)</summary>
+
+- BaseFormatter subclasses cannot be instantiated without implementing all 54 @abstractmethod hooks [ghydra/formatters/base.py:BaseFormatter]
 - JSONFormatter._format_json uses indent=2 and sort_keys=False when self.pretty is truthy, otherwise compact json.dumps(data) [ghydra/formatters/json_formatter.py:JSONFormatter._format_json]
 - JSONFormatter.format_error emits {"error": {"type": error.__class__.__name__, "message": str(error)}} and adds "code": error.code only when hasattr(error, 'code') [ghydra/formatters/json_formatter.py:JSONFormatter.format_error]
 - _page_total returns None unless data["meta"] is a dict and meta["total"] is an int >= 0 [ghydra/formatters/table_formatter.py:_page_total]
@@ -89,6 +100,8 @@ Formatter interface (`BaseFormatter`) and concrete JSON and Rich table renderers
 - [ghydra/formatters/table_formatter.py:TableFormatter.format_bsim_prepare_apply] always states no changes were applied (`"Dry run: no changes applied."` or preview reminder)
 - [ghydra/formatters/table_formatter.py:TableFormatter.format_patch_result] distinguishes applied vs preview strictly via `bool(result.get("applied"))`
 - [ghydra/formatters/table_formatter.py:TableFormatter.format_undo_result] selects `undone` branch when `result.get("undone") is not None`, otherwise `redone`
+
+</details>
 
 ## Side Effects
 - Reads os.environ['NO_COLOR'] and checks sys.stdout.isatty() during TableFormatter.__init__ [ghydra/formatters/table_formatter.py:TableFormatter.__init__]

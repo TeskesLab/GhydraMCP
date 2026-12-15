@@ -40,6 +40,7 @@
   - [Batch Edits](#batch-edits)
   - [Programs by Id](#programs-by-id)
   - [Undo and Redo](#undo-and-redo)
+- [Route coverage](#route-coverage)
 - [Design Considerations for AI Usage](#design-considerations-for-ai-usage)
 - [14. Worker Connections and Native Repositories](#14-worker-connections-and-native-repositories)
 
@@ -1685,6 +1686,55 @@ The undo stack of the current program, so a session can be taken back as a unit.
   "result": { "undone": ["Rename Function"], "canUndo": false, "canRedo": true }
   ```
   The answer names the transactions that were applied (`undone` for an undo, `redone` for a redo) and says what can be undone or redone now. It stops early when the stack runs out.
+
+## Route coverage
+
+The sections above explain the routes that carry most of the surface. This index
+lists **every** route the plugin declares, including aliases, by-name variants and
+gated endpoints. A route here without a longer section behaves like the same
+operation on its address counterpart; its tool and CLI equivalents are in
+[GHYDRA_TOOLS.md](GHYDRA_TOOLS.md) and [GHYDRA_CLI.md](GHYDRA_CLI.md).
+
+| Method | Route | What it answers |
+| --- | --- | --- |
+| `DELETE` | `/programs/*` | Close the program resolved by the wildcard (see `GET /programs/*`) |
+| `DELETE` | `/structs/{name}` | Delete a struct data type |
+| `GET` | `/analysis/status` | Analysis status for the current program |
+| `GET` | `/classes` | List classes and namespaces in the program |
+| `GET` | `/datatypes` | List data types; `?name=` searches them |
+| `GET` | `/functions/by-name/{name}/disassembly` | Disassembly of a function named by FQN; the by-name variant of the address route |
+| `GET` | `/functions/by-name/{name}/variables` | Variables of a function named by FQN; the by-name variant of the address route |
+| `GET` | `/instances/{port}` | One discovered instance, by port |
+| `GET` | `/memory/search` | Search memory for a hex byte `?pattern=` |
+| `GET` | `/memory/{address}/comments/{type}` | Read a comment of the given type at an address |
+| `GET` | `/memory/{address}/disassembly` | Disassemble at an arbitrary address, not tied to a function |
+| `GET` | `/namespaces` | List namespaces in the program |
+| `GET` | `/programs/*` | Resolve a program by `current`, program ID, project path or file name |
+| `GET` | `/programs/current` | The current program |
+| `GET` | `/project/files` | List files in the current Ghidra project |
+| `GET` | `/projects` | List projects visible to the plugin context |
+| `GET` | `/projects/{name}` | One project by name |
+| `GET` | `/structs/{name}` | A struct with all its fields |
+| `GET` | `/symbols/exports` | Exported symbols |
+| `GET` | `/symbols/imports` | Imported symbols (external function references) |
+| `GET` | `/xrefs/calls/from/{address}` | Call references from an address |
+| `GET` | `/xrefs/calls/to/{address}` | Call references to an address |
+| `GET` | `/xrefs/from/{address}` | All references from an address |
+| `GET` | `/xrefs/to/{address}` | All references to an address |
+| `PATCH` | `/data/{address}/type` | Set the data type of a data item |
+| `PATCH` | `/programs/current/memory/{address}` | Write bytes to memory (use with caution) |
+| `PATCH` | `/structs/{name}/fields/{fieldId}` | Rename, retype or re-comment a struct field |
+| `POST` | `/analysis/run` | Run analysis on the current program |
+| `POST` | `/datatypes/enum` | Create an enum data type |
+| `POST` | `/datatypes/struct` | Create a struct data type |
+| `POST` | `/datatypes/union` | Create a union data type |
+| `POST` | `/dev/shutdown` | Gated shutdown (`-Dghidra.dev.allowShutdown=true`); `?save=true` or `?force=true` overrides the unsaved-changes refusal |
+| `POST` | `/memory/{address}/comments/{type}` | Set a comment of the given type at an address |
+| `POST` | `/programs/save` | Alias of `POST /program/save`; `?all=true` saves every open program with unsaved changes |
+| `POST` | `/project/open` | Open a file from the project in CodeBrowser |
+| `POST` | `/structs/{name}/fields` | Add a field to a struct |
+
+---
 
 ## Design Considerations for AI Usage
 

@@ -81,10 +81,19 @@ def target_endpoint(ctx, host=None, port=None):
               help="Also set a bookmark at every address (with --annotate)")
 @click.option('--mode', type=click.Choice(['Comment', 'Label']), default='Comment',
               help="What to put at the address (default: Comment)")
+@click.option('--with-ida', is_flag=True,
+              help="Include Hex-Rays second-opinion decompilation via ida-pro-mcp")
+@click.option('--ida-host', default="",
+              help="IDA MCP host override (with --with-ida)")
+@click.option('--ida-port', type=int, default=0,
+              help="IDA MCP port override (with --with-ida)")
+@click.option('--ida-url', default="",
+              help="Explicit IDA MCP /mcp URL (with --with-ida)")
 @click.pass_context
 def build(ctx, binary, output, host, port, ghidra_home, java_home, timeout,
           no_kuna, no_headless, keep, max_functions, max_strings,
-          max_decompile, max_annotations, annotate, bookmarks, mode):
+          max_decompile, max_annotations, annotate, bookmarks, mode,
+          with_ida, ida_host, ida_port, ida_url):
     """Build the report on BINARY.
 
     The report is written as three files: the Markdown one to read, the JSON
@@ -115,6 +124,11 @@ def build(ctx, binary, output, host, port, ghidra_home, java_home, timeout,
         max_strings=max_strings,
         max_decompile=max_decompile,
         max_annotations=max_annotations,
+        with_ida=with_ida,
+        ida_host=ida_host,
+        ida_port=ida_port,
+        ida_url=ida_url,
+        ida_config=ctx.obj['config'].ida_section(),
     )
 
     progress = Progress(enabled=not ctx.obj.get('output_json', False))
@@ -145,6 +159,9 @@ def build(ctx, binary, output, host, port, ghidra_home, java_home, timeout,
     }
     if applied is not None:
         payload["result"]["annotated"] = applied
+    if with_ida:
+        payload["result"]["ida_code"] = len(data.get("ida_code") or [])
+        payload["result"]["ida_comparison"] = data.get("ida_comparison") or {}
     click.echo(formatter.format_simple_result(payload))
 
 

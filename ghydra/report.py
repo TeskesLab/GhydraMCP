@@ -34,6 +34,7 @@ import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from . import ida as ida_helper
 from . import kuna
 from .client import GhidraHTTPClient
 from .client.exceptions import GhidraError
@@ -131,6 +132,11 @@ class ReportRequest:
     max_strings: int = 300
     max_decompile: int = 12
     max_annotations: int = 60
+    with_ida: bool = False
+    ida_host: str = ""
+    ida_port: int = 0
+    ida_url: str = ""
+    ida_config: Optional[Dict[str, Any]] = None
 
 
 # ---------------------------------------------------------------- Ghidra
@@ -164,9 +170,32 @@ def collect_ghidra(client: GhidraHTTPClient, request: ReportRequest) -> Dict[str
     program = safe("program", "program")
     out["program"] = _result(program) if program else {}
 
-    functions = safe("functions", "functions", {"limit": request.max_functions})
-    out["functions"] = _result(functions) if functions else []
-    out["function_total"] = _meta(functions).get("total", len(out["functions"]))
+    if request.max_functions <= 1000:
+        functions = safe("functions", "functions", {"limit": request.max_functions})
+        out["functions"] = _result(functions) if functions else []
+        out["function_total"] = _meta(functions).get("total", len(out["functions"]))
+    else:
+        fn_all: List[Dict[str, Any]] = []
+        fn_total: Optional[int] = None
+        offset = 0
+        while len(fn_all) < request.max_functions:
+            page_limit = min(request.max_functions - len(fn_all), 1000)
+            page_env = safe("functions", "functions", {"limit": page_limit, "offset": offset})
+            if not page_env:
+                break
+            batch = _result(page_env)
+            if fn_total is None:
+                raw_t = _meta(page_env).get("total")
+                if isinstance(raw_t, int) and not isinstance(raw_t, bool):
+                    fn_total = raw_t
+            if not isinstance(batch, list) or not batch:
+                break
+            fn_all.extend(batch)
+            if len(batch) < page_limit or (fn_total is not None and offset + len(batch) >= fn_total):
+                break
+            offset += len(batch)
+        out["functions"] = fn_all[:request.max_functions]
+        out["function_total"] = fn_total if fn_total is not None else len(out["functions"])
 
     strings = safe("strings", "strings", {"limit": request.max_strings})
     out["strings"] = _result(strings) if strings else []
@@ -182,6 +211,325 @@ def collect_ghidra(client: GhidraHTTPClient, request: ReportRequest) -> Dict[str
     out["segments"] = _result(segments) if segments else []
 
     return out
+
+
+# --------------------------------------------------------------- IDA Pro
+
+
+def collect_ida(ghidra: Dict[str, Any], request: ReportRequest) -> Dict[str, Any]:
+    """What IDA Pro knows about the program, verified by MD5/path identity."""
+    program = ghidra.get("program") or {}
+    md5 = str(program.get("executableMD5") or program.get("executableMd5") or program.get("md5") or "")
+    try:
+        client, _ = ida_helper.resolve_client(
+            request.ida_config,
+            host=request.ida_host or None,
+            port=request.ida_port or None,
+            url=request.ida_url or None,
+            md5=md5,
+            binary_path=request.binary,
+        )
+        health = client.health(require_idle=False)
+        metadata = client.metadata()
+        correlation = ida_helper.correlate_target(program, metadata, health)
+        fn_list: List[Dict[str, Any]] = []
+        seen_fn_keys = set()
+        total: Any = None
+        offset = 0
+        fn_next: Any = None
+        fn_trunc = False
+        first_download_url = None
+        first_error = None
+        req_limit = max(0, int(request.max_functions))
+        prev_next: Any = None
+        for _page in range(500):
+            if len(fn_list) >= req_limit:
+                break
+            page_count = min(req_limit - len(fn_list), 1000)
+            try:
+                fn_res = client.functions(offset=offset, count=page_count, fetch_full=True)
+            except ida_helper.IDAError as exc:
+                if _page == 0:
+                    raise
+                fn_trunc = True
+                break
+            if _page == 0 and fn_res.get("download_url"):
+                first_download_url = fn_res.get("download_url")
+            fn_page = ida_helper.core_ida_sync.normalize_page_payload(fn_res.get("data"), item_key="data")
+            if fn_page.get("error"):
+                err = str(fn_page["error"])
+                code = ida_helper._classify_error_message(err)
+                if _page == 0:
+                    first_error = {"enabled": False, "errors": [f"ida ({code}): {err}"], "functions": []}
+                    break
+                fn_trunc = True
+                break
+            batch = fn_page.get("data") if isinstance(fn_page.get("data"), list) else []
+            raw_total = fn_page.get("total")
+            if total is None and isinstance(raw_total, int) and not isinstance(raw_total, bool):
+                total = raw_total
+            added_this_page = 0
+            for fn in batch:
+                if not isinstance(fn, dict):
+                    continue
+                raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
+                addr_key = str(raw_addr).strip().lower() if raw_addr not in (None, "") else ""
+                name_key = str(fn.get("name") or "").strip().lower()
+                key = (addr_key, name_key) if (addr_key or name_key) else None
+                if key is not None and key in seen_fn_keys:
+                    continue
+                if key is not None:
+                    seen_fn_keys.add(key)
+                fn_list.append(fn)
+                added_this_page += 1
+                if len(fn_list) >= req_limit:
+                    break
+            cursor_done = isinstance(fn_page.get("cursor"), dict) and fn_page["cursor"].get("done") is True
+            nxt = None if cursor_done else ida_helper.core_ida_sync.next_disasm_offset(fn_page, offset)
+            incomplete = ida_helper.core_ida_sync.cursor_incomplete(fn_page, offset)
+            resp_trunc = bool(fn_res.get("truncated"))
+            page_trunc = bool(fn_page.get("truncated")) and nxt is None and not cursor_done
+            if _page > 0 and batch and added_this_page == 0:
+                fn_trunc = True
+                fn_next = nxt if nxt is not None else prev_next
+                break
+            if resp_trunc or page_trunc or (nxt is None and incomplete):
+                fn_trunc = True
+                fn_next = nxt if nxt is not None else (offset + len(batch) if batch else None)
+                break
+            if len(fn_list) >= req_limit:
+                has_more = (nxt is not None) or (
+                    isinstance(total, int) and not isinstance(total, bool) and total > len(fn_list)
+                )
+                fn_trunc = has_more
+                fn_next = nxt if has_more else None
+                break
+            if nxt is not None:
+                if not batch:
+                    fn_trunc = True
+                    fn_next = nxt
+                    break
+                prev_next = nxt
+                offset = nxt
+                continue
+            if (
+                not cursor_done
+                and isinstance(total, int)
+                and not isinstance(total, bool)
+                and batch
+                and (offset + len(batch)) < total
+            ):
+                prev_next = offset + len(batch)
+                offset += len(batch)
+                continue
+            break
+        else:
+            fn_trunc = True
+        if first_error is not None:
+            return first_error
+    except ida_helper.IDAError as exc:
+        return {"enabled": False, "errors": [f"ida ({exc.code}): {exc}"], "functions": []}
+
+    if total is None:
+        total = len(fn_list)
+    out_ida: Dict[str, Any] = {
+        "enabled": True,
+        "errors": [],
+        "endpoint": client.endpoint,
+        "health": health,
+        "metadata": metadata,
+        "correlation": correlation,
+        "functions": fn_list,
+        "function_total": total,
+        "functions_truncated": fn_trunc,
+        "_client": client,
+    }
+    if fn_next is not None:
+        out_ida["functions_next_offset"] = fn_next
+    if fn_trunc and first_download_url:
+        out_ida["functions_download_url"] = first_download_url
+    return out_ida
+
+
+def collect_ida_code(ida_data: Dict[str, Any], chosen: List[Dict[str, Any]],
+                     limit: int) -> List[Dict[str, Any]]:
+    """Hex-Rays decompilation for chosen Ghidra functions, translated via RVA."""
+    client = ida_data.get("_client")
+    corr = ida_data.get("correlation") or {}
+    if not ida_data.get("enabled") or client is None or not corr:
+        return []
+    g_base = corr.get("ghidra_image_base")
+    i_base = corr.get("ida_image_base")
+    if not g_base or not i_base:
+        return []
+    out: List[Dict[str, Any]] = []
+    for item in chosen[:limit]:
+        raw_g_addr = str(item.get("address") or "").strip()
+        if "::" in raw_g_addr:
+            continue
+        if ":" in raw_g_addr:
+            space, rest = raw_g_addr.split(":", 1)
+            if space.strip().lower() != "ram":
+                continue
+            raw_g_addr = rest.strip()
+        g_hex = _hex(raw_g_addr)
+        if not g_hex or not all(ch in "0123456789abcdef" for ch in g_hex):
+            continue
+        try:
+            ida_addr = ida_helper.ghidra_to_ida_address(f"0x{g_hex}", g_base, i_base)
+        except ida_helper.IDAError:
+            continue
+        chunks: List[str] = []
+        offset = 0
+        truncated = False
+        download_url: Optional[str] = None
+        next_offset: Any = None
+        total_lines: Any = None
+        first_failed = False
+        for _page in range(50):
+            try:
+                res = client.decompile(
+                    ida_addr,
+                    include_addresses=True,
+                    max_lines=5000,
+                    offset=offset,
+                    fetch_full=True,
+                )
+            except ida_helper.IDAError:
+                if not chunks:
+                    first_failed = True
+                else:
+                    truncated = True
+                    next_offset = offset
+                break
+            payload = res.get("data") if isinstance(res.get("data"), dict) else {}
+            if "code" not in payload and isinstance(payload.get("result"), dict):
+                payload = payload["result"]
+            if total_lines is None and payload.get("total_lines") is not None:
+                total_lines = payload.get("total_lines")
+            chunk = str(payload.get("code") or "")
+            cursor = payload.get("cursor")
+            cursor_done = isinstance(cursor, dict) and cursor.get("done") is True
+            cancelled = isinstance(cursor, dict) and cursor.get("cancelled") is True
+            nxt = ida_helper.core_ida_sync.next_disasm_offset(payload, offset)
+            incomplete = ida_helper.core_ida_sync.cursor_incomplete(payload, offset)
+            if res.get("truncated"):
+                if chunk:
+                    chunks.append(chunk)
+                truncated = True
+                download_url = res.get("download_url")
+                next_offset = nxt if nxt is not None else (offset if offset > 0 else None)
+                break
+            if chunk:
+                chunks.append(chunk)
+            if cancelled:
+                truncated = True
+                next_offset = nxt if nxt is not None else offset
+                break
+            if nxt is not None:
+                next_offset = nxt
+                offset = nxt
+                continue
+            if incomplete:
+                truncated = True
+                next_offset = offset
+                break
+            if payload.get("truncated") and not cursor_done:
+                truncated = True
+                next_offset = None
+                break
+            next_offset = None
+            break
+        else:
+            truncated = True
+            next_offset = offset
+
+        if first_failed or not chunks:
+            continue
+        rec: Dict[str, Any] = {
+            "address": g_hex,
+            "ida_address": ida_addr,
+            "name": item.get("name", ""),
+            "code": "\n".join(chunks),
+            "truncated": truncated,
+        }
+        if download_url:
+            rec["download_url"] = download_url
+        if next_offset is not None:
+            rec["next_offset"] = next_offset
+        if total_lines is not None:
+            rec["total_lines"] = total_lines
+        out.append(rec)
+    return out
+
+
+def compare_ghidra_ida(ghidra: Dict[str, Any], ida_data: Dict[str, Any]) -> Dict[str, Any]:
+    """Compare Ghidra and IDA function sets aligned to Ghidra's image base."""
+    corr = ida_data.get("correlation") or {}
+    if not ida_data.get("enabled") or not corr:
+        return {}
+    g_base = corr.get("ghidra_image_base")
+    i_base = corr.get("ida_image_base")
+    if not g_base or not i_base:
+        return {}
+
+    def _addr_hex(raw: Any) -> str:
+        text = str(raw or "").strip()
+        if not text or "::" in text:
+            return ""
+        if ":" in text:
+            space, rest = text.split(":", 1)
+            if space.strip().lower() != "ram":
+                return ""
+            text = rest.strip()
+        if ":" in text:
+            return ""
+        candidate = text[2:] if text.lower().startswith("0x") else text
+        try:
+            return format(int(candidate, 16), "x")
+        except ValueError:
+            return ""
+
+    ghidra_addresses: Dict[str, Dict[str, Any]] = {}
+    for function in ghidra.get("functions") or []:
+        address = _addr_hex(function.get("address"))
+        if address:
+            ghidra_addresses[address] = function
+
+    ida_addresses: Dict[str, Dict[str, Any]] = {}
+    for function in ida_data.get("functions") or []:
+        if not isinstance(function, dict):
+            continue
+        raw_addr = function.get("addr") if function.get("addr") is not None else function.get("address")
+        if raw_addr in (None, ""):
+            continue
+        try:
+            translated = ida_helper.ida_to_ghidra_address(raw_addr, i_base, g_base)
+        except ida_helper.IDAError:
+            continue
+        address = _hex(translated)
+        if address:
+            ida_addresses[address] = function
+
+    both = sorted(set(ghidra_addresses) & set(ida_addresses))
+    only_ghidra = sorted(set(ghidra_addresses) - set(ida_addresses))
+    only_ida = sorted(set(ida_addresses) - set(ghidra_addresses))
+
+    def describe(addresses: List[str], source: Dict[str, Dict[str, Any]]) -> List[Dict[str, Any]]:
+        return [
+            {"address": address, "name": str((source.get(address) or {}).get("name", ""))}
+            for address in addresses[:60]
+        ]
+
+    return {
+        "both_count": len(both),
+        "only_ghidra_count": len(only_ghidra),
+        "only_ida_count": len(only_ida),
+        "ghidra_reported": len(ghidra_addresses),
+        "ida_reported": len(ida_addresses),
+        "only_ghidra": describe(only_ghidra, ghidra_addresses),
+        "only_ida": describe(only_ida, ida_addresses),
+    }
 
 
 def decompile_top(client: GhidraHTTPClient, addresses: List[str],
@@ -282,9 +630,20 @@ def compare_tools(ghidra: Dict[str, Any], kuna_data: Dict[str, Any]) -> Dict[str
     a fact about the two tools rather than about the binary - and it is the
     fastest way to see where the two decompilers disagree.
     """
+    def _addr_hex(raw: Any) -> str:
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        if ":" in text:
+            space, rest = text.split(":", 1)
+            if space.strip().lower() != "ram":
+                return ""
+            text = rest.strip()
+        return _hex(text)
+
     ghidra_addresses: Dict[str, Dict[str, Any]] = {}
     for function in ghidra.get("functions") or []:
-        address = _hex(function.get("address"))
+        address = _addr_hex(function.get("address"))
         if address:
             ghidra_addresses[address] = function
     kuna_addresses = kuna_functions_by_address(kuna_data.get("index") or [])
@@ -641,6 +1000,16 @@ def build_report(request: ReportRequest, progress: Any = None) -> Dict[str, Any]
             "kuna_code": kuna_code,
             "annotations": build_annotations(binary, ghidra.get("program") or {}, chosen),
         }
+        if request.with_ida:
+            with step("reading second opinion from IDA Pro"):
+                ida_data = collect_ida(ghidra, request)
+            ida_code = collect_ida_code(ida_data, chosen, request.max_decompile)
+            report["ida"] = {
+                key: value for key, value in ida_data.items()
+                if key not in ("_client", "functions")
+            }
+            report["ida_code"] = ida_code
+            report["ida_comparison"] = compare_ghidra_ida(ghidra, ida_data)
         return report
     finally:
         if started and runner is not None and not request.keep:
@@ -820,6 +1189,70 @@ def render_markdown(report: Dict[str, Any]) -> str:
             out.append("```c")
             out.append(str(item.get("code", "")).rstrip())
             out.append("```\n")
+
+    ida_data = report.get("ida")
+    if isinstance(ida_data, dict):
+        out.append("## What IDA Pro found\n")
+        if ida_data.get("enabled"):
+            corr = ida_data.get("correlation") or {}
+            health = ida_data.get("health") or {}
+            out.append(markdown_table(
+                ["What", "Value"],
+                [
+                    ["Endpoint", ida_data.get("endpoint", "")],
+                    ["Functions reported", ida_data.get("function_total", 0)],
+                    ["Hex-Rays ready", "yes" if health.get("hexrays_ready") else "no"],
+                    ["IDA image base", corr.get("ida_image_base", "")],
+                    ["Image base delta", corr.get("delta", "0x0")],
+                ],
+            ))
+            if ida_data.get("functions_truncated"):
+                extra = []
+                if ida_data.get("functions_next_offset") is not None:
+                    extra.append(f"next_offset={ida_data['functions_next_offset']}")
+                if ida_data.get("functions_download_url"):
+                    extra.append(f"download={ida_data['functions_download_url']}")
+                suffix = f" ({', '.join(extra)})" if extra else ""
+                out.append(f"_IDA function listing was truncated{suffix}; comparison covers only the fetched subset._\n")
+        else:
+            out.append("_IDA Pro was not attached._\n")
+            for error in (ida_data.get("errors") or []):
+                out.append(f"- {error}")
+            out.append("")
+
+        ida_comp = report.get("ida_comparison") or {}
+        if ida_comp:
+            out.append("## Ghidra vs IDA Pro\n")
+            out.append(markdown_table(
+                ["", "Ghidra", "IDA Pro"],
+                [
+                    ["Functions reported", ida_comp.get("ghidra_reported", 0),
+                     ida_comp.get("ida_reported", 0)],
+                    ["Seen by both", ida_comp.get("both_count", 0), ""],
+                    ["Seen by this one only", ida_comp.get("only_ghidra_count", 0),
+                     ida_comp.get("only_ida_count", 0)],
+                ],
+            ))
+
+        ida_code = report.get("ida_code") or []
+        if ida_code:
+            out.append("## What Hex-Rays recovered\n")
+            for item in ida_code:
+                out.append(
+                    f"### {item.get('name') or item.get('address')} "
+                    f"(`{item.get('address')}` / IDA `{item.get('ida_address')}`)\n"
+                )
+                if item.get("truncated"):
+                    details = []
+                    if item.get("next_offset") is not None:
+                        details.append(f"next_offset={item['next_offset']}")
+                    if item.get("download_url"):
+                        details.append(f"download={item['download_url']}")
+                    detail_suffix = f" ({', '.join(details)})" if details else ""
+                    out.append(f"> **Warning:** Hex-Rays decompilation is truncated (partial output){detail_suffix}.\n")
+                out.append("```c")
+                out.append(str(item.get("code", "")).rstrip())
+                out.append("```\n")
 
     annotations = (report.get("annotations") or {}).get("annotations") or []
     if annotations:

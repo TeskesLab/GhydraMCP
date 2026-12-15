@@ -98,7 +98,7 @@ Two things shape it:
   (the MCP test suite drives the bridge this way); the default stays text.
 
 A tool with no `FORMATTERS` entry degrades to `"Done"` — which is why the suite
-asserts that every one of the 134 tools has a formatter.
+asserts that every one of the 157 tools has a formatter.
 
 ---
 

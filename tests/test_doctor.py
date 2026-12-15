@@ -175,10 +175,12 @@ class ReportTests(unittest.TestCase):
                                                            return_value=doctor.Check("kuna", doctor.STATUS_OK, "k")):
                                         with mock.patch.object(doctor, "check_x64dbg",
                                                                return_value=doctor.Check("x64dbg", doctor.STATUS_OK, "x")):
-                                            report = doctor.run_checks(GhidraConfig())
+                                            with mock.patch.object(doctor, "check_ida",
+                                                                   return_value=doctor.Check("ida", doctor.STATUS_OK, "i")):
+                                                report = doctor.run_checks(GhidraConfig())
         names = [check.name for check in report.checks]
         self.assertEqual(sorted(names, key=doctor.CHECK_ORDER.index), names)
-        self.assertEqual(9, len(names))
+        self.assertEqual(10, len(names))
 
     def test_every_finding_the_doctor_builds_carries_a_hint(self):
         """A finding without a way out is a dead end, and the doctor promises
@@ -187,6 +189,7 @@ class ReportTests(unittest.TestCase):
             lambda: doctor.check_api("127.0.0.1", 8192),
             lambda: doctor.check_config(GhidraConfig()),
             lambda: doctor.check_kuna(GhidraConfig()),
+            lambda: doctor.check_ida(GhidraConfig()),
         )
         with mock.patch("ghydra.doctor.api_answers", return_value=False):
             with mock.patch("ghydra.launcher.find_ghidra_home",
@@ -218,6 +221,18 @@ class ReportTests(unittest.TestCase):
         report.add(doctor.Check("port", doctor.STATUS_OK, "free"))
         self.assertEqual(1, len(report.failures))
         self.assertEqual(1, len(report.warnings))
+
+    def test_check_ida_reports_offline_idalib_readiness(self):
+        with mock.patch("ghydra.ida.resolve_config", return_value={"enabled": True, "allow_remote": False, "allow_unsafe": False}), \
+                mock.patch("ghydra.ida.discover_instances", return_value=[]):
+            with mock.patch("ghydra.ida.check_idalib_available", return_value={"available": True, "python": "/opt/ida/python3", "detail": "idapro installed"}):
+                chk_ok = doctor.check_ida(GhidraConfig())
+                self.assertEqual(doctor.STATUS_OK, chk_ok.status)
+                self.assertIn("offline idalib backend ready", chk_ok.detail)
+
+            with mock.patch("ghydra.ida.check_idalib_available", return_value={"available": False, "python": "/opt/ida/python3", "detail": "idapro module not found"}):
+                chk_warn = doctor.check_ida(GhidraConfig())
+                self.assertEqual(doctor.STATUS_WARN, chk_warn.status)
 
 
 if __name__ == "__main__":

@@ -405,6 +405,60 @@ def egm_contract_problems() -> list:
     return problems
 
 
+# ------------------------------------------------------------ surface coverage
+#: A declared route, with its path parameters kept for the coverage check.
+ROUTE_PATH = re.compile(r'\bapp\.(?:get|post|put|patch|delete)\("([^"]+)"')
+
+
+def _route_pattern(route: str) -> str:
+    """Match a route even when the doc spells a parameter with another name."""
+    parts = re.split(r"(\{[^}]+\})", route)
+    return "".join(r"\{[^}]+\}" if p.startswith("{") else re.escape(p)
+                   for p in parts)
+
+
+def route_coverage_problems() -> list:
+    """Every route the Java resources declare has a line in the HTTP reference."""
+    document = os.path.join(ROOT, "docs", "GHIDRA_HTTP_API.md")
+    if not os.path.exists(document):
+        return ["docs/GHIDRA_HTTP_API.md is missing"]
+    with open(document, encoding="utf-8") as handle:
+        text = handle.read()
+    problems = []
+    for path in sorted(RESOURCES.glob("*.java")):
+        for route in ROUTE_PATH.findall(path.read_text(encoding="utf-8")):
+            if not re.search(_route_pattern(route), text):
+                problems.append(f"GHIDRA_HTTP_API.md does not document '{route}' "
+                                f"({path.name})")
+    return problems
+
+
+def cli_coverage_problems() -> list:
+    """Every command in the click tree has a line in the CLI reference."""
+    document = os.path.join(ROOT, "docs", "GHYDRA_CLI.md")
+    if not os.path.exists(document):
+        return ["docs/GHYDRA_CLI.md is missing"]
+    with open(document, encoding="utf-8") as handle:
+        text = handle.read()
+    sys.path.insert(0, ROOT)
+    try:
+        from ghydra.cli.main import cli  # noqa: PLC0415 - guard, not a runtime import
+    except Exception as failure:  # noqa: BLE001 - report, do not crash
+        return [f"cannot read the CLI tree: {failure}"]
+    problems = []
+    for group_name, group in cli.commands.items():
+        subcommands = getattr(group, "commands", None)
+        paths = ([f"ghydra {group_name}"] if not subcommands else
+                 [f"ghydra {group_name} {name}" for name in subcommands])
+        for path in paths:
+            plain = path.removeprefix("ghydra ")
+            spaced = path.replace("-", " ")
+            variants = (path, plain, spaced, spaced.removeprefix("ghydra "))
+            if not any(variant in text for variant in variants):
+                problems.append(f"GHYDRA_CLI.md does not mention '{path}'")
+    return sorted(problems)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--report", action="store_true", help="print the counts")
@@ -432,6 +486,8 @@ def main() -> int:
     problems.extend(x64dbg_vocabulary_problems())
     problems.extend(runner_flags_problems())
     problems.extend(egm_contract_problems())
+    problems.extend(route_coverage_problems())
+    problems.extend(cli_coverage_problems())
     if not version_copy_ok():
         problems.append(
             "ghydra/x64dbg.py must use __version__ (scripts/version.py's sixth copy)")

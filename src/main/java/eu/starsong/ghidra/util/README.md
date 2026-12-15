@@ -4,6 +4,9 @@
 Core infrastructure for Swing EDT read isolation (`GhidraSwing`), shared `DecompilerCache`, `ProgramCache`, `PagedCollector`, `TransactionHelper`, and program/datatype utilities.
 
 ## Interface
+<details>
+<summary>Expand interface (14 items)</summary>
+
 - public final class DataFlowUtil; public static Map<String, Object> analyzeReferenceFlow(Program, Address, String, int) [DataFlowUtil.java:DataFlowUtil, analyzeReferenceFlow]
 - public class DecompilerCache implements DomainObjectListener; public DecompilerCache(); public static DecompilerCache shared(); public DecompileResults getDecompileResults(Program, Function, int); public DecompileResults getDecompileResults(Program, Function, int, String, TaskMonitor); public String getDefaultStyle(); public void invalidate(Address); public void dispose(); public void domainObjectChanged(DomainObjectChangedEvent) [DecompilerCache.java:DecompilerCache, shared, getDecompileResults, getDefaultStyle, invalidate, dispose, domainObjectChanged]
 - @FunctionalInterface public interface GhidraSupplier<T> { T get() throws Exception; } [GhidraSupplier.java:GhidraSupplier]
@@ -19,7 +22,12 @@ Core infrastructure for Swing EDT read isolation (`GhidraSwing`), shared `Decomp
 - static boolean isClientFacing(Throwable failure) [TransactionHelper.java:isClientFacing]
 - public static class TransactionException extends RuntimeException with constructors TransactionException(String) and TransactionException(String, Throwable) [TransactionHelper.java:TransactionException]
 
+</details>
+
 ## Invariants
+<details>
+<summary>Expand invariants (18 items)</summary>
+
 - DataFlowUtil.analyzeReferenceFlow executes its entire reference-iterator BFS inside GhidraSwing.runRead, traverses outgoing references only when direction equals "forward" (incoming otherwise), visits each address string at most once, enqueues only non-null memory addresses, and stops when the queue empties or stepIndex reaches maxSteps [DataFlowUtil.java:analyzeReferenceFlow, doAnalyzeReferenceFlow]
 - DecompilerCache stores at most MAX_ENTRIES = 50 LRU entries keyed by CacheKey(Address entry, String style), serializes program checks/cache lookups/decompiles under ReentrantLock decompLock (never inside GhidraSwing.runRead), keeps syntax tree enabled (toggleSyntaxTree(true)), caches only completed non-timed-out non-cancelled results, and clears on any domainObjectChanged event or program switch [DecompilerCache.java:MAX_ENTRIES, CacheKey, decompLock, getDecompileResults, applyOptions, domainObjectChanged, ensureProgram]
 - DecompilerCache.applyOptions throws IllegalArgumentException for unknown simplification styles (propagated out of getDecompileResults), and restores defaultStyle when style is null or empty [DecompilerCache.java:applyOptions, getDecompileResults]
@@ -39,7 +47,12 @@ Core infrastructure for Swing EDT read isolation (`GhidraSwing`), shared `Decomp
 - Rethrows ConnectionException, RepositoryException, IllegalArgumentException, GhydraServer.{NotFoundException,BadRequestException,ConflictException,HeadlessException}, GhidraContext.NoProgramException, ProjectService.NoProjectException, and IncompatibleGhidraBuildException unwrapped so Javalin exception mappers preserve their status codes [TransactionHelper.java:isClientFacing, executeInTransaction]
 - Wraps LinkageError and other JVM Error instances into IncompatibleGhidraBuildException, and wraps other failures in TransactionException (unchecked RuntimeException) [TransactionHelper.java:executeInTransaction, TransactionException]
 
+</details>
+
 ## Side Effects
+<details>
+<summary>Expand side effects (10 items)</summary>
+
 - DataFlowUtil.analyzeReferenceFlow dispatches DB traversal onto the Swing EDT via GhidraSwing.runRead [DataFlowUtil.java:analyzeReferenceFlow]
 - DecompilerCache registers/removes itself as a DomainObjectListener on Program, creates/opens/configures/disposes DecompInterface, mutates its in-memory LRU cache, and logs errors/warnings via Msg.error/Msg.warn [DecompilerCache.java:ensureProgram, ensureDecompiler, disposeDecompiler, getDecompileResults]
 - GhidraSwing dispatches runnables onto the Swing EDT via SwingUtilities.invokeLater and Swing.runNow, and sets the current thread's interrupt flag when catching InterruptedException in runNow [GhidraSwing.java:runNow, runUninterruptibly]
@@ -50,6 +63,8 @@ Core infrastructure for Swing EDT read isolation (`GhidraSwing`), shared `Decomp
 - Reads JVM system property ghidra.mcp.write.timeout at class initialization [TransactionHelper.java:EDT_TIMEOUT_SECONDS]
 - Starts and ends (commits or rolls back) a Ghidra Program DB transaction on the EDT and executes ManagedProgramGuard.validateMutation(program) and caller-supplied operation [TransactionHelper.java:executeInTransaction]
 - Logs errors via ghidra.util.Msg.error when transaction execution fails or is explicitly aborted [TransactionHelper.java:executeInTransaction]
+
+</details>
 
 ## Verification
 - Run: `mvn test`

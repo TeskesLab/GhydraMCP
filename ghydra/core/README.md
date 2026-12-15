@@ -4,6 +4,9 @@
 Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py`) covering analysis, BSim comparison, evidence, fleet, missions, runbooks, taint, tasks, and telemetry.
 
 ## Interface
+<details>
+<summary>Expand interface (75 items)</summary>
+
 - [ghydra/core/bsim_compare.py:BSimComparisonError] Exception (ValueError subclass) with `.code` (default 'BSIM_COMPARISON_INVALID')
 - [ghydra/core/bsim_compare.py:compare_match] compare_match(selection, target, reference) -> Dict[str, Any] non-mutating BSim comparison report
 - [ghydra/core/bsim_compare.py:render_comparison] render_comparison(result) -> str human-readable comparison renderer
@@ -34,6 +37,29 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/fleet.py:merge_answers] merge_answers(seen: List[Dict[str, Any]], kind: str, target: Optional[str], unreachable: Optional[List[Dict[str, Any]]] = None) -> Dict[str, Any]
 - [ghydra/core/hints.py:HINT_PATTERNS] Dict mapping 'source', 'sink', 'address', 'function' to regex patterns
 - [ghydra/core/hints.py:parse_goal] parse_goal(goal: Any) -> Dict[str, str]
+- [ghydra/core/ida_sync.py:SYNC_DIRECTIONS] Tuple of supported bidirectional IDA/Ghidra sync directions ('ghidra-to-ida', 'ida-to-ghidra')
+- [ghydra/core/ida_sync.py:MAX_EXPORT_STEM_LEN] Constant MAX_EXPORT_STEM_LEN = 120 bounding exported .c/.asm filename stems
+- [ghydra/core/ida_sync.py:WINDOWS_RESERVED_STEMS] Tuple of Windows DOS device basenames prefixed with fn_ during export stem sanitization
+- [ghydra/core/ida_sync.py:IDALIB_EXPORT_SCRIPT] Standalone idalib worker script embedded in the bridge by gen_core.py
+- [ghydra/core/ida_sync.py:is_generic_name] is_generic_name(name: Any) -> bool detecting placeholder FUN_/sub_/LAB_/loc_/j_sub_/nullsub_ symbols
+- [ghydra/core/ida_sync.py:safe_function_slug] safe_function_slug(name: str, addr: str = "", max_len: int = MAX_EXPORT_STEM_LEN) -> str sanitizing and bounding filename stems
+- [ghydra/core/ida_sync.py:allocate_unique_slug] allocate_unique_slug(name: str, addr: str, seen_slugs: set, max_len: int = MAX_EXPORT_STEM_LEN) -> str allocating case-insensitively unique bounded stems
+- [ghydra/core/ida_sync.py:parse_ea] parse_ea(value: Any) -> Optional[int]
+- [ghydra/core/ida_sync.py:normalize_binary_path] normalize_binary_path(path: Any) -> str cross-platform executable path normalizer
+- [ghydra/core/ida_sync.py:format_endpoint_url] format_endpoint_url(host: str, port: int, *, scheme: str = "http", path: str = "/mcp") -> str building URLs with bracketed IPv6 literals
+- [ghydra/core/ida_sync.py:verify_binary_identity] verify_binary_identity(ghidra_info, ida_metadata, ida_health=None) -> Dict[str, Any] validates MD5/SHA-256 or full normalized paths
+- [ghydra/core/ida_sync.py:render_export_readme] render_export_readme(source_binary, md5, backend, records, failed) -> str formats export README markdown
+- [ghydra/core/ida_sync.py:tally_ida_mutations] tally_ida_mutations(kind, payload, expected, *, truncated=False) -> Tuple[List[Dict[str, Any]], int, int] counts per-item applied/failed IDA edits
+- [ghydra/core/ida_sync.py:matched_pairs] matched_pairs(ghidra_functions, ida_functions, ghidra_base, ida_base) -> List[Dict[str, Any]] RVA-aligned function pairs
+- [ghydra/core/ida_sync.py:extract_disasm_entry_comment] extract_disasm_entry_comment(payload) -> str extracts entry comments from disasm responses
+- [ghydra/core/ida_sync.py:next_disasm_offset] next_disasm_offset(payload, current_offset) -> Optional[int] follows disasm cursor pagination
+- [ghydra/core/ida_sync.py:cursor_incomplete] cursor_incomplete(payload, current_offset) -> bool detects cancelled, done=False, or stalled pagination cursors
+- [ghydra/core/ida_sync.py:disasm_comment_hydration_incomplete] disasm_comment_hydration_incomplete(payload) -> bool rejects truncated, error, cancelled, or empty disasm hydration replies
+- [ghydra/core/ida_sync.py:normalize_page_payload] normalize_page_payload(payload, *, item_key='data') -> Dict[str, Any] normalizes direct-page, list-of-pages, result-wrapped, and flat row payloads
+- [ghydra/core/ida_sync.py:export_covers] export_covers(state, functions, *, max_functions=None, include_disasm=False) -> bool checks export cache coverage
+- [ghydra/core/ida_sync.py:select_filtered_functions] select_filtered_functions(candidates, wanted, limit) -> List[Dict[str, Any]] resolves exact targets before unambiguous case-insensitive fallbacks
+- [ghydra/core/ida_sync.py:resolve_export_record] resolve_export_record(records, query) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]] resolves exact names/addresses before unambiguous case-insensitive fallbacks
+- [ghydra/core/ida_sync.py:plan_sync] plan_sync(direction, ghidra_functions, ida_functions, ghidra_base, ida_base, *, include_comments=True, include_signatures=False, overwrite_named=False) -> Dict[str, Any]
 - [ghydra/core/mission.py:MISSION_VERSION] Version integer constant (1) and defaults DEFAULT_CALLS (60), DEFAULT_TOKENS (200_000), DEFAULT_SECONDS (900)
 - [ghydra/core/mission.py:ERROR_NO_PROGRAM] Error code constants ERROR_NO_PROGRAM, ERROR_BUDGET, ERROR_BAD_FILE and status constants STATUS_OPEN, STATUS_VERIFIED, STATUS_UNVERIFIED, STATUS_UNKNOWN
 - [ghydra/core/mission.py:tokens_of] tokens_of(payload: Any) -> int
@@ -57,7 +83,12 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/telemetry.py:recommendations] recommendations(entries: List[Dict[str, Any]]) -> List[str]
 - [ghydra/core/telemetry.py:summarize] summarize(entries: List[Dict[str, Any]], days: int = 7, path: str = "") -> Dict[str, Any]
 
+</details>
+
 ## Invariants
+<details>
+<summary>Expand invariants (34 items)</summary>
+
 - [ghydra/core/__init__.py:module] Core package modules must remain pure functions with no I/O, network calls, or caller-managed global state so scripts/gen_core.py can embed copies in bridge_mcp_hydra.py
 - [ghydra/core/bsim_compare.py:compare_match] Raises BSimComparisonError('BSIM_COMPARISON_INVALID') unless selection/target/reference are dicts containing dict selection.match, selection.target, reference.snapshot, and dict program/function on both target and snapshot
 - [ghydra/core/bsim_compare.py:compare_match,_bsim_md5,_bsim_address,_bsim_same_address] Raises BSimComparisonError('BSIM_IDENTITY_MISMATCH') unless match_id is non-empty str matching selection, reference, and selection.match; reference.identity_verified is True; 32-hex MD5s match on reference and target; target/reference function addresses match in offset and compatible space; and target.modification and selection.target.modification are equal non-bool ints
@@ -73,6 +104,11 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/fleet.py:program_identity_of] Returns the first non-blank stripped string among IDENTITY_FIELDS in a dict, or '' if non-dict or none found
 - [ghydra/core/fleet.py:merge_answers] Skips entries without truthy identity; groups by identity preserving first-seen order; records disagreements when subsequent ports for the same identity differ on answer.get('present'); result['ok'] is True only when both partial and unreachable are empty
 - [ghydra/core/hints.py:parse_goal] Performs case-insensitive first-match regex extraction per key in HINT_PATTERNS without raising on None/non-string inputs
+- [ghydra/core/ida_sync.py:plan_sync] Aligns Ghidra and IDA functions by RVA (address - base), skips external/overlay/non-image spaces and colliding RVAs via parse_ea_with_space(), validates direction in SYNC_DIRECTIONS and numeric base addresses, skips generic source placeholders, optionally syncs C signatures when include_signatures=True, records non-generic destination mismatches and unhydrated destination annotations (when overwrite_named=False) as conflicts without planning writes, and never performs I/O
+- [ghydra/core/ida_sync.py:export_covers] Requires c_complete not be False, requires include_disasm coverage when requested, checks exact case-sensitive name or address subset inclusion when filtered, and checks complete flag or (max_functions >= requested limit and functions >= requested limit) when unfiltered
+- [ghydra/core/ida_sync.py:verify_binary_identity] Compares valid non-zero MD5/SHA-256 first and otherwise compares full normalized absolute paths (no bare filename fallback) via normalize_binary_path(), rejecting mismatches with IDA_NOT_SAME_BINARY
+- [ghydra/core/ida_sync.py:tally_ida_mutations] Counts actual per-item error/ok entries and reconciles summary.ok/summary.failed (preserving ok=0); when truncated=True, unverified outcomes are treated as failed rather than assuming full-batch success on RPC 200
+- [ghydra/core/ida_sync.py:disasm_comment_hydration_incomplete,normalize_page_payload] disasm_comment_hydration_incomplete returns True unless payload is a non-truncated, error-free, non-cancelled dict with an explicit comment or non-empty valid lines; normalize_page_payload normalizes page dicts, result wrappers (including error), and flat record lists without double-unwrapping row dicts or mistaking nullable fields for page envelopes
 - [ghydra/core/mission.py:tokens_of] Estimates tokens as max(1, len(text) // 4) so non-None/empty payloads never count as 0 tokens
 - [ghydra/core/mission.py:budget_exhausted] Checks limits strictly in order: calls >= max_calls, tokens >= max_tokens, then elapsed >= max_seconds (when max_seconds is not None)
 - [ghydra/core/mission.py:budget_row] Includes 'max_seconds' in the returned dict only when max_seconds is not None; rounds 'seconds' to 1 decimal place
@@ -87,6 +123,8 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/telemetry.py:filter_recent] Clamps days window to at least 1 day (max(1, int(days)) * 86400) before cutoff comparison
 - [ghydra/core/telemetry.py:recommendations] Emits at most 5 recommendations; triggers composed-tool suggestions at >= 4 calls (inspection, listing, functions_decompile) and slow-tool warnings for successful calls >= 500 ms (top 3 slowest)
 - [ghydra/core/telemetry.py:summarize] Returns at most the top 25 tools sorted by descending call count and sets report['message'] when entries is empty
+
+</details>
 
 ## Side Effects
 - None

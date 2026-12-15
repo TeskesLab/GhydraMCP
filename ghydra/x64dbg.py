@@ -277,6 +277,11 @@ def restore_types(schema: Optional[dict], arguments: Optional[dict]) -> dict:
         if not isinstance(declared, dict):
             continue
         kind = declared.get("type")
+        if not kind:
+            for branch in declared.get("anyOf") or declared.get("oneOf") or ():
+                if isinstance(branch, dict) and branch.get("type") and branch.get("type") != "null":
+                    kind = branch.get("type")
+                    break
         if kind == "integer":
             try:
                 restored[field] = int(value, 0)

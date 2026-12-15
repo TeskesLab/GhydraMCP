@@ -17,6 +17,10 @@
 - [12. Run it where you do not trust the binary](#12-run-it-where-you-do-not-trust-the-binary)
 - [The shape every recipe follows](#the-shape-every-recipe-follows)
 - [13. An illustrative assistant session](#13-an-illustrative-assistant-session)
+- [14. Recompile a function and review what changed](#14-recompile-a-function-and-review-what-changed)
+- [15. Decompile a long function without holding a request open](#15-decompile-a-long-function-without-holding-a-request-open)
+- [16. Search, apply a batch of edits, and take them back](#16-search-apply-a-batch-of-edits-and-take-them-back)
+- [17. Ask what struct a function is using](#17-ask-what-struct-a-function-is-using)
 
 <!-- /toc -->
 
@@ -311,3 +315,79 @@ address itself need not be mapped in the live process. Confirm the debugger's
 listed breakpoint rather than assuming the translation succeeded. See
 [the x64dbg address model](GHYDRA_X64DBG.md#the-address-model) for matching and
 failure rules.
+
+---
+
+## 14. Recompile a function and review what changed
+
+```bash
+ghydra functions decompile --address 0x401000 --with-addresses
+ghydra functions patch --address 0x401000 --assembly $'mov eax, 1\nret'          # preview only
+ghydra functions patch --address 0x401000 --assembly $'mov eax, 1\nret' --apply  # writes bytes
+ghydra functions snapshot --address 0x401000
+ghydra functions diff --address 0x401000 --context 10
+```
+
+`--with-addresses` shows which instruction backs each decompiled line, so the
+assembly you write replaces the one you meant. `patch` answers with the bytes
+before and after; `snapshot` stores the decompilation with its SHA-256 and `diff`
+compares a later decompilation against it.
+
+**Trap:** `patch` previews by default — only `--apply` writes. `--assembly` takes
+one instruction per line, and `diff` needs a snapshot first (`SNAPSHOT_NOT_FOUND`
+otherwise). A function the decompiler cannot handle answers `DECOMPILE_FAILED`.
+
+---
+
+## 15. Decompile a long function without holding a request open
+
+```bash
+ghydra functions decompile-job --address 0x401000   # 202 + job id
+ghydra functions job-status --job-id 42             # running | cancelling | done | failed
+ghydra functions job-cancel --job-id 42             # asks the job to stop
+```
+
+The decompilation runs on the server, so the client can poll and do other work
+while it finishes.
+
+**Trap:** `job-cancel` is a request, not an interrupt; poll until the state is
+`done` or `failed` before trusting the result. A cancelled job's partial output
+is not a decompilation.
+
+---
+
+## 16. Search, apply a batch of edits, and take them back
+
+```bash
+ghydra search query "malloc"
+ghydra search query "http" --kind strings
+ghydra batch run --file ops.json
+ghydra program undo-state
+ghydra program undo --steps 1
+ghydra program redo
+```
+
+`search` ranks exact names before prefixes and substrings across functions,
+symbols, strings, comments and bytes; the answer says how many hits each kind
+contributed. `batch run` applies many edits, by default in **one transaction**,
+and `undo-state` lists the transaction names that can be taken back.
+
+**Trap:** with `--no-stop-on-error`, every operation runs in its own transaction,
+so one `undo` takes back one operation, not the whole batch. Always read
+`undo-state` before assuming how many steps a rollback needs — and a search hit
+is a place to look, not proof that the value is used.
+
+---
+
+## 17. Ask what struct a function is using
+
+```bash
+ghydra functions struct-suggestions --address 0x401000
+```
+
+The answer groups the decompiler's memory accesses by base pointer and shows the
+layout they suggest — useful when a function keeps reading offsets from one
+register that has no data type yet.
+
+**Trap:** this is a hypothesis from the accesses, not proof that a struct of
+that shape exists. A function the decompiler could not decompile answers `404`.

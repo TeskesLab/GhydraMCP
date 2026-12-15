@@ -4,6 +4,9 @@
 Service layer owning EDT read boundaries, `TransactionHelper` write transactions, decompilation, patching, BSim, and repository operations.
 
 ## Interface
+<details>
+<summary>Expand interface (86 items)</summary>
+
 - public class AnalysisService with constructors AnalysisService() and AnalysisService(FunctionService, XrefService) [AnalysisService.java:AnalysisService]
 - public record CallGraphResult(Map<String, Object> data, String entryPoint) [AnalysisService.java:CallGraphResult]
 - public CallGraphResult callGraph(Program, boolean byAddress, String lookup, int depth, String direction) [AnalysisService.java:callGraph]
@@ -91,7 +94,12 @@ Service layer owning EDT read boundaries, `TransactionHelper` write transactions
 - VariableService: public class with constructors VariableService() and VariableService(DecompilerService), record Page(List<VariableDto> results, boolean hasMore, int totalEstimate), and methods list(Program, String, boolean, int, int) and list(Program, String, boolean, String, int, int) [VariableService.java:VariableService,Page,list]
 - XrefService: public class with getReferencesTo(Program, String), getReferencesFrom(Program, String), getReferences(Program, String, String, String, int), countReferences(Program, String, String, String, int), getCallsTo(Program, String), getCallsFrom(Program, String), record NameReferences(List<SymbolDto> symbols, List<XrefDto> references, int total), getReferencesToName(Program, String, int, int), and getCallsFromFunction(Program, Function) [XrefService.java:XrefService,getReferencesTo,getReferencesFrom,getReferences,countReferences,getCallsTo,getCallsFrom,NameReferences,getReferencesToName,getCallsFromFunction]
 
+</details>
+
 ## Invariants
+<details>
+<summary>Expand invariants (111 items)</summary>
+
 - All DB reads and DTO construction in AnalysisService run inside GhidraSwing.runRead(...) on the Swing EDT [AnalysisService.java:callGraph,callers,callees,callPath]
 - callPath clamps maxDepth to [1, MAX_CALL_PATH_DEPTH=16], bounds BFS visited nodes at MAX_CALL_PATH_NODES=5000, and caps path reconstruction loop at 1024 iterations [AnalysisService.java:callPath,buildPath]
 - resolveFunction requires non-blank ref (throws IllegalArgumentException) and resolves exact entry address, then containing function, then name, throwing NotFoundException("FUNCTION_NOT_FOUND") if absent [AnalysisService.java:resolveFunction]
@@ -204,7 +212,12 @@ Service layer owning EDT read boundaries, `TransactionHelper` write transactions
 - XrefService intersects when both toAddr and fromAddr are non-empty, filters refType case-insensitively by substring, caps countReferences at cap + 1 without building DTOs, filters getCallsTo/From by refType().contains("CALL") vs getCallsFromFunction by ref.getReferenceType().isCall(), and executes ReferenceManager/SymbolTable traversals inside GhidraSwing.runRead(...) [XrefService.java:getReferences,countReferences,matchesType,getCallsTo,getCallsFrom,getCallsFromFunction]
 - XrefService.getReferencesToName splits on last "::" to query symbolTable.getSymbols(simple), requires exact sym.getName(true) match when qualified, deduplicates references by "from->to:type", and builds XrefDto only for deduplicated hits in [max(0, offset), max(0, offset) + max(0, limit)) [XrefService.java:getReferencesToName]
 
+</details>
+
 ## Side Effects
+<details>
+<summary>Expand side effects (52 items)</summary>
+
 - BatchService.run mutates the Ghidra Program (functions, comments, signatures, data labels/types, symbols, structs, memory bytes) inside Ghidra transactions via FunctionService, DataService, StructService, MemoryService, and SymbolService [BatchService.java:run,dispatch]
 - BSimApplyService.apply (when dryRun=false and matched name differs from current name) renames the target Function with SourceType.USER_DEFINED inside TransactionHelper.executeInTransaction [BSimApplyService.java:apply]
 - BSimDatabase.open may create a local H2 database file on disk via CreateDatabase.execute (with DEFAULT_TEMPLATE "medium_nosize") or open a remote/local BSim client connection [BSimDatabase.java:open,create]
@@ -257,6 +270,8 @@ Service layer owning EDT read boundaries, `TransactionHelper` write transactions
 - SymbolService.createLabel creates a SourceType.USER_DEFINED label in SymbolTable via TransactionHelper.executeInTransaction ("Create Label") [SymbolService.java:createLabel]
 - SymbolService.delete removes a symbol via symbol.delete() inside TransactionHelper.executeInTransaction ("Delete Symbol") [SymbolService.java:delete]
 - VariableService.collectLocals invokes decompilerService.getHighFunction(program, function, DECOMPILE_TIMEOUT) in "decompiler" mode and logs via Msg.warn when LOCAL_SCAN_BUDGET is reached before completing the requested page [VariableService.java:collectLocals]
+
+</details>
 
 ## Verification
 - Run: `mvn test`

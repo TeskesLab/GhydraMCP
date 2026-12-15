@@ -46,12 +46,13 @@ def normalize_path(path: Any) -> str:
     case-insensitively (the file system does), a POSIX path does not, both separators
     mean the same thing, and a UNC path keeps its `//`.
     """
-    text = str(path or "").strip()
-    if not text:
+    raw_text = str(path or "").strip()
+    if not raw_text:
         return ""
-    windows = bool(_DRIVE.match(text)) or "\\" in text
-    text = text.replace("\\", "/")
-    prefix = "//" if text.startswith("//") else ""
+    text = raw_text.replace("\\", "/")
+    text = re.sub(r"^/+([A-Za-z]:)", r"\1", text)
+    windows = bool(_DRIVE.match(text)) or "\\" in raw_text
+    prefix = "//" if (text.startswith("//") and not text.startswith("///")) else ""
     body = text[2:] if prefix else text
     body = re.sub(r"/+", "/", body)
     if len(body) > 1:
@@ -82,6 +83,10 @@ class TargetDescriptor:
     module_base: Optional[int] = None
     module_size: Optional[int] = None
     module_path: str = ""
+    md5: str = ""
+    peer_md5: str = ""
+    sha256: str = ""
+    peer_sha256: str = ""
     session: Dict[str, Any] = field(default_factory=dict)
     source: Dict[str, Any] = field(default_factory=dict)
 
@@ -110,23 +115,77 @@ class TargetDescriptor:
             module_base=module_base,
             module_size=_as_int(module.get("size")),
             module_path=str(module.get("path") or ""),
+            md5=str(program.get("executableMD5") or program.get("md5") or ""),
+            peer_md5=str(module.get("md5") or ""),
+            session=dict(session or {}),
+            source=dict(source or {}),
+        )
+
+    @classmethod
+    def from_program_and_ida(cls, program: Dict[str, Any],
+                             ida_metadata: Dict[str, Any],
+                             ida_health: Optional[Dict[str, Any]] = None,
+                             session: Optional[Dict[str, Any]] = None,
+                             source: Optional[Dict[str, Any]] = None):
+        """Build one from Ghidra ``/program`` and IDA Pro MCP metadata/health."""
+        program = program or {}
+        ida_metadata = ida_metadata or {}
+        ida_health = ida_health or {}
+        image_base = _ghidra_int(program.get("imageBase"))
+        if image_base is None:
+            image_base = _ghidra_int(program.get("image_base"))
+        ida_base = _ghidra_int(ida_metadata.get("base"))
+        if ida_base is None:
+            ida_base = _ghidra_int(ida_health.get("imagebase"))
+        return cls(
+            binary=str(program.get("executablePath") or program.get("path") or program.get("name") or ""),
+            arch=str(program.get("language") or program.get("architecture") or ""),
+            image_base=image_base or 0,
+            module_base=ida_base,
+            module_size=_as_int(ida_metadata.get("size")),
+            module_path=str(ida_metadata.get("path") or ida_health.get("input_path") or ""),
+            md5=str(program.get("executableMD5") or program.get("executableMd5") or program.get("md5") or ""),
+            peer_md5=str(ida_metadata.get("md5") or ""),
+            sha256=str(program.get("executableSHA256") or program.get("executableSha256") or program.get("sha256") or ""),
+            peer_sha256=str(ida_metadata.get("sha256") or ""),
             session=dict(session or {}),
             source=dict(source or {}),
         )
 
     # ------------------------------------------------------------------ identity
     def same_binary(self) -> bool:
-        """True when both sides name the same file by the same path.
-
-        A matching *file name* in another directory is not enough: it is a copy, a
-        symlink or a rebuild, and the addresses of one do not describe the other.
-        """
+        """True when both sides agree on MD5, SHA-256, or normalized full path."""
+        g_md5 = self.md5.strip().lower()
+        p_md5 = self.peer_md5.strip().lower()
+        if g_md5 and p_md5:
+            if g_md5 != p_md5:
+                return False
+        g_sha = self.sha256.strip().lower()
+        p_sha = self.peer_sha256.strip().lower()
+        if g_sha and p_sha:
+            return g_sha == p_sha
+        if g_md5 and p_md5:
+            return True
         left = normalize_path(self.binary)
         right = normalize_path(self.module_path)
         return bool(left) and left == right
 
     def identity(self) -> Dict[str, Any]:
-        """What the two paths say about each other, with the reason."""
+        """What the two sides say about binary identity, with the reason."""
+        g_md5 = self.md5.strip().lower()
+        p_md5 = self.peer_md5.strip().lower()
+        g_sha = self.sha256.strip().lower()
+        p_sha = self.peer_sha256.strip().lower()
+        if g_md5 and p_md5 and g_md5 != p_md5:
+            return {"same_binary": False, "match": "different",
+                    "reason": "the two sides report different binary MD5 digests"}
+        if g_sha and p_sha:
+            if g_sha != p_sha:
+                return {"same_binary": False, "match": "different",
+                        "reason": "the two sides report different binary SHA-256 digests"}
+            return {"same_binary": True, "match": "sha256", "reason": None}
+        if g_md5 and p_md5:
+            return {"same_binary": True, "match": "md5", "reason": None}
         left = normalize_path(self.binary)
         right = normalize_path(self.module_path)
         if not left:
@@ -173,7 +232,7 @@ class TargetDescriptor:
     # ------------------------------------------------------------------ the wire
     def as_dict(self) -> Dict[str, Any]:
         """The shape the schema describes; addresses as hex strings."""
-        return {
+        payload = {
             "contract_version": CONTRACT_VERSION,
             "schema": SCHEMA_NAME,
             "binary": self.binary,
@@ -190,6 +249,11 @@ class TargetDescriptor:
             "identity": self.identity(),
             "correlatable": self.correlatable(),
         }
+        if self.md5:
+            payload["md5"] = self.md5.lower()
+        if self.peer_md5:
+            payload["peer_md5"] = self.peer_md5.lower()
+        return payload
 
     # -------------------------------------------------------------- the problems
     def problems(self) -> List[str]:
@@ -287,7 +351,7 @@ def _function(ghidra_client, target: str) -> Tuple[Dict[str, Any], str]:
     text = str(target or "").strip()
     if not text:
         raise TargetError("no function was named", ERROR_NOT_FOUND)
-    candidates = [("address", f"functions/{text}"),
+    candidates = [("address", f"functions/{quote(text, safe='')}"),
                   ("name", f"functions/by-name/{quote(text, safe='')}")]
     for matched_by, endpoint in candidates:
         try:
@@ -536,7 +600,7 @@ def _ghidra_int(value: Any) -> Optional[int]:
     if value is None or isinstance(value, bool):
         return None
     if isinstance(value, int):
-        return value
+        return value if value >= 0 else None
     text = str(value).strip()
     if not text:
         return None
@@ -544,10 +608,15 @@ def _ghidra_int(value: Any) -> Optional[int]:
         # `Address.toString()` prefixes the space only when it is not the default
         # one: `ram:00401000`. The offset is what the arithmetic needs.
         text = text.rsplit(":", 1)[-1].strip()
+    if text.startswith(("-", "+")):
+        return None
     if text.lower().startswith("0x"):
         text = text[2:]
+    if text.startswith(("-", "+")):
+        return None
     try:
-        return int(text, 16)
+        parsed = int(text, 16)
+        return parsed if parsed >= 0 else None
     except ValueError:
         return None
 
@@ -557,13 +626,17 @@ def _ghidra_space(value: Any) -> Optional[str]:
 
     `Address.toString()` prefixes the space only when it is not the default
     one: an ordinary address is `00401000`, an external symbol is
-    `EXTERNAL:00000010`, and a function in another space carries that space's
-    name. **Only the default space is in the image**, so only the default space
-    can be translated into a debugger address.
+    `EXTERNAL:00000010`, an overlay is `overlay::00401000`, and a function in
+    another space carries that space's name. **Only the default space is in the
+    image**, so only the default space can be translated into a debugger
+    address.
     """
     if value is None or isinstance(value, bool):
         return None
     text = str(value).strip()
+    if "::" in text:
+        space = text.split("::", 1)[0].strip()
+        return f"{space}::" if space else None
     if ":" not in text:
         return None
     space = text.rsplit(":", 1)[0].strip()

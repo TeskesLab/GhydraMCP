@@ -1,7 +1,7 @@
 # Ghydra Python Package (`ghydra`)
 
 ## Overview
-Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server, headless runner, evidence/session ledgers, triage, Kuna/x64dbg local drivers, and shared core logic.
+Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server, headless runner, evidence/session ledgers, triage, Kuna/x64dbg/IDA local drivers, and shared core logic.
 
 ## Interface
 ### Child Contracts
@@ -13,6 +13,9 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - [`./utils/README.md`](./utils/README.md) — Output, paging, target parsing, and input validators
 
 ### Local Module Interface
+<details>
+<summary>Expand local module interface (239 items)</summary>
+
 - __version__ = '3.4.0' and __all__ = ['__version__'] [ghydra/__init__.py:__version__]
 - Constants PAGE_LIMIT = 1000, MAX_PAGES = 20, ASSERTION_KINDS ('has_import', 'no_import', 'has_string', 'no_string', 'has_function', 'no_function', 'has_xref_to', 'reaches'), ERROR_BAD_FILE, ERROR_BAD_SPEC, ERROR_UNKNOWN_KIND [ghydra/assertions.py:ASSERTION_KINDS]
 - class AssertionError_(Exception) with .code attribute (default ERROR_BAD_SPEC) [ghydra/assertions.py:AssertionError_]
@@ -35,7 +38,7 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - Constants PAGE_LIMIT = 1000, MAX_PAGES = 20, PROGRAM_FIELDS = core_diff.PROGRAM_FIELDS [ghydra/diff.py:PROGRAM_FIELDS]
 - collect_snapshot(client, include_strings: bool = True), imports_page_names(page), diff_snapshots(a, b), to_text(report) [ghydra/diff.py:collect_snapshot]
 - STATUS_OK = "ok", STATUS_WARN = "warn", STATUS_FAIL = "fail" [ghydra/doctor.py:STATUS_OK], [ghydra/doctor.py:STATUS_WARN], [ghydra/doctor.py:STATUS_FAIL]
-- CHECK_ORDER = ("ghidra", "jdk", "extension", "config", "port", "project", "api", "kuna", "x64dbg") [ghydra/doctor.py:CHECK_ORDER]
+- CHECK_ORDER = ("ghidra", "jdk", "extension", "config", "port", "project", "api", "kuna", "x64dbg", "ida") [ghydra/doctor.py:CHECK_ORDER]
 - @dataclass class Check(name: str, status: str, detail: str, hint: str = "") with .to_dict() [ghydra/doctor.py:Check]
 - @dataclass class Report(checks: List[Check]) with .add(check), properties .failures/.warnings/.ok, and .to_dict() [ghydra/doctor.py:Report]
 - check_ghidra(explicit: str = "") -> Check [ghydra/doctor.py:check_ghidra]
@@ -47,6 +50,7 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - check_api(host: str, port: int) -> Check [ghydra/doctor.py:check_api]
 - check_kuna(config: GhidraConfig) -> Check [ghydra/doctor.py:check_kuna]
 - check_x64dbg(config: GhidraConfig) -> Check [ghydra/doctor.py:check_x64dbg]
+- check_ida(config: GhidraConfig) -> Check [ghydra/doctor.py:check_ida]
 - run_checks(config: Optional[GhidraConfig] = None, host: str = "127.0.0.1", port: int = 8192, ghidra_home: str = "", java_home: str = "", project_dir: str = "") -> Report [ghydra/doctor.py:run_checks]
 - render_text(report: Report) -> str [ghydra/doctor.py:render_text]
 - KINDS = ("function", "string", "xref", "data", "note", "vulnerability", "custom") [ghydra/evidence.py:KINDS]
@@ -104,6 +108,12 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - process_command_line(pid: int) -> str, live_processes() -> List[tuple], process_is_ours(pid: int, marker=SCRIPT_NAME, port=None) -> bool, process_alive(pid: int) -> bool [ghydra/headless.py:process_is_ours]
 - class HeadlessRunner with from_instance(instance), project_exists(), program_in_project(), resolve_java_home(), command(), environment(), start(timeout=DEFAULT_TIMEOUT), wait_ready(timeout=DEFAULT_TIMEOUT), save(), stop(timeout=20) [ghydra/headless.py:HeadlessRunner]
 - status(port: int = DEFAULT_PORT, host: str = "127.0.0.1") -> Dict[str, Any] [ghydra/headless.py:status]
+- Constants DEFAULT_HOST='127.0.0.1', DEFAULT_PORT=13337, ENV_ENABLED='GHYDRA_IDA', ENV_IDALIB_PYTHON='GHYDRA_IDA_PYTHON', EXPORT_META='.ghydra.json', DIGEST_RE, ERROR_CODES (14 IDA_* codes), READ_ONLY_TOOLS, UNSAFE_TOOLS [ghydra/ida.py:DEFAULT_PORT], [ghydra/ida.py:ENV_ENABLED], [ghydra/ida.py:ENV_IDALIB_PYTHON], [ghydra/ida.py:EXPORT_META], [ghydra/ida.py:DIGEST_RE], [ghydra/ida.py:ERROR_CODES], [ghydra/ida.py:READ_ONLY_TOOLS], [ghydra/ida.py:UNSAFE_TOOLS]
+- class IDAError(Exception) with .code (default 'IDA_ERROR') and .details [ghydra/ida.py:IDAError]
+- class Client(host=DEFAULT_HOST, port=DEFAULT_PORT, *, url='', timeout=READ_TIMEOUT, allow_remote=False, allow_unsafe=False) with list_tools(), call_tool(), read_resource(), health(), metadata(), survey(), functions(), decompile(), disasm(), xrefs(), strings(), download_output() [ghydra/ida.py:Client]
+- resolve_config(), check_idalib_available(), require_enabled(), validate_endpoint_url(), discover_instances(), select_instance(), resolve_client(), sync_annotations(), correlate_target(), ida_to_ghidra_address(), ghidra_to_ida_address() [ghydra/ida.py:resolve_config], [ghydra/ida.py:check_idalib_available], [ghydra/ida.py:require_enabled], [ghydra/ida.py:validate_endpoint_url], [ghydra/ida.py:discover_instances], [ghydra/ida.py:select_instance], [ghydra/ida.py:resolve_client], [ghydra/ida.py:sync_annotations], [ghydra/ida.py:correlate_target], [ghydra/ida.py:ida_to_ghidra_address], [ghydra/ida.py:ghidra_to_ida_address]
+- Persistent export helpers: export_root(), export_digest(), export_work_dir(), safe_function_slug(), format_disasm_lines(), write_export_meta(), read_export_meta(), index_records(), export_state(), export_matches(), export_covers(), list_exports(), resolve_export_dir(), read_export(), export_database() [ghydra/ida.py:export_root], [ghydra/ida.py:export_digest], [ghydra/ida.py:export_work_dir], [ghydra/ida.py:format_disasm_lines], [ghydra/ida.py:export_state], [ghydra/ida.py:export_matches], [ghydra/ida.py:export_covers], [ghydra/ida.py:list_exports], [ghydra/ida.py:read_export], [ghydra/ida.py:export_database]
+- Client.rename_functions(items, *, dry_run=False, allow_overwrite=False), Client.set_comments(items), Client.set_types(edits), and Client.export_funcs(addrs, *, fmt='json', fetch_full=True) [ghydra/ida.py:Client.rename_functions], [ghydra/ida.py:Client.set_comments], [ghydra/ida.py:Client.set_types], [ghydra/ida.py:Client.export_funcs]
 - Constants ENV_ENABLED="GHYDRA_KUNA", ENV_PATH="GHYDRA_KUNA_PATH", CONFIG_DIR, CONFIG_FILE, WORK_DIR, DEFAULT_TIMEOUT, MAX_OUTPUT=8*1024*1024, EXPORT_META=".ghydra.json", DIGEST_RE [ghydra/kuna.py:ENV_ENABLED], [ghydra/kuna.py:MAX_OUTPUT], [ghydra/kuna.py:EXPORT_META], [ghydra/kuna.py:DIGEST_RE]
 - class KunaError(Exception) with .code (default "KUNA_ERROR") [ghydra/kuna.py:KunaError]
 - truthy(value: Any) -> bool (re-export of .utils.validators.truthy) [ghydra/kuna.py:truthy]
@@ -118,8 +128,8 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - Extension/settings helpers: user_settings_dir, settings_version_dir, extension_dir, extension_status [ghydra/launcher.py:user_settings_dir], [ghydra/launcher.py:settings_version_dir], [ghydra/launcher.py:extension_dir], [ghydra/launcher.py:extension_status]
 - markdown_table(headers: List[str], rows: List[List[Any]]) -> str [ghydra/markdown.py:markdown_table]
 - Constants TOOL_GROUPS, BRIDGE_NAME = 'bridge_mcp_hydra.py', MASK = '***', GATEWAY_SCRIPT = 'ghydra-gateway' [ghydra/mcpconfig.py:TOOL_GROUPS], [ghydra/mcpconfig.py:BRIDGE_NAME], [ghydra/mcpconfig.py:MASK], [ghydra/mcpconfig.py:GATEWAY_SCRIPT]
-- bridge_path() -> str, parse_groups(groups: Optional[str]) -> List[str], bridge_entry(groups=None, host=None, state_dir=None) -> Dict[str, Any], debugger_entry(settings=None) -> Tuple[Optional[Dict[str, Any]], Optional[str]], gateway_entry(host=None) -> Dict[str, Any] [ghydra/mcpconfig.py:bridge_path], [ghydra/mcpconfig.py:parse_groups], [ghydra/mcpconfig.py:bridge_entry], [ghydra/mcpconfig.py:debugger_entry], [ghydra/mcpconfig.py:gateway_entry]
-- build(groups=None, settings=None, include_debugger=True, gateway=False, host=None, state_dir=None) -> Dict[str, Any], summary(document, include_secrets=False) -> List[str], mask(document) -> Dict[str, Any], write(document, path) -> str [ghydra/mcpconfig.py:build], [ghydra/mcpconfig.py:summary], [ghydra/mcpconfig.py:mask], [ghydra/mcpconfig.py:write]
+- bridge_path() -> str, parse_groups(groups: Optional[str]) -> List[str], bridge_entry(groups=None, host=None, state_dir=None) -> Dict[str, Any], debugger_entry(settings=None) -> Tuple[Optional[Dict[str, Any]], Optional[str]], ida_entry(settings=None) -> Tuple[Optional[Dict[str, Any]], Optional[str]], gateway_entry(host=None) -> Dict[str, Any] [ghydra/mcpconfig.py:bridge_path], [ghydra/mcpconfig.py:parse_groups], [ghydra/mcpconfig.py:bridge_entry], [ghydra/mcpconfig.py:debugger_entry], [ghydra/mcpconfig.py:ida_entry], [ghydra/mcpconfig.py:gateway_entry]
+- build(groups=None, settings=None, include_debugger=True, include_ida=False, ida_settings=None, gateway=False, host=None, state_dir=None) -> Dict[str, Any], summary(document, include_secrets=False) -> List[str], mask(document) -> Dict[str, Any], write(document, path) -> str [ghydra/mcpconfig.py:build], [ghydra/mcpconfig.py:summary], [ghydra/mcpconfig.py:mask], [ghydra/mcpconfig.py:write]
 - Re-exported core constants MISSION_VERSION, DEFAULT_CALLS, DEFAULT_TOKENS, DEFAULT_SECONDS, ERROR_NO_PROGRAM, ERROR_BUDGET, ERROR_BAD_FILE, STATUS_OPEN, STATUS_VERIFIED, STATUS_UNVERIFIED, STATUS_UNKNOWN, HINT_PATTERNS, and tuple STEPS [ghydra/mission.py:MISSION_VERSION], [ghydra/mission.py:HINT_PATTERNS], [ghydra/mission.py:STEPS]
 - mission_dir() -> str, mission_path(mission_id: str) -> str, parse_goal(goal: str) -> Dict[str, Any] [ghydra/mission.py:mission_dir], [ghydra/mission.py:mission_path], [ghydra/mission.py:parse_goal]
 - class Budget(max_calls=DEFAULT_CALLS, max_tokens=DEFAULT_TOKENS, max_seconds=DEFAULT_SECONDS) with exhausted(), spend(endpoint, payload), as_dict() [ghydra/mission.py:Budget]
@@ -130,7 +140,8 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - address_is_local(address: str) -> bool [ghydra/report.py:address_is_local]
 - local_addresses() -> set [ghydra/report.py:local_addresses]
 - class ReportError(Exception) initialized with (message: str, code: str = 'REPORT_ERROR'), exposing .code [ghydra/report.py:ReportError]
-- @dataclass class ReportRequest(binary, output=None, port=8192, host='127.0.0.1', ghidra_home=None, java_home=None, timeout=900, with_kuna=True, with_headless=True, keep=False, max_functions=400, max_strings=300, max_decompile=12, max_annotations=60) [ghydra/report.py:ReportRequest]
+- @dataclass class ReportRequest(binary, output=None, port=8192, host='127.0.0.1', ghidra_home=None, java_home=None, timeout=900, with_kuna=True, with_headless=True, keep=False, max_functions=400, max_strings=300, max_decompile=12, max_annotations=60, with_ida=False, ida_host='', ida_port=0, ida_url='', ida_config=None) [ghydra/report.py:ReportRequest]
+- collect_ida(ghidra, request), collect_ida_code(ida_data, chosen, limit), compare_ghidra_ida(ghidra, ida_data) [ghydra/report.py:collect_ida], [ghydra/report.py:collect_ida_code], [ghydra/report.py:compare_ghidra_ida]
 - collect_ghidra(client: GhidraHTTPClient, request: ReportRequest) -> Dict[str, Any] [ghydra/report.py:collect_ghidra]
 - decompile_top(client: GhidraHTTPClient, addresses: List[str], limit: int) -> List[Dict[str, Any]] [ghydra/report.py:decompile_top]
 - collect_kuna(binary: str, request: ReportRequest) -> Dict[str, Any] [ghydra/report.py:collect_kuna]
@@ -167,7 +178,7 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - Target error codes: ERROR_NO_PROGRAM, ERROR_NOT_LOADED, ERROR_NOT_FOUND, ERROR_NOT_SAME_BINARY, ERROR_BAD_ADDRESS, ERROR_NOT_IN_IMAGE, ERROR_NO_CODE [ghydra/target.py:ERROR_NO_PROGRAM] [ghydra/target.py:ERROR_NOT_LOADED] [ghydra/target.py:ERROR_NOT_FOUND] [ghydra/target.py:ERROR_NOT_SAME_BINARY] [ghydra/target.py:ERROR_BAD_ADDRESS] [ghydra/target.py:ERROR_NOT_IN_IMAGE] [ghydra/target.py:ERROR_NO_CODE]
 - class TargetError(Exception) with __init__(message: str, code: str = "TARGET_ERROR") and .code [ghydra/target.py:TargetError]
 - Path helpers: normalize_path(path: Any) -> str, path_name(path: Any) -> str [ghydra/target.py:normalize_path] [ghydra/target.py:path_name]
-- @dataclass(frozen=True) class TargetDescriptor(binary, arch, image_base, module_base, module_size, module_path, session, source) with from_program_and_module(...), same_binary(), identity(), correlatable(), to_runtime(static_address), to_static(runtime_address), delta(), as_dict(), problems() [ghydra/target.py:TargetDescriptor]
+- @dataclass(frozen=True) class TargetDescriptor(binary, arch, image_base, module_base, module_size, module_path, md5, peer_md5, session, source) with from_program_and_module(...), from_program_and_ida(...), same_binary(), identity(), correlatable(), to_runtime(static_address), to_static(runtime_address), delta(), as_dict(), problems() [ghydra/target.py:TargetDescriptor], [ghydra/target.py:TargetDescriptor.from_program_and_ida]
 - Cross-tool workflow functions: describe(ghidra_client, debugger_client), locate(ghidra_client, target), breakpoint(ghidra_client, debugger_client, target, dry_run=False), decompile(ghidra_client, target, style="normalize"), run_to(ghidra_client, debugger_client, target, timeout_ms=RUN_TO_TIMEOUT_MS, dry_run=False) [ghydra/target.py:describe] [ghydra/target.py:locate] [ghydra/target.py:breakpoint] [ghydra/target.py:decompile] [ghydra/target.py:run_to]
 - Constant MAX_BYTES = core_telemetry.MAX_BYTES [ghydra/telemetry.py:MAX_BYTES]
 - Constant KEEP_LINES = core_telemetry.KEEP_LINES [ghydra/telemetry.py:KEEP_LINES]
@@ -245,7 +256,12 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - Address, module & type helpers: restore_types(schema: Optional[dict], arguments: Optional[dict]) -> dict, parse_int(value: Any) -> Optional[int], normalize_path(path: str) -> str, parse_modules(text: str) -> List[Dict[str, Any]], path_name(path: str) -> str, find_module(modules: List[Dict[str, Any]], binary_path: str) -> Optional[Dict[str, Any]], to_runtime(static_addr: int, image_base: int, module_base: int) -> int, to_static(runtime_addr: int, image_base: int, module_base: int) -> int [ghydra/x64dbg.py:restore_types], [ghydra/x64dbg.py:parse_int], [ghydra/x64dbg.py:normalize_path], [ghydra/x64dbg.py:parse_modules], [ghydra/x64dbg.py:path_name], [ghydra/x64dbg.py:find_module], [ghydra/x64dbg.py:to_runtime], [ghydra/x64dbg.py:to_static]
 - Snapshot & annotation functions: collect_snapshot(client: Client, instruction_count: int = 16) -> Dict[str, Any], render_snapshot(snapshot: Dict[str, Any], title: str = 'x64dbg session') -> str, load_annotations(path: str) -> Dict[str, Any], apply_annotations(client: Client, annotations: Dict[str, Any], mode: str = 'Comment', bookmarks: bool = False, limit: int = 0, passes: int = 2) -> Dict[str, Any] [ghydra/x64dbg.py:collect_snapshot], [ghydra/x64dbg.py:render_snapshot], [ghydra/x64dbg.py:load_annotations], [ghydra/x64dbg.py:apply_annotations]
 
+</details>
+
 ## Invariants
+<details>
+<summary>Expand invariants (143 items)</summary>
+
 - load_assertions requires JSON list or {'assertions': [...]} dict, valid ASSERTION_KINDS, 'from'+'to' for 'reaches', and 'name'/'target' for all other kinds; assigns default id 'A{index+1}' [ghydra/assertions.py:load_assertions]
 - Truncated listing queries (more than MAX_PAGES * PAGE_LIMIT = 20,000 items) yield 'inconclusive' when no match is found, never passing 'no_*' or failing 'has_*'; evaluate sets 'ok': not failed [ghydra/assertions.py:_evaluate_listing], [ghydra/assertions.py:evaluate]
 - _is_missing treats FUNCTION_NOT_FOUND, SYMBOL_NOT_FOUND, NOT_FOUND, NO_SYMBOL, HTTP_404, or 'not found'/'no function'/'404' exception text as absence rather than error in function/xref/reach checks [ghydra/assertions.py:_is_missing]
@@ -289,6 +305,9 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - HeadlessRunner.stop never signals the worker during normal shutdown (clearing the stop flag and raising HEADLESS_STOP_REFUSED on timeout); only _abort_start cleanup terminates/kills the child, and _clear_own_state/_release_claim only remove state matching their own PID or reservation token [ghydra/headless.py:HeadlessRunner.stop]
 - _drop_stale_lock deletes <project>.lock and <project>.lock~ only when _lock_has_live_owner finds no live Ghidra process referencing project_dir [ghydra/headless.py:HeadlessRunner._drop_stale_lock]
 - status() returns known=False/running=False when load_state(port) is None; otherwise computes read_only=bool(instance.repository_profile and not instance.writable), falls back program to instance.binary, and merges normalize_raw_import(...) [ghydra/headless.py:status]
+- IDA Pro MCP integration is opt-in (config['enabled'] overrides GHYDRA_IDA), enforces loopback URLs unless allow_remote=True (IDA_REMOTE_REFUSED) and rejects ?ext=unsafe / UNSAFE_TOOLS unless allow_unsafe=True (IDA_UNSAFE_REFUSED) [ghydra/ida.py:resolve_config], [ghydra/ida.py:require_enabled], [ghydra/ida.py:validate_endpoint_url]
+- IDA three-channel error classification, RVA identity verification (IDA_NOT_SAME_BINARY), hex image-base parsing, annotation hydration before sync, and read-only-only transport retry (IDA_UNCERTAIN) [ghydra/ida.py:Client], [ghydra/ida.py:parse_address_int], [ghydra/ida.py:correlate_target], [ghydra/ida.py:sync_annotations], [ghydra/ida.py:_classify_error_message]
+- IDA export_root() aligns with the bridge (~/.ghydra/ida, or $GHYDRA_STATE_DIR/ida); export_matches() validates MD5 or normalized binary path+mtime; export_covers() validates include_disasm, function filter before limit, and max_functions/complete coverage [ghydra/ida.py:export_root], [ghydra/ida.py:export_matches], [ghydra/ida.py:export_covers], [ghydra/ida.py:export_database]
 - Kuna integration is opt-in: config["enabled"] (when non-None) overrides GHYDRA_KUNA; require_binary raises KunaError with KUNA_DISABLED or KUNA_MISSING [ghydra/kuna.py:is_enabled], [ghydra/kuna.py:require_binary]
 - kuna.run() decodes subprocess output as UTF-8, enforces MAX_OUTPUT (8 MiB, KUNA_TOO_LARGE), rejects non-JSON (KUNA_NO_JSON), non-zero exit or JSON error field (KUNA_FAILED), timeouts (KUNA_TIMEOUT), and OSError (KUNA_LAUNCH) [ghydra/kuna.py:run]
 - Kuna export directories under ~/.ghydra/kuna are keyed by the first 12 hex chars of SHA-256 of "<abspath>|<mtime>" [ghydra/kuna.py:work_dir], [ghydra/kuna.py:DIGEST_RE]
@@ -304,7 +323,7 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - markdown_table() returns "_nothing_\n" when rows is empty [ghydra/markdown.py:markdown_table]
 - parse_groups strips whitespace, ignores empty items, and raises ValueError for any group not in TOOL_GROUPS [ghydra/mcpconfig.py:parse_groups]
 - bridge_entry omits any port env var, sets GHYDRA_TOOL_GROUPS/GHIDRA_HYDRA_HOST/GHYDRA_STATE_DIR only when truthy, and uses 'uv run --script' if uv is on PATH else sys.executable or 'python3' [ghydra/mcpconfig.py:bridge_entry]
-- debugger_entry returns (None, reason) when no x64dbg bearer token is resolved rather than emitting an unauthenticated HTTP server entry [ghydra/mcpconfig.py:debugger_entry]
+- debugger_entry returns (None, reason) when no x64dbg bearer token is resolved rather than emitting an unauthenticated HTTP server entry; ida_entry returns (None, reason) unless IDA integration is opted in [ghydra/mcpconfig.py:debugger_entry], [ghydra/mcpconfig.py:ida_entry]
 - gateway_entry omits GHYDRA_TOOL_GROUPS and configures command GATEWAY_SCRIPT with empty args [ghydra/mcpconfig.py:gateway_entry]
 - summary masks HTTP Authorization header tokens as '<scheme> ***' unless include_secrets=True; mask returns a JSON deep copy with Authorization headers masked [ghydra/mcpconfig.py:summary], [ghydra/mcpconfig.py:mask]
 - write strips all top-level keys starting with '_' (such as '_notes') before writing JSON [ghydra/mcpconfig.py:write]
@@ -339,7 +358,7 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - _get catches client.get exceptions and returns {"success": False, "error": {"code": "TAINT_READ_FAILED"}}; _references_of accepts either dict.references or a bare list; calls_in_function filters to opcodes in CALL_OPCODES [ghydra/taint.py:_get] [ghydra/taint.py:_references_of] [ghydra/taint.py:calls_in_function]
 - find_hypotheses treats intra-function sink_at <= source_at or truncated call-paths as "weak", ordered intra-function calls as CONFIDENCE_DIRECT, and untruncated call-paths up to max_depth as CONFIDENCE_REACHABLE; to_text caps rendered hypotheses at 20 [ghydra/taint.py:find_hypotheses] [ghydra/taint.py:to_text]
 - normalize_path lowercases only Windows drive/backslash paths, converts '\\' to '/', preserves '//' UNC prefix, collapses slashes, and strips trailing '/' [ghydra/target.py:normalize_path]
-- TargetDescriptor.correlatable requires exact normalized path match (same_binary), positive image_base, and non-None module_base; to_runtime/to_static raise ValueError when image_base <= 0 or module_base is None [ghydra/target.py:TargetDescriptor.same_binary] [ghydra/target.py:TargetDescriptor.correlatable] [ghydra/target.py:TargetDescriptor.to_runtime] [ghydra/target.py:TargetDescriptor.to_static]
+- TargetDescriptor.correlatable requires MD5 or exact normalized path match (same_binary), positive image_base, and non-None module_base; to_runtime/to_static raise ValueError when image_base <= 0 or module_base is None [ghydra/target.py:TargetDescriptor.same_binary] [ghydra/target.py:TargetDescriptor.correlatable] [ghydra/target.py:TargetDescriptor.to_runtime] [ghydra/target.py:TargetDescriptor.to_static]
 - _ghidra_int parses unprefixed hexadecimal addresses (stripping optional space prefix and 0x), whereas _as_int uses base-0 integer parsing for debugger numbers [ghydra/target.py:_ghidra_int] [ghydra/target.py:_as_int]
 - _function queries functions/{target} first and falls back to functions/by-name/{target} only when error code contains NOT_FOUND, BAD_REQUEST, BAD_ADDRESS, or INVALID [ghydra/target.py:_function]
 - breakpoint and run_to refuse with TARGET_NOT_SAME_BINARY when not correlatable and TARGET_NOT_IN_IMAGE when address_space is non-empty before invoking debugger writes; run_to also requires timeout_ms > 0 (TARGET_BAD_ADDRESS) [ghydra/target.py:breakpoint] [ghydra/target.py:run_to] [ghydra/target.py:_in_image]
@@ -388,7 +407,12 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - load_annotations requires a JSON dict with a list 'annotations' field, raising X64DBG_NO_FILE on read error or X64DBG_BAD_ARGS on malformed JSON/schema [ghydra/x64dbg.py:load_annotations]
 - _walk_for_plugin_config skips dot-prefixed directories and enforces max_depth (default 4) [ghydra/x64dbg.py:_walk_for_plugin_config]
 
+</details>
+
 ## Side Effects
+<details>
+<summary>Expand side effects (62 items)</summary>
+
 - load_assertions reads JSON from local filesystem path; evaluate issues HTTP GET requests via client.get to 'symbols/imports', 'strings', 'functions/by-name/{name}', 'xrefs/to-name/{name}', and 'analysis/call-path' [ghydra/assertions.py:load_assertions], [ghydra/assertions.py:evaluate]
 - compare_selected_match, prepare_selected_match, and apply_selected_match perform HTTP GET/POST calls on client and (for compare/prepare when not dry_run) instantiate GhidraHTTPClient(client.host, reference_port) to GET 'repositories/inspect-match' or 'repositories/export-match' [ghydra/bsim.py:compare_selected_match], [ghydra/bsim.py:prepare_selected_match], [ghydra/bsim.py:apply_selected_match]
 - program_identity issues client.get('program'); cache.put creates directories, writes .tmp files, atomically replaces entry JSON via os.replace, and triggers evict; clear and evict unlink cache files [ghydra/cache.py:program_identity], [ghydra/cache.py:put], [ghydra/cache.py:clear], [ghydra/cache.py:evict]
@@ -450,6 +474,11 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - Network I/O: Client._post sends HTTP POST JSON-RPC 2.0 requests (with Bearer auth when configured) to http://{host}:{port}/; discover spawns ThreadPoolExecutor(max_workers=min(16, len(group))) to probe candidate ports via Client.initialize [ghydra/x64dbg.py:Client._post], [ghydra/x64dbg.py:discover]
 - In-memory state mutation: Client mutates _request_id, _read_only, and _schemas; discover reads, evicts, and populates global _INSTANCE_CACHE [ghydra/x64dbg.py:Client._post], [ghydra/x64dbg.py:Client._load_catalogue], [ghydra/x64dbg.py:discover]
 - Remote debugger state reads and mutations: collect_snapshot invokes GetDebugState, ListModules, GetAllRegisters, ListBreakpoints, Disassemble, GetMemoryMap, GetCallStack; Client.call_tool can execute arbitrary plugin tools; apply_annotations mutates debuggee annotations via CommentOrLabelAtAddress and optionally ExecuteDebuggerCommand ('bookmarkset <addr>') across up to passes retries [ghydra/x64dbg.py:collect_snapshot], [ghydra/x64dbg.py:Client.call_tool], [ghydra/x64dbg.py:apply_annotations]
+- IDA Pro MCP client discovers instance_*.json files under default_instances_dir() and issues stateless POST /mcp JSON-RPC 2.0 and GET /output/<uuid>.json HTTP requests via requests; export_database writes <state_dir>/ida/<digest>/ bundles (or invokes GHYDRA_IDA_PYTHON for backend='idalib'); check_ida probes configured or discovered endpoints [ghydra/ida.py:discover_instances], [ghydra/ida.py:export_database], [ghydra/ida.py:Client], [ghydra/doctor.py:check_ida]
+
+</details>
+
+</details>
 
 ## Verification
 - Run: `python3 run_tests.py --no-ghidra`

@@ -1958,3 +1958,446 @@ class TableFormatter(BaseFormatter):
         lines.append(f"[cyan]Can redo:[/cyan] {'yes' if result.get('canRedo') else 'no'}")
 
         return self._capture("\n".join(lines))
+
+    def format_ida(self, data: Dict[str, Any]) -> str:
+        """Format an IDA Pro MCP result.
+
+        Args:
+            data: Dictionary with ``kind`` and ``data`` keys.
+
+        Returns:
+            Formatted string output.
+        """
+        from ..core import ida_sync as core_ida_sync
+
+        if not isinstance(data, dict):
+            data = {}
+        kind = str(data.get("kind", "") or "")
+        payload = data.get("data", {})
+        if not isinstance(payload, dict):
+            payload = {"value": payload}
+
+        asm_root = payload.get("asm") if isinstance(payload.get("asm"), dict) else {}
+
+        def _safe_int(value: Any, default: int = 0) -> int:
+            if isinstance(value, bool) or value is None:
+                return default
+            try:
+                return int(value)
+            except (TypeError, ValueError):
+                return default
+
+        def _overflow_banner() -> str | None:
+            if payload.get("truncated") or asm_root.get("truncated"):
+                dl = f" ({escape(str(payload['download_url']))})" if payload.get("download_url") else ""
+                return f"[yellow]truncated{dl}; re-run with --full[/yellow]"
+            return None
+
+        def _next_cursor():
+            cursor = payload.get("cursor")
+            if not isinstance(cursor, dict) and isinstance(asm_root.get("cursor"), dict):
+                cursor = asm_root.get("cursor")
+            cancelled = isinstance(cursor, dict) and bool(cursor.get("cancelled"))
+            if isinstance(cursor, dict) and cursor.get("done") is True:
+                return None, cancelled
+            raw_nxt = cursor.get("next") if isinstance(cursor, dict) and cursor.get("next") is not None else None
+            if raw_nxt is None:
+                raw_nxt = payload.get("next_offset") if payload.get("next_offset") is not None else asm_root.get("next_offset")
+            nxt = None
+            if raw_nxt is not None and not isinstance(raw_nxt, bool):
+                try:
+                    parsed_nxt = int(raw_nxt)
+                    if parsed_nxt > 0:
+                        nxt = parsed_nxt
+                except (TypeError, ValueError):
+                    nxt = None
+            return nxt, cancelled
+
+        def _continuation_banners() -> list[str]:
+            nxt, cancelled = _next_cursor()
+            cursor = payload.get("cursor")
+            if not isinstance(cursor, dict) and isinstance(asm_root.get("cursor"), dict):
+                cursor = asm_root.get("cursor")
+            incomplete = isinstance(cursor, dict) and cursor.get("done") is False and nxt is None and not cancelled
+            out_banners: list[str] = []
+            if nxt is not None:
+                out_banners.append(f"[dim]Next offset: {escape(str(nxt))} (re-run with --offset {escape(str(nxt))})[/dim]")
+            if cancelled:
+                out_banners.append("[yellow]query cancelled early before completion[/yellow]")
+            elif incomplete:
+                out_banners.append("[yellow]pagination stopped early before completion[/yellow]")
+            return out_banners
+
+        if kind == "instances":
+            raw_instances = payload.get("instances")
+            instances = [inst for inst in raw_instances if isinstance(inst, dict)] if isinstance(raw_instances, list) else []
+            if not instances:
+                return self._capture("[yellow]No running ida-pro-mcp instances found[/yellow]")
+            table = Table(title=f"IDA Pro MCP Instances ({len(instances)})", show_lines=False)
+            table.add_column("Port", style="cyan", justify="right", no_wrap=True)
+            table.add_column("Backend", style="yellow", no_wrap=True)
+            table.add_column("Binary", style="green", overflow="fold")
+            table.add_column("PID", style="dim", justify="right", no_wrap=True)
+            table.add_column("Reachable", justify="center", no_wrap=True)
+            table.add_column("State", no_wrap=True)
+            for inst in instances:
+                health = inst.get("health") if isinstance(inst.get("health"), dict) else {}
+                state = health.get("status") or ("ok" if inst.get("reachable") else "offline")
+                table.add_row(
+                    escape(str(inst.get("port", ""))),
+                    escape(str(inst.get("backend", "gui"))),
+                    escape(str(inst.get("binary") or health.get("module") or "?")),
+                    escape(str(inst.get("pid") or "")),
+                    "[green]yes[/green]" if inst.get("reachable") else "[red]no[/red]",
+                    escape(str(state)),
+                )
+            return self._capture(table)
+
+        if kind == "status":
+            health = payload.get("health") if isinstance(payload.get("health"), dict) else {}
+            meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+            lines = [
+                f"[cyan]IDA MCP endpoint:[/cyan] {escape(str(payload.get('endpoint', '?')))}",
+                f"[cyan]Status:[/cyan] {escape(str(health.get('status', '?')))}",
+                f"[cyan]Module:[/cyan] {escape(str(meta.get('module') or health.get('module') or '?'))}",
+                f"[cyan]IDB path:[/cyan] {escape(str(health.get('idb_path') or '?'))}",
+                f"[cyan]Image base:[/cyan] {escape(str(meta.get('base') or health.get('imagebase') or '?'))}",
+                f"[cyan]Auto-analysis ready:[/cyan] {escape(str(health.get('auto_analysis_ready')))}",
+                f"[cyan]Hex-Rays ready:[/cyan] {escape(str(health.get('hexrays_ready')))}",
+            ]
+            if meta.get("md5"):
+                lines.append(f"[cyan]MD5:[/cyan] {escape(str(meta.get('md5')))}")
+            if health.get("busy_tool"):
+                lines.append(
+                    f"[yellow]Busy tool:[/yellow] {escape(str(health.get('busy_tool')))} "
+                    f"({escape(str(health.get('busy_sec', '?')))}s)"
+                )
+            return self._capture("\n".join(lines))
+
+        if kind == "survey":
+            meta = payload.get("metadata") if isinstance(payload.get("metadata"), dict) else {}
+            stats = payload.get("statistics") if isinstance(payload.get("statistics"), dict) else {}
+            fn_count = stats.get("total_functions", stats.get("function_count", "?"))
+            str_count = stats.get("total_strings", stats.get("string_count", "?"))
+            seg_count = stats.get("total_segments", stats.get("segment_count", "?"))
+            lines = [
+                f"[cyan]Survey:[/cyan] {escape(str(meta.get('module') or meta.get('path') or '?'))}",
+                f"[cyan]MD5:[/cyan] {escape(str(meta.get('md5') or '?'))}",
+                f"[cyan]Functions:[/cyan] {escape(str(fn_count))}  "
+                f"[cyan]Strings:[/cyan] {escape(str(str_count))}  "
+                f"[cyan]Segments:[/cyan] {escape(str(seg_count))}",
+            ]
+            raw_entries = payload.get("entrypoints")
+            entries = [e for e in raw_entries if isinstance(e, dict)] if isinstance(raw_entries, list) else []
+            if entries:
+                lines.append(f"[cyan]Entrypoints ({len(entries)}):[/cyan] " + ", ".join(
+                    escape(str(e.get("name") or e.get("addr"))) for e in entries[:10]
+                ))
+            if payload.get("_note"):
+                lines.append(f"[yellow]{escape(str(payload['_note']))}[/yellow]")
+            if (banner := _overflow_banner()):
+                lines.append(banner)
+            return self._capture("\n".join(lines)) + "\n" + self._capture(
+                Syntax(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+                       "json", background_color="default", word_wrap=True)
+            )
+
+        if kind == "functions":
+            raw_items = payload.get("data")
+            items = [fn for fn in raw_items if isinstance(fn, dict)] if isinstance(raw_items, list) else []
+            if not items:
+                out = self._capture("[yellow]No IDA functions matched[/yellow]")
+                for c_banner in _continuation_banners():
+                    out += "\n" + self._capture(c_banner)
+                if (banner := _overflow_banner()):
+                    out += "\n" + self._capture(banner)
+                return out
+            title = f"IDA Functions ({len(items)}"
+            if payload.get("total") is not None:
+                title += f" of {escape(str(payload['total']))}"
+            title += ")"
+            table = Table(title=title, show_lines=False)
+            table.add_column("Address", style="cyan", no_wrap=True)
+            table.add_column("Name", style="green", overflow="fold")
+            table.add_column("Size", style="yellow", justify="right", no_wrap=True)
+            for fn in items:
+                table.add_row(
+                    escape(str(fn.get("addr", "?"))),
+                    escape(str(fn.get("name", "?"))),
+                    escape(str(fn.get("size", ""))),
+                )
+            out = self._capture(table)
+            for c_banner in _continuation_banners():
+                out += "\n" + self._capture(c_banner)
+            if (banner := _overflow_banner()):
+                out += "\n" + self._capture(banner)
+            return out
+
+        if kind == "decompile":
+            addr = payload.get("addr", "?")
+            lines_meta = payload.get("lines")
+            nxt, cancelled = _next_cursor()
+            header = f"[cyan]Hex-Rays decompilation:[/cyan] {escape(str(addr))}"
+            if lines_meta is not None:
+                header += f"  [dim]({escape(str(lines_meta))} lines)[/dim]"
+            if payload.get("truncated"):
+                header += "  [yellow](truncated)[/yellow]"
+            elif nxt is not None or cancelled:
+                header += "  [yellow](partial)[/yellow]"
+            code = str(payload.get("code") or "")
+            out = self._capture(header)
+            for c_banner in _continuation_banners():
+                out += "\n" + self._capture(c_banner)
+            if (banner := _overflow_banner()):
+                out += "\n" + self._capture(banner)
+            if code:
+                out += "\n" + self._capture(Syntax(code, "c", theme="monokai", line_numbers=False, word_wrap=False))
+            return out
+
+        if kind == "disasm":
+            from .. import ida as ida_helper
+            addr = payload.get("addr", "?")
+            asm_obj = payload.get("asm") if isinstance(payload.get("asm"), dict) else {}
+            name = payload.get("name") or asm_obj.get("name") or ""
+            nxt, cancelled = _next_cursor()
+            incomplete = core_ida_sync.cursor_incomplete(payload, 0)
+            header = f"[cyan]IDA disassembly:[/cyan] {escape(str(addr))}"
+            if name:
+                header += f" ({escape(str(name))})"
+            if payload.get("truncated") or asm_obj.get("truncated"):
+                header += "  [yellow](truncated)[/yellow]"
+            elif nxt is not None or cancelled or incomplete:
+                header += "  [yellow](partial)[/yellow]"
+            lines = ida_helper.format_disasm_lines(payload)
+            body = "\n".join(escape(line) for line in lines) if lines else escape(json.dumps(payload, indent=2, default=str))
+            out = self._capture(header) + "\n" + self._capture(body)
+            for c_banner in _continuation_banners():
+                out += "\n" + self._capture(c_banner)
+            if (banner := _overflow_banner()):
+                out += "\n" + self._capture(banner)
+            return out
+
+        if kind == "xrefs":
+            raw_items = payload.get("xrefs")
+            if not isinstance(raw_items, list):
+                raw_items = payload.get("data")
+            items = [xr for xr in raw_items if isinstance(xr, dict)] if isinstance(raw_items, list) else []
+            target = payload.get("addr") or payload.get("resolved_addr") or payload.get("target") or "?"
+            if not items:
+                out = self._capture(f"[yellow]No xrefs for {escape(str(target))}[/yellow]")
+                for c_banner in _continuation_banners():
+                    out += "\n" + self._capture(c_banner)
+                if (banner := _overflow_banner()):
+                    out += "\n" + self._capture(banner)
+                return out
+            table = Table(title=f"IDA Cross-References ({escape(str(target))})", show_lines=False)
+            table.add_column("Direction", style="yellow", no_wrap=True)
+            table.add_column("Type", style="dim", no_wrap=True)
+            table.add_column("Address", style="cyan", no_wrap=True)
+            table.add_column("Function", style="green", overflow="fold")
+            for xr in items:
+                fn = xr.get("fn") or {}
+                fn_label = fn.get("name") if isinstance(fn, dict) else ""
+                table.add_row(
+                    escape(str(xr.get("direction", "to"))),
+                    escape(str(xr.get("type", "?"))),
+                    escape(str(xr.get("addr", xr.get("from", "?")))),
+                    escape(str(fn_label or "")),
+                )
+            out = self._capture(table)
+            for c_banner in _continuation_banners():
+                out += "\n" + self._capture(c_banner)
+            if (banner := _overflow_banner()):
+                out += "\n" + self._capture(banner)
+            return out
+
+        if kind == "strings":
+            raw_matches = payload.get("matches")
+            matches = [m for m in raw_matches if isinstance(m, dict)] if isinstance(raw_matches, list) else []
+            if not matches:
+                out = self._capture("[yellow]No matching IDA strings[/yellow]")
+                for c_banner in _continuation_banners():
+                    out += "\n" + self._capture(c_banner)
+                if (banner := _overflow_banner()):
+                    out += "\n" + self._capture(banner)
+                return out
+            table = Table(title=f"IDA Strings ({len(matches)})", show_lines=False)
+            table.add_column("Address", style="cyan", no_wrap=True)
+            table.add_column("String", style="green", overflow="fold")
+            for match in matches:
+                table.add_row(
+                    escape(str(match.get("addr", "?"))),
+                    escape(str(match.get("string", ""))),
+                )
+            out = self._capture(table)
+            for c_banner in _continuation_banners():
+                out += "\n" + self._capture(c_banner)
+            if (banner := _overflow_banner()):
+                out += "\n" + self._capture(banner)
+            return out
+
+        if kind == "correlate":
+            lines = [
+                f"[cyan]Ghidra and IDA agree ({escape(str(payload.get('matched_by', '?')))}):[/cyan]",
+                f"  Ghidra program:    {escape(str(payload.get('ghidra_program', '?')))}",
+                f"  IDA module:        {escape(str(payload.get('ida_module', '?')))}",
+                f"  Ghidra image base: {escape(str(payload.get('ghidra_image_base', '?')))}",
+                f"  IDA image base:    {escape(str(payload.get('ida_image_base', '?')))}",
+                f"  Delta:             {escape(str(payload.get('delta', '0x0')))}",
+            ]
+            if payload.get("translated_ghidra_address"):
+                lines.append(f"  Ghidra address:    {escape(str(payload['translated_ghidra_address']))}")
+            if payload.get("translated_ida_address"):
+                lines.append(f"  IDA address:       {escape(str(payload['translated_ida_address']))}")
+            return self._capture("\n".join(lines))
+
+        if kind == "dry_run":
+            lines = ["[yellow]dry run: nothing was sent to IDA Pro MCP[/yellow]"]
+            if payload.get("tool"):
+                lines.append(f"  Would call: {escape(str(payload['tool']))}")
+            if payload.get("arguments") is not None:
+                lines.append(f"  Arguments: {escape(json.dumps(payload['arguments'], default=str))}")
+            if payload.get("endpoint"):
+                lines.append(f"  Endpoint: {escape(str(payload['endpoint']))}")
+            return self._capture("\n".join(lines))
+
+        if kind == "sync":
+            summary = payload.get("summary") if isinstance(payload.get("summary"), dict) else {}
+            results = payload.get("results") if isinstance(payload.get("results"), dict) else {}
+            failed_cnt = _safe_int(results.get("failed", 0), 0)
+            if payload.get("applied"):
+                mode_tag = "[red]applied with failures[/red]" if failed_cnt else "[green]applied[/green]"
+            else:
+                mode_tag = "[yellow]dry-run preview[/yellow]"
+            lines = [
+                f"[cyan]IDA sync ({escape(str(payload.get('direction', '?')))}):[/cyan] {mode_tag}",
+                f"  Matched functions: {_safe_int(summary.get('matched_functions', 0), 0)}  "
+                f"Renames: {_safe_int(summary.get('renames', 0), 0)}  "
+                f"Comments: {_safe_int(summary.get('comments', 0), 0)}  "
+                f"Signatures: {_safe_int(summary.get('signatures', 0), 0)}  "
+                f"Conflicts: {_safe_int(summary.get('conflicts', 0), 0)}",
+            ]
+            if payload.get("applied"):
+                lines.append(
+                    f"  Applied: {_safe_int(results.get('applied_renames', 0), 0)} rename(s), "
+                    f"{_safe_int(results.get('applied_comments', 0), 0)} comment(s), "
+                    f"{_safe_int(results.get('applied_signatures', 0), 0)} signature(s), "
+                    f"{failed_cnt} failed"
+                )
+                shown_fails = 0
+                for m_kind in ("renames", "comments", "signatures"):
+                    raw_m_items = results.get(m_kind)
+                    if not isinstance(raw_m_items, list):
+                        continue
+                    for item in raw_m_items:
+                        if isinstance(item, dict) and (
+                            item.get("ok") is False or bool(str(item.get("error") or "").strip())
+                        ):
+                            lines.append(
+                                f"  [red]Failed {m_kind[:-1]}[/red] "
+                                f"{escape(str(item.get('addr', '?')))}: "
+                                f"{escape(str(item.get('error') or 'rejected'))}"
+                            )
+                            shown_fails += 1
+                            if shown_fails >= 20:
+                                break
+                    if shown_fails >= 20:
+                        break
+                if results.get("truncated"):
+                    lines.append("  [yellow]truncated; mutation output limit reached[/yellow]")
+            raw_renames = payload.get("renames")
+            renames = [op for op in raw_renames if isinstance(op, dict)] if isinstance(raw_renames, list) else []
+            if not renames:
+                return self._capture("\n".join(lines))
+            table = Table(title=f"Function Renames ({len(renames)})", show_lines=False)
+            table.add_column("RVA", style="dim", no_wrap=True)
+            table.add_column("Target", style="cyan", no_wrap=True)
+            table.add_column("Old Name", style="yellow", overflow="fold")
+            table.add_column("New Name", style="green", overflow="fold")
+            for op in renames[:50]:
+                table.add_row(
+                    escape(str(op.get("rva", ""))),
+                    escape(str(op.get("target_addr", ""))),
+                    escape(str(op.get("old_name", ""))),
+                    escape(str(op.get("new_name", ""))),
+                )
+            return self._capture("\n".join(lines)) + "\n" + self._capture(table)
+
+        if kind == "export":
+            reused = "yes" if payload.get("reused") else "no"
+            lines = [
+                f"[cyan]IDA export:[/cyan] {escape(str(payload.get('dir', '?')))}",
+                f"  Digest:    {escape(str(payload.get('digest', '?')))}  "
+                f"(backend: {escape(str(payload.get('backend', 'mcp')))}, reused: {reused})",
+                f"  Binary:    {escape(str(payload.get('binary', '?')))}",
+                f"  Functions: {_safe_int(payload.get('functions', 0), 0)}  "
+                f"(failed: {_safe_int(payload.get('failed', 0), 0)})",
+            ]
+            return self._capture("\n".join(lines))
+
+        if kind == "exports":
+            raw_exports = payload.get("exports")
+            exports = [e for e in raw_exports if isinstance(e, dict)] if isinstance(raw_exports, list) else []
+            if not exports:
+                return self._capture("[yellow]No cached IDA exports found[/yellow]")
+            table = Table(title=f"Cached IDA Exports ({len(exports)})", show_lines=False)
+            table.add_column("Digest", style="cyan", no_wrap=True)
+            table.add_column("Backend", style="yellow", no_wrap=True)
+            table.add_column("Functions", style="green", justify="right", no_wrap=True)
+            table.add_column("Failed", style="red", justify="right", no_wrap=True)
+            table.add_column("Status", no_wrap=True)
+            table.add_column("Binary", overflow="fold")
+            for exp in exports:
+                st = "streaming" if exp.get("streaming") else "ok"
+                table.add_row(
+                    escape(str(exp.get("digest", "?"))),
+                    escape(str(exp.get("backend", "mcp"))),
+                    escape(str(exp.get("functions", 0))),
+                    escape(str(exp.get("failed", 0))),
+                    st,
+                    escape(str(exp.get("binary", ""))),
+                )
+            return self._capture(table)
+
+        if kind == "export_read":
+            art = payload.get("artifact", "c")
+            if art == "index":
+                raw_records = payload.get("records")
+                records = [r for r in raw_records if isinstance(r, dict)] if isinstance(raw_records, list) else []
+                table = Table(title=f"IDA Export Index ({len(records)})", show_lines=False)
+                table.add_column("Address", style="cyan", no_wrap=True)
+                table.add_column("Name", style="green", overflow="fold")
+                table.add_column("C", style="dim", overflow="fold")
+                table.add_column("ASM", style="dim", overflow="fold")
+                table.add_column("Flags", style="yellow", no_wrap=True)
+                for rec in records:
+                    flags = []
+                    if rec.get("c_truncated"):
+                        flags.append("c_truncated")
+                    if rec.get("asm_truncated"):
+                        flags.append("asm_truncated")
+                    table.add_row(
+                        escape(str(rec.get("addr", "?"))),
+                        escape(str(rec.get("name", "?"))),
+                        escape(str(rec.get("file_c") or "-")),
+                        escape(str(rec.get("file_asm") or "-")),
+                        ", ".join(flags),
+                    )
+                out = self._capture(table)
+                if payload.get("truncated"):
+                    out += "\n" + self._capture(f"[yellow]{escape('[export truncated: index output truncated by max_bytes]')}[/yellow]")
+                return out
+            header = f"[cyan]{escape(str(art))}[/cyan] ({escape(str(payload.get('function') or payload.get('digest', '?')))})"
+            if payload.get("truncated") or payload.get("c_truncated") or payload.get("asm_truncated"):
+                header += "  [yellow](truncated)[/yellow]"
+            text = str(payload.get("text") or "")
+            banner = ""
+            if (payload.get("c_truncated") or payload.get("asm_truncated")) and "[export truncated:" not in text:
+                kind_label = "partial disassembly" if payload.get("asm_truncated") else "partial decompilation"
+                banner = f"[yellow]{escape(f'[export truncated: {kind_label}]')}[/yellow]"
+            if art == "c" and text:
+                return self._capture(header) + "\n" + self._capture(Syntax(text, "c", theme="monokai", line_numbers=False)) + (("\n" + self._capture(banner)) if banner else "")
+            return self._capture(header) + "\n" + self._capture(escape(text)) + (("\n" + self._capture(banner)) if banner else "")
+
+        return self._capture(Syntax(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+                                    "json", background_color="default", word_wrap=True))

@@ -16,7 +16,7 @@
 
 <!-- /toc -->
 
-The mental model. Once these ten ideas are clear, the 134 tools stop being a list
+The mental model. Once these ten ideas are clear, the 157 tools stop being a list
 and become a surface you can navigate.
 
 ---
@@ -118,7 +118,7 @@ and call it done. The mission records *why* it stopped and leaves the rest as
 
 ## 7. Tools are grouped, and the group is a profile
 
-134 tools in one list degrade a model's tool selection, so the bridge groups them:
+157 tools in one list degrade a model's tool selection, so the bridge groups them:
 `core` (always), `functions`, `data`, `types`, `scripts`, `headless`, `kuna`,
 `x64dbg`, `runbook`, `fleet`.
 
