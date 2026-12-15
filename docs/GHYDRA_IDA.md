@@ -82,10 +82,12 @@ when no live server is running).
 Export directories are ownership-protected: re-exporting removes only artifacts
 listed by the previous `index.jsonl`, files written by the current attempt, and
 the bundle's own sidecars — never unrelated files. Pointing `--output` at a
-directory that never held an export and already contains `.c`/`.asm` files is
-refused with `IDA_ERROR` unless `--force` is passed; with `--force` the export
-proceeds alongside those files and new artifact names avoid every existing
-filename, so user sources are never deleted or overwritten.
+directory that never held an export and already contains `.c`/`.asm` files or a
+`README.md` is refused with `IDA_ERROR` unless `--force` is passed; with
+`--force` the export proceeds alongside those files, new artifact names avoid
+every existing filename, and an unowned user `README.md` is preserved as
+`README.md.user` before the bundle publishes its own — so user documents and
+sources are never deleted or overwritten.
 
 Additional composite tools from `ida-pro-mcp` (such as `analyze_function` or
 `trace_data_flow`) are directly callable via `ghydra ida call`:

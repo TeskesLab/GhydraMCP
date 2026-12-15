@@ -4694,6 +4694,102 @@ class CodexReviewRegressionTests(unittest.TestCase):
             self.assertIsNone(bad_cfg)
             self.assertIn("invalid IDA port", bad_cfg_reason)
 
+    def test_round19_unowned_readme_preservation_and_raw_bool_port(self):
+        from ghydra import doctor as doctor_mod
+        from ghydra import mcpconfig as mcpconfig_mod
+        from ghydra.config.defaults import GhidraConfig
+
+        # 1. Codex R19 Finding 1: an unowned user README.md is never replaced.
+        state_a = _FakeIDAState(module="a.exe", md5="11" * 16)
+        state_a.functions_list = [{"addr": "0x140001000", "name": "main", "size": "0x10"}]
+        with tempfile.TemporaryDirectory() as tmp, _ServerFixture(state_a) as srv_a:
+            client_a = ida_helper.Client(port=srv_a.port)
+            work = Path(tmp, "readme-dir")
+            work.mkdir()
+            (work / "README.md").write_text("# My project\n", encoding="utf-8")
+
+            with self.assertRaises(ida_helper.IDAError) as refused:
+                ida_helper.export_database(client_a, output=str(work), include_disasm=False)
+            self.assertEqual("IDA_ERROR", refused.exception.code)
+            self.assertEqual("# My project\n", (work / "README.md").read_text(encoding="utf-8"))
+
+            forced = ida_helper.export_database(client_a, output=str(work), include_disasm=False, force=True)
+            self.assertFalse(forced["reused"])
+            self.assertEqual("# My project\n", (work / "README.md.user").read_text(encoding="utf-8"))
+            self.assertIn("IDA Export", (work / "README.md").read_text(encoding="utf-8"))
+            self.assertIn("IDA Export", ida_helper.read_export(str(work), artifact="readme")["text"])
+
+            # A second forced export keeps the preserved user document.
+            ida_helper.export_database(client_a, output=str(work), include_disasm=False, force=True)
+            self.assertEqual("# My project\n", (work / "README.md.user").read_text(encoding="utf-8"))
+
+            # The idalib backend preserves it too.
+            fake_bin = os.path.join(tmp, "sample.exe")
+            Path(fake_bin).write_bytes(b"MZ")
+            idalib_dir = Path(tmp, "idalib-readme")
+            idalib_dir.mkdir()
+            (idalib_dir / "README.md").write_text("# idalib user doc\n", encoding="utf-8")
+
+            def _ok_worker(cmd, kwargs):
+                dest = Path(cmd[4])
+                (dest / "sub_1000.c").write_text("int sub_1000(void) { return 1; }\n", encoding="utf-8")
+                (dest / "index.jsonl").write_text(
+                    json.dumps({"addr": "0x1000", "name": "sub_1000", "slug": "sub_1000", "file_c": "sub_1000.c", "file_asm": None}) + "\n",
+                    encoding="utf-8",
+                )
+
+            with mock.patch("subprocess.Popen", _make_fake_popen(callback=_ok_worker)):
+                exp = ida_helper.export_database(
+                    backend="idalib", idb_path=fake_bin, output=str(idalib_dir),
+                    include_disasm=False, force=True,
+                )
+            self.assertEqual(1, exp["functions"])
+            self.assertEqual("# idalib user doc\n", (idalib_dir / "README.md.user").read_text(encoding="utf-8"))
+            self.assertIn("IDA Export", (idalib_dir / "README.md").read_text(encoding="utf-8"))
+
+        # Bridge mirror: the guard refuses, the runner preserves.
+        with tempfile.TemporaryDirectory() as tmp, _ServerFixture(state_a) as srv_a:
+            b_dir = os.path.join(tmp, "bridge-readme")
+            os.makedirs(b_dir)
+            with open(os.path.join(b_dir, "README.md"), "w", encoding="utf-8") as fh:
+                fh.write("# bridge user doc\n")
+            with self.assertRaises(bridge._IdaFailure):
+                bridge._ida_guard_unowned_export_dir(b_dir)
+            bridge._ida_guard_unowned_export_dir(b_dir, force=True)
+            cnt, _ = bridge._ida_run_mcp_export(
+                f"http://127.0.0.1:{srv_a.port}/mcp",
+                {"allow_remote": False, "allow_unsafe": False},
+                b_dir, state_a.input_path, state_a.md5, [], 10, False,
+            )
+            self.assertEqual(1, cnt)
+            self.assertEqual("# bridge user doc\n", Path(b_dir, "README.md.user").read_text(encoding="utf-8"))
+            self.assertIn("IDA Export", Path(b_dir, "README.md").read_text(encoding="utf-8"))
+
+        # 2. Codex R19 Finding 2: config loading keeps a boolean port raw.
+        cfg_bool = GhidraConfig.from_dict({"ida": {"enabled": True, "port": True}})
+        self.assertIs(True, cfg_bool.ida_section()["port"])
+        self.assertIs(True, cfg_bool.to_dict()["ida"]["port"])
+        with mock.patch.dict(os.environ, {"GHYDRA_IDA_PORT": "14444"}, clear=False):
+            entry, reason = mcpconfig_mod.ida_entry(cfg_bool.ida_section())
+            self.assertIsNone(reason)
+            self.assertEqual("http://127.0.0.1:14444/mcp", entry["url"])
+            raw_entry, _ = mcpconfig_mod.ida_entry({"enabled": True, "port": True})
+            self.assertEqual(entry["url"], raw_entry["url"])
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GHYDRA_IDA_PORT", None)
+            bad_entry, bad_reason = mcpconfig_mod.ida_entry(cfg_bool.ida_section())
+            self.assertIsNone(bad_entry)
+            self.assertIn("invalid IDA port", bad_reason)
+            self.assertEqual(doctor_mod.STATUS_FAIL, doctor_mod.check_ida(cfg_bool).status)
+
+        cfg_bad_str = GhidraConfig.from_dict({"ida": {"enabled": True, "port": "abc"}})
+        self.assertEqual("abc", cfg_bad_str.ida_section()["port"])
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GHYDRA_IDA_PORT", None)
+            bad_str_entry, bad_str_reason = mcpconfig_mod.ida_entry(cfg_bad_str.ida_section())
+            self.assertIsNone(bad_str_entry)
+            self.assertIn("invalid IDA port", bad_str_reason)
+
 
 if __name__ == "__main__":
     unittest.main()

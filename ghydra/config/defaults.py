@@ -47,7 +47,7 @@ class GhidraConfig:
     x64dbg_path: str = ""
     ida_enabled: Optional[bool] = None
     ida_host: str = ""
-    ida_port: int = 0
+    ida_port: Any = 0
     ida_url: str = ""
     ida_allow_remote: Optional[bool] = None
     ida_allow_unsafe: Optional[bool] = None
@@ -152,10 +152,16 @@ class GhidraConfig:
         if ida.get("host"):
             config.ida_host = str(ida["host"])
         if ida.get("port"):
-            try:
-                config.ida_port = int(ida["port"])
-            except (TypeError, ValueError):
-                config.ida_port = 0
+            raw_port = ida["port"]
+            if isinstance(raw_port, bool):
+                # int(True) would become port 1; keep the raw value so the
+                # downstream boolean-port validation still sees it.
+                config.ida_port = raw_port
+            else:
+                try:
+                    config.ida_port = int(raw_port)
+                except (TypeError, ValueError):
+                    config.ida_port = raw_port
         if ida.get("url"):
             config.ida_url = str(ida["url"])
         if ida.get("allow_remote") is not None:

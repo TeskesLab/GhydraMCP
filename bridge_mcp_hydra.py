@@ -14507,12 +14507,13 @@ def _ida_export_dir_owned(dest: str) -> bool:
 
 
 def _ida_guard_unowned_export_dir(dest: str, *, force: bool = False) -> None:
-    """Refuse to export into a directory holding unowned source files.
+    """Refuse to export into a directory holding unowned user files.
 
     A directory that never held an IDA export may be the user's working
     directory; exporting into it must not delete or overwrite what is already
     there. ``force=True`` proceeds alongside the files (slug allocation avoids
-    every existing name) but never removes them.
+    every existing name, and an unowned README.md is preserved) but never
+    removes them.
     """
     if force or not os.path.isdir(dest) or _ida_export_dir_owned(dest):
         return
@@ -14521,7 +14522,7 @@ def _ida_guard_unowned_export_dir(dest: str, *, force: bool = False) -> None:
     try:
         stray = sorted(
             entry for entry in os.listdir(dest)
-            if entry.lower().endswith((".c", ".asm"))
+            if (entry.lower().endswith((".c", ".asm")) or entry == "README.md")
             and (os.path.isfile(os.path.join(dest, entry)) or os.path.islink(os.path.join(dest, entry)))
         )
     except OSError:
@@ -14529,11 +14530,32 @@ def _ida_guard_unowned_export_dir(dest: str, *, force: bool = False) -> None:
     if stray:
         shown = ", ".join(stray[:5]) + (" ..." if len(stray) > 5 else "")
         raise _IdaFailure(
-            f"Refusing to export into {dest}: the directory holds unowned source files ({shown}). "
+            f"Refusing to export into {dest}: the directory holds unowned files ({shown}). "
             "Use an empty directory or an existing IDA export directory, or pass force=True "
             "to export alongside them without overwriting.",
             "IDA_ERROR",
         )
+
+
+def _ida_preserve_unowned_readme(dest: str) -> None:
+    """Move an unowned user ``README.md`` aside before the bundle publishes its own."""
+    if not os.path.isdir(dest) or _ida_export_dir_owned(dest):
+        return
+    readme = os.path.join(dest, "README.md")
+    if not (os.path.isfile(readme) or os.path.islink(readme)):
+        return
+    target = os.path.join(dest, "README.md.user")
+    counter = 2
+    while os.path.exists(target) or os.path.islink(target):
+        target = os.path.join(dest, f"README.md.user-{counter}")
+        counter += 1
+    try:
+        os.rename(readme, target)
+    except OSError as exc:
+        raise _IdaFailure(
+            f"Refusing to export into {dest}: could not preserve the unowned README.md ({exc}).",
+            "IDA_ERROR",
+        ) from exc
 
 
 def _ida_read_attempt_manifest(dest: str) -> list:
@@ -14564,6 +14586,7 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
         if (fn.get("addr") if fn.get("addr") is not None else fn.get("address")) not in (None, "")
     ]
     try:
+        _ida_preserve_unowned_readme(dest)
         _ida_invalidate_export_bundle(dest)
         try:
             seen_slugs.update(_core_ida_existing_export_stems(os.listdir(dest)))
@@ -14824,6 +14847,7 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
     else:
         marker, claim_token = _ida_claim_export_marker(dest)
     try:
+        _ida_preserve_unowned_readme(dest)
         _ida_invalidate_export_bundle(dest)
         py_exe = os.environ.get("GHYDRA_IDA_PYTHON", "").strip() or sys.executable
         try:

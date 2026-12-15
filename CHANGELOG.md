@@ -82,9 +82,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   artifacts listed by the previous `index.jsonl`, files created by the current
   attempt (tracked per write, and by the idalib worker's `.ghydra_attempt`
   manifest), and the bundle's own sidecars. Exporting into a directory that
-  never held an export and contains `.c`/`.asm` files is refused unless
-  `force=True`, and slug allocation avoids every existing filename, so user
-  sources are never overwritten.
+  never held an export and contains `.c`/`.asm` files or a `README.md` is
+  refused unless `force=True`; slug allocation avoids every existing filename,
+  and an unowned user `README.md` is preserved as `README.md.user` before the
+  bundle publishes its own, so user sources and documents are never overwritten.
+- Loading a config file no longer coerces an invalid IDA port into a valid one:
+  `"ida": {"port": true}` (or an unparseable value) is kept raw through
+  `GhidraConfig.from_dict`, so the boolean-port validation in `mcp-config`,
+  `doctor` and the client still reports it instead of connecting to port 1.
 - Loopback IDA JSON-RPC and overflow downloads clear the `all` proxy entry as
   well as `http`/`https`, so an ambient `ALL_PROXY`/`all_proxy` can no longer
   receive annotation bodies or supply responses when `allow_remote` is off.
