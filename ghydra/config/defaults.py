@@ -85,7 +85,7 @@ class GhidraConfig:
             section["enabled"] = self.ida_enabled
         if self.ida_host:
             section["host"] = self.ida_host
-        if self.ida_port:
+        if self.ida_port or isinstance(self.ida_port, bool):
             section["port"] = self.ida_port
         if self.ida_url:
             section["url"] = self.ida_url
@@ -151,11 +151,11 @@ class GhidraConfig:
             config.ida_enabled = truthy(ida["enabled"])
         if ida.get("host"):
             config.ida_host = str(ida["host"])
-        if ida.get("port"):
+        if ida.get("port") or isinstance(ida.get("port"), bool):
             raw_port = ida["port"]
             if isinstance(raw_port, bool):
-                # int(True) would become port 1; keep the raw value so the
-                # downstream boolean-port validation still sees it.
+                # int(True) would become port 1; keep the raw value (True or
+                # False) so the downstream boolean-port validation still sees it.
                 config.ida_port = raw_port
             else:
                 try:

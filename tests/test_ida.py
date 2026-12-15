@@ -4855,6 +4855,63 @@ class CodexReviewRegressionTests(unittest.TestCase):
             self.assertNotEqual(0, r5.exit_code)
             self.assertIn("IDA_ERROR", r5.output)
 
+    def test_round21_configured_host_discovery_and_false_port_retention(self):
+        from ghydra.config.defaults import GhidraConfig
+
+        os.environ.pop("GHYDRA_IDA_PORT", None)
+        os.environ.pop("GHYDRA_IDA_URL", None)
+        os.environ.pop("GHYDRA_IDA_HOST", None)
+
+        # 1. Codex R21 Finding 1: discovery honors the configured host.
+        inst_a = {"host": "127.0.0.1", "port": 17777, "endpoint": "http://127.0.0.1:17777/mcp", "reachable": True}
+        inst_b = {"host": "127.0.0.2", "port": 17777, "endpoint": "http://127.0.0.2:17777/mcp", "reachable": True}
+        with mock.patch.object(ida_helper, "discover_instances", return_value=[inst_a]):
+            with self.assertRaises(ida_helper.IDAError) as exc:
+                ida_helper.resolve_client({"enabled": True, "host": "127.0.0.2"})
+            self.assertEqual("IDA_MISSING", exc.exception.code)
+        with mock.patch.object(ida_helper, "discover_instances", return_value=[inst_a, inst_b]), \
+                mock.patch.object(ida_helper, "select_instance", side_effect=lambda insts, **kw: insts[0]):
+            client, _ = ida_helper.resolve_client({"enabled": True, "host": "127.0.0.2"})
+            self.assertEqual("127.0.0.2", client.host)
+            self.assertEqual(17777, client.port)
+        with mock.patch.dict(os.environ, {"GHYDRA_IDA_HOST": "127.0.0.2"}, clear=False), \
+                mock.patch.object(ida_helper, "discover_instances", return_value=[inst_a]):
+            with self.assertRaises(ida_helper.IDAError):
+                ida_helper.resolve_client({"enabled": True})
+        with mock.patch.object(ida_helper, "discover_instances", return_value=[inst_a]), \
+                mock.patch.object(ida_helper, "select_instance", side_effect=lambda insts, **kw: insts[0]):
+            client, _ = ida_helper.resolve_client({"enabled": True})
+            self.assertEqual("127.0.0.1", client.host)
+
+        # Bridge mirror: _ida_select_endpoint filters by the configured host.
+        with mock.patch.object(bridge, "_ida_settings", return_value={"enabled": True, "allow_remote": False, "allow_unsafe": False, "host": "127.0.0.2", "port": 0, "url": ""}), \
+                mock.patch.object(bridge, "_ida_config_raw_section", return_value={"host": "127.0.0.2"}), \
+                mock.patch.object(bridge, "_ida_discover_instances", return_value=[inst_a]):
+            with self.assertRaises(bridge._IdaFailure) as b_exc:
+                bridge._ida_select_endpoint()
+            self.assertEqual("IDA_MISSING", b_exc.exception.code)
+        with mock.patch.object(bridge, "_ida_settings", return_value={"enabled": True, "allow_remote": False, "allow_unsafe": False, "host": "127.0.0.2", "port": 0, "url": ""}), \
+                mock.patch.object(bridge, "_ida_config_raw_section", return_value={"host": "127.0.0.2"}), \
+                mock.patch.object(bridge, "_ida_discover_instances", return_value=[inst_a, inst_b]):
+            ep, _ = bridge._ida_select_endpoint()
+            self.assertEqual("http://127.0.0.2:17777/mcp", ep)
+
+        # 2. Codex R21 Finding 2: port False survives loading and section construction.
+        cfg_false = GhidraConfig.from_dict({"ida": {"enabled": True, "port": False}})
+        self.assertIs(False, cfg_false.ida_port)
+        self.assertIs(False, cfg_false.ida_section()["port"])
+        self.assertIs(False, cfg_false.to_dict()["ida"]["port"])
+        with mock.patch.object(ida_helper, "discover_instances", return_value=[inst_a]) as m_disc:
+            with self.assertRaises(ida_helper.IDAError) as f_exc:
+                ida_helper.resolve_client(cfg_false.ida_section())
+            self.assertEqual("IDA_ERROR", f_exc.exception.code)
+            m_disc.assert_not_called()
+        entry_f, reason_f = mcpconfig.ida_entry(cfg_false.ida_section())
+        self.assertIsNone(entry_f)
+        self.assertIn("invalid ida port", reason_f.lower())
+        cfg_doc = type("Cfg", (), {"ida_section": lambda self: {"enabled": True, "port": False}})()
+        self.assertEqual(doctor.STATUS_FAIL, doctor.check_ida(cfg_doc).status)
+
 
 if __name__ == "__main__":
     unittest.main()

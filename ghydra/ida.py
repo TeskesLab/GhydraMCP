@@ -2173,6 +2173,15 @@ def resolve_client(
 
     validate_raw_port(raw_port_for_validation(section))
     instances = discover_instances(allow_remote=allow_remote)
+    configured_host = str((section or {}).get("host") or os.environ.get(ENV_HOST) or "").strip()
+    if configured_host:
+        want_host = connectable_host(configured_host).lower()
+        instances = [inst for inst in instances if str(inst.get("host") or "").lower() == want_host]
+        if not instances:
+            raise IDAError(
+                f"No running ida-pro-mcp instance found on configured host {configured_host!r}.",
+                code="IDA_MISSING",
+            )
     selected = select_instance(instances, md5=md5, binary_path=binary_path)
     return (
         Client(

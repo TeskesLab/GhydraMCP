@@ -12742,8 +12742,18 @@ def _ida_select_endpoint(ida_port: int | None = None, ida_url: str = "",
         except ValueError as exc:
             raise _IdaFailure(str(exc), "IDA_ERROR") from exc
         return _ida_validate_url(raw_ep, allow_remote=allow_remote, allow_unsafe=allow_unsafe), settings
-    _ida_validate_raw_port(_ida_raw_port_for_validation(_ida_config_raw_section()))
+    raw_section = _ida_config_raw_section()
+    _ida_validate_raw_port(_ida_raw_port_for_validation(raw_section))
     instances = _ida_discover_instances(allow_remote=allow_remote)
+    configured_host = str(raw_section.get("host") or os.environ.get("GHYDRA_IDA_HOST") or "").strip()
+    if configured_host:
+        want_host = _ida_connectable_host(configured_host).lower()
+        instances = [inst for inst in instances if str(inst.get("host") or "").lower() == want_host]
+        if not instances:
+            raise _IdaFailure(
+                f"No running ida-pro-mcp instance found on configured host {configured_host!r}.",
+                "IDA_MISSING",
+            )
     if not instances:
         raise _IdaFailure("No running ida-pro-mcp instances found; pass ida_port or ida_url.", "IDA_MISSING")
     if len(instances) > 1:

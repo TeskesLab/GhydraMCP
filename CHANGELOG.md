@@ -98,6 +98,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   execution uses (explicit URL > explicit port > explicit host > configured URL
   > configured port > discovery), so `--ida-port` is no longer shadowed by a
   configured `ida.url` in the plan.
+- IDA instance discovery honors a configured `ida.host` / `GHYDRA_IDA_HOST`:
+  `resolve_client` and the bridge `_ida_select_endpoint` filter discovered
+  instances to the configured host and refuse with `IDA_MISSING` when none
+  match, instead of silently selecting an instance on another host.
+- `"ida": {"port": false}` is retained raw through `GhidraConfig.from_dict` and
+  `ida_section()` (like `true`), so the boolean-port validation refuses it
+  instead of falling through to instance discovery.
 - Loopback IDA JSON-RPC and overflow downloads clear the `all` proxy entry as
   well as `http`/`https`, so an ambient `ALL_PROXY`/`all_proxy` can no longer
   receive annotation bodies or supply responses when `allow_remote` is off.
