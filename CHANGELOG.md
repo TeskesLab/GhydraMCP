@@ -90,6 +90,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   `"ida": {"port": true}` (or an unparseable value) is kept raw through
   `GhidraConfig.from_dict`, so the boolean-port validation in `mcp-config`,
   `doctor` and the client still reports it instead of connecting to port 1.
+  Runtime endpoint selection (`resolve_client`, bridge `_ida_select_endpoint`)
+  now validates the winning raw port before falling back to instance discovery,
+  so an invalid configured endpoint is refused instead of silently selecting a
+  discovered IDB.
+- `ghydra --dry-run ida call` previews the endpoint with the same precedence
+  execution uses (explicit URL > explicit port > explicit host > configured URL
+  > configured port > discovery), so `--ida-port` is no longer shadowed by a
+  configured `ida.url` in the plan.
 - Loopback IDA JSON-RPC and overflow downloads clear the `all` proxy entry as
   well as `http`/`https`, so an ambient `ALL_PROXY`/`all_proxy` can no longer
   receive annotation bodies or supply responses when `allow_remote` is off.

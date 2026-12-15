@@ -12219,13 +12219,57 @@ def _ida_validate_url(url: str, *, allow_remote: bool = False, allow_unsafe: boo
     return urlunparse((parsed.scheme, netloc, path, "", query, ""))
 
 
-def _ida_settings() -> dict:
+def _ida_config_raw_section() -> dict:
     try:
         with open(KUNA_CONFIG_FILE, "r", encoding="utf-8") as handle:
             raw = json.load(handle)
     except (OSError, ValueError):
         raw = {}
-    section = raw.get("ida") if isinstance(raw, dict) and isinstance(raw.get("ida"), dict) else {}
+    return raw.get("ida") if isinstance(raw, dict) and isinstance(raw.get("ida"), dict) else {}
+
+
+def _ida_raw_port_for_validation(section: Optional[dict] = None):
+    """The raw port from the source that wins _ida_settings precedence (config over env)."""
+    settings = dict(section or {})
+    cfg_raw = settings.get("port")
+    env_raw = os.environ.get("GHYDRA_IDA_PORT")
+
+    def _to_int(raw):
+        if isinstance(raw, bool):
+            return 0
+        try:
+            return int(raw) if raw not in (None, "") else 0
+        except (TypeError, ValueError):
+            return 0
+
+    if _to_int(cfg_raw):
+        return cfg_raw
+    if _to_int(env_raw):
+        return env_raw.strip() if isinstance(env_raw, str) else env_raw
+    if cfg_raw not in (None, ""):
+        return cfg_raw
+    if env_raw is not None and str(env_raw).strip() != "":
+        return env_raw.strip() if isinstance(env_raw, str) else env_raw
+    return None
+
+
+def _ida_validate_raw_port(raw_port) -> int:
+    """Parse a raw configured port; 0 means unset, invalid values raise _IdaFailure."""
+    if isinstance(raw_port, bool):
+        raise _IdaFailure(f"Invalid IDA port {raw_port!r}.", "IDA_ERROR")
+    if raw_port in (None, "") or (raw_port == 0 and not isinstance(raw_port, str)):
+        return 0
+    try:
+        port_num = int(raw_port)
+    except (TypeError, ValueError) as exc:
+        raise _IdaFailure(f"Invalid IDA port {raw_port!r}.", "IDA_ERROR") from exc
+    if not (1 <= port_num <= 65535):
+        raise _IdaFailure(f"Invalid IDA port {port_num}; expected 1-65535.", "IDA_ERROR")
+    return port_num
+
+
+def _ida_settings() -> dict:
+    section = _ida_config_raw_section()
 
     if "enabled" in section and section["enabled"] is not None:
         enabled = _kuna_truthy(section["enabled"])
@@ -12698,6 +12742,7 @@ def _ida_select_endpoint(ida_port: int | None = None, ida_url: str = "",
         except ValueError as exc:
             raise _IdaFailure(str(exc), "IDA_ERROR") from exc
         return _ida_validate_url(raw_ep, allow_remote=allow_remote, allow_unsafe=allow_unsafe), settings
+    _ida_validate_raw_port(_ida_raw_port_for_validation(_ida_config_raw_section()))
     instances = _ida_discover_instances(allow_remote=allow_remote)
     if not instances:
         raise _IdaFailure("No running ida-pro-mcp instances found; pass ida_port or ida_url.", "IDA_MISSING")

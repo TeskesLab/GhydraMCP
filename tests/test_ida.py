@@ -4201,7 +4201,7 @@ class CodexReviewRegressionTests(unittest.TestCase):
         self.assertEqual(doc_res_url.status, doctor_mod.STATUS_FAIL)
         entry_p, reason_p = mcpconfig_mod.ida_entry({"enabled": True, "port": 70000})
         self.assertIsNone(entry_p)
-        self.assertIn("invalid IDA port", reason_p or "")
+        self.assertIn("invalid ida port", (reason_p or "").lower())
         entry_u, reason_u = mcpconfig_mod.ida_entry({"enabled": True, "url": "http://127.0.0.1:notaport/mcp"})
         self.assertIsNone(entry_u)
         self.assertTrue(bool(reason_u))
@@ -4692,7 +4692,7 @@ class CodexReviewRegressionTests(unittest.TestCase):
             self.assertEqual("http://127.0.0.1:13337/mcp", no_port["url"])
             bad_cfg, bad_cfg_reason = mcpconfig_mod.ida_entry({"enabled": True, "port": "abc"})
             self.assertIsNone(bad_cfg)
-            self.assertIn("invalid IDA port", bad_cfg_reason)
+            self.assertIn("invalid ida port", bad_cfg_reason.lower())
 
     def test_round19_unowned_readme_preservation_and_raw_bool_port(self):
         from ghydra import doctor as doctor_mod
@@ -4779,7 +4779,7 @@ class CodexReviewRegressionTests(unittest.TestCase):
             os.environ.pop("GHYDRA_IDA_PORT", None)
             bad_entry, bad_reason = mcpconfig_mod.ida_entry(cfg_bool.ida_section())
             self.assertIsNone(bad_entry)
-            self.assertIn("invalid IDA port", bad_reason)
+            self.assertIn("invalid ida port", bad_reason.lower())
             self.assertEqual(doctor_mod.STATUS_FAIL, doctor_mod.check_ida(cfg_bool).status)
 
         cfg_bad_str = GhidraConfig.from_dict({"ida": {"enabled": True, "port": "abc"}})
@@ -4788,7 +4788,72 @@ class CodexReviewRegressionTests(unittest.TestCase):
             os.environ.pop("GHYDRA_IDA_PORT", None)
             bad_str_entry, bad_str_reason = mcpconfig_mod.ida_entry(cfg_bad_str.ida_section())
             self.assertIsNone(bad_str_entry)
-            self.assertIn("invalid IDA port", bad_str_reason)
+            self.assertIn("invalid ida port", bad_str_reason.lower())
+
+    def test_round20_raw_port_discovery_guard_and_dry_run_precedence(self):
+        from ghydra.config.config_manager import ConfigManager
+        from ghydra.config.defaults import GhidraConfig
+
+        os.environ.pop("GHYDRA_IDA_PORT", None)
+        os.environ.pop("GHYDRA_IDA_URL", None)
+
+        # 1. Codex R20 Finding 1: an invalid raw configured port refuses discovery.
+        fake_instances = [{"host": "127.0.0.1", "port": 17777, "endpoint": "http://127.0.0.1:17777/mcp", "reachable": True}]
+        for bad_section in (
+            {"enabled": True, "port": True},
+            {"enabled": True, "port": "abc"},
+            {"enabled": True, "port": 70000},
+        ):
+            with mock.patch.object(ida_helper, "discover_instances", return_value=fake_instances) as m_disc:
+                with self.assertRaises(ida_helper.IDAError) as exc:
+                    ida_helper.resolve_client(bad_section)
+                self.assertEqual("IDA_ERROR", exc.exception.code)
+                m_disc.assert_not_called()
+        cfg_loaded = GhidraConfig.from_dict({"ida": {"enabled": True, "port": True}})
+        with mock.patch.object(ida_helper, "discover_instances", return_value=fake_instances) as m_disc:
+            with self.assertRaises(ida_helper.IDAError):
+                ida_helper.resolve_client(cfg_loaded.ida_section())
+            m_disc.assert_not_called()
+        # No configured port: discovery still works.
+        with mock.patch.object(ida_helper, "discover_instances", return_value=fake_instances), \
+                mock.patch.object(ida_helper, "select_instance", return_value=fake_instances[0]):
+            client, _ = ida_helper.resolve_client({"enabled": True})
+            self.assertEqual(17777, client.port)
+        # A valid env port still wins over an invalid config port.
+        with mock.patch.dict(os.environ, {"GHYDRA_IDA_PORT": "14444"}, clear=False):
+            client, _ = ida_helper.resolve_client({"enabled": True, "port": True})
+            self.assertEqual(14444, client.port)
+
+        # Bridge mirror: _ida_select_endpoint validates the raw port before discovery.
+        with mock.patch.object(bridge, "_ida_settings", return_value={"enabled": True, "allow_remote": False, "allow_unsafe": False, "host": "127.0.0.1", "port": 0, "url": ""}), \
+                mock.patch.object(bridge, "_ida_config_raw_section", return_value={"port": True}), \
+                mock.patch.object(bridge, "_ida_discover_instances", return_value=[]) as m_bdisc:
+            with self.assertRaises(bridge._IdaFailure) as b_exc:
+                bridge._ida_select_endpoint()
+            self.assertEqual("IDA_ERROR", b_exc.exception.code)
+            m_bdisc.assert_not_called()
+
+        # 2. Codex R20 Finding 2: the dry-run preview uses execution's precedence.
+        runner = CliRunner()
+        cfg = GhidraConfig.from_dict({"ida": {"enabled": True, "url": "http://127.0.0.1:13337/mcp", "port": 13337}})
+        with mock.patch.object(ConfigManager, "load", return_value=cfg):
+            r = runner.invoke(cli, ["--json", "--dry-run", "ida", "call", "rename_funcs", "--arg", "name=foo", "--ida-port", "14444"])
+            self.assertEqual(0, r.exit_code, r.output)
+            self.assertEqual("http://127.0.0.1:14444/mcp", json.loads(r.output)["data"]["endpoint"])
+            r2 = runner.invoke(cli, ["--json", "--dry-run", "ida", "call", "rename_funcs", "--arg", "name=foo"])
+            self.assertEqual(0, r2.exit_code, r2.output)
+            self.assertEqual("http://127.0.0.1:13337/mcp", json.loads(r2.output)["data"]["endpoint"])
+            r3 = runner.invoke(cli, ["--json", "--dry-run", "ida", "call", "rename_funcs", "--arg", "name=foo", "--ida-host", "127.0.0.1"])
+            self.assertEqual(0, r3.exit_code, r3.output)
+            self.assertEqual("http://127.0.0.1:13337/mcp", json.loads(r3.output)["data"]["endpoint"])
+        cfg_bool = GhidraConfig.from_dict({"ida": {"enabled": True, "port": True}})
+        with mock.patch.object(ConfigManager, "load", return_value=cfg_bool):
+            r4 = runner.invoke(cli, ["--json", "--dry-run", "ida", "call", "rename_funcs", "--arg", "name=foo", "--ida-port", "14444"])
+            self.assertEqual(0, r4.exit_code, r4.output)
+            self.assertEqual("http://127.0.0.1:14444/mcp", json.loads(r4.output)["data"]["endpoint"])
+            r5 = runner.invoke(cli, ["--json", "--dry-run", "ida", "call", "rename_funcs", "--arg", "name=foo"])
+            self.assertNotEqual(0, r5.exit_code)
+            self.assertIn("IDA_ERROR", r5.output)
 
 
 if __name__ == "__main__":

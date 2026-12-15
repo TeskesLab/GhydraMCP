@@ -519,34 +519,41 @@ def ida_call(
                     f"Refusing unsafe IDA tool {clean_tool!r}; set allow_unsafe=true (?ext=unsafe) to opt in.",
                     code="IDA_UNSAFE_REFUSED",
                 )
+            # Mirror resolve_client's execution precedence exactly:
+            # explicit url > explicit port > explicit host > configured url >
+            # configured port > discovery (no endpoint in the preview).
             preview_endpoint = None
-            raw_url = str(ida_url or settings.get("url") or "").strip()
-            raw_cfg_port = settings.get("port")
-            if ida_port:
-                eff_port = int(ida_port)
-            elif isinstance(raw_cfg_port, bool):
-                raise ida_helper.IDAError(f"Invalid IDA port {raw_cfg_port!r}.", code="IDA_ERROR")
-            else:
-                try:
-                    eff_port = int(raw_cfg_port or 0)
-                except (TypeError, ValueError) as exc:
-                    raise ida_helper.IDAError(f"Invalid IDA port {raw_cfg_port!r}.", code="IDA_ERROR") from exc
+            allow_remote = bool(settings.get("allow_remote"))
+            allow_unsafe = bool(settings.get("allow_unsafe"))
+            explicit_url = str(ida_url or "").strip()
+            cfg_url = str(settings.get("url") or "").strip()
             eff_host = str(ida_host or settings.get("host") or ida_helper.DEFAULT_HOST)
-            if raw_url:
-                preview_endpoint = ida_helper.validate_endpoint_url(
-                    raw_url,
-                    allow_remote=bool(settings.get("allow_remote")),
-                    allow_unsafe=bool(settings.get("allow_unsafe")),
+
+            def _preview_url(raw: str) -> str:
+                return ida_helper.validate_endpoint_url(
+                    raw, allow_remote=allow_remote, allow_unsafe=allow_unsafe
                 )
-            elif eff_port or ida_host:
-                preview_endpoint = ida_helper.validate_endpoint_url(
-                    ida_helper.core_ida_sync.format_endpoint_url(
-                        ida_helper.connectable_host(eff_host),
-                        eff_port or ida_helper.DEFAULT_PORT,
-                    ),
-                    allow_remote=bool(settings.get("allow_remote")),
-                    allow_unsafe=bool(settings.get("allow_unsafe")),
+
+            def _host_url(port_num: int) -> str:
+                return ida_helper.core_ida_sync.format_endpoint_url(
+                    ida_helper.connectable_host(eff_host), port_num
                 )
+
+            if explicit_url:
+                preview_endpoint = _preview_url(explicit_url)
+            elif ida_port:
+                preview_endpoint = _preview_url(_host_url(ida_helper.validate_raw_port(ida_port)))
+            elif ida_host:
+                eff_port = int(settings.get("port") or 0) or ida_helper.DEFAULT_PORT
+                preview_endpoint = _preview_url(_host_url(eff_port))
+            elif cfg_url:
+                preview_endpoint = _preview_url(cfg_url)
+            else:
+                cfg_port = ida_helper.validate_raw_port(
+                    ida_helper.raw_port_for_validation(_section(ctx))
+                )
+                if cfg_port:
+                    preview_endpoint = _preview_url(_host_url(cfg_port))
             preview_doc = {
                 "dry_run": True,
                 "tool": clean_tool,

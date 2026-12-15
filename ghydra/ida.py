@@ -435,6 +435,26 @@ def raw_port_for_validation(section: Optional[dict] = None) -> Any:
     return None
 
 
+def validate_raw_port(raw_port: Any) -> int:
+    """Parse a raw configured port; ``0`` means unset, invalid values raise.
+
+    Boolean ports (``int(True)`` would silently become port 1), unparseable
+    values and out-of-range numbers are refused with ``IDA_ERROR`` so an
+    invalid configured endpoint can never turn into a discovered instance.
+    """
+    if isinstance(raw_port, bool):
+        raise IDAError(f"Invalid IDA port {raw_port!r}.", code="IDA_ERROR")
+    if raw_port in (None, "") or (raw_port == 0 and not isinstance(raw_port, str)):
+        return 0
+    try:
+        port_num = int(raw_port)
+    except (TypeError, ValueError) as exc:
+        raise IDAError(f"Invalid IDA port {raw_port!r}.", code="IDA_ERROR") from exc
+    if not (1 <= port_num <= 65535):
+        raise IDAError(f"Invalid IDA port {port_num}; expected 1-65535.", code="IDA_ERROR")
+    return port_num
+
+
 def require_enabled(settings: Dict[str, Any]) -> None:
     """Raise ``IDA_DISABLED`` if the IDA integration has not been opted into."""
     if not settings.get("enabled"):
@@ -2151,6 +2171,7 @@ def resolve_client(
             settings,
         )
 
+    validate_raw_port(raw_port_for_validation(section))
     instances = discover_instances(allow_remote=allow_remote)
     selected = select_instance(instances, md5=md5, binary_path=binary_path)
     return (

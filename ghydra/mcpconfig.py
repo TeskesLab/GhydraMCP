@@ -126,17 +126,12 @@ def ida_entry(settings: Optional[dict] = None) -> Tuple[Optional[Dict[str, Any]]
     raw_url = resolved.get("url")
     if not raw_url:
         raw_port: Any = ida_helper.raw_port_for_validation(settings)
-        if isinstance(raw_port, bool):
-            return None, f"invalid IDA port {raw_port!r}"
-        if raw_port in (None, "") or (raw_port == 0 and not isinstance(raw_port, str)):
+        try:
+            port_num = ida_helper.validate_raw_port(raw_port)
+        except ida_helper.IDAError as exc:
+            return None, str(exc)
+        if port_num == 0:
             port_num = ida_helper.DEFAULT_PORT
-        else:
-            try:
-                port_num = int(raw_port)
-            except (TypeError, ValueError):
-                return None, f"invalid IDA port {raw_port!r}"
-            if not (1 <= port_num <= 65535):
-                return None, f"invalid IDA port {port_num}; expected 1-65535"
         raw_url = ida_helper.core_ida_sync.format_endpoint_url(
             ida_helper.connectable_host(resolved.get("host")),
             port_num,
