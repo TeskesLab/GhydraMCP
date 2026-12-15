@@ -174,6 +174,7 @@ CORE_RENAMES = {
         "is_generic_name": "_core_ida_is_generic_name",
         "safe_function_slug": "_core_ida_safe_function_slug",
         "allocate_unique_slug": "_core_ida_allocate_unique_slug",
+        "existing_export_stems": "_core_ida_existing_export_stems",
         "parse_ea": "_core_ida_parse_ea",
         "normalize_binary_path": "_core_ida_normalize_binary_path",
         "format_endpoint_url": "_core_ida_format_endpoint_url",

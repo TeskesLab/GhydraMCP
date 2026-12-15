@@ -352,13 +352,7 @@ def check_ida(config: GhidraConfig) -> Check:
         )
 
     url = str(settings.get("url") or "").strip()
-    raw_env_port = os.environ.get(ida_helper.ENV_PORT)
-    if raw_env_port is not None and raw_env_port.strip() != "":
-        raw_port: Any = raw_env_port.strip()
-    elif isinstance(raw_section, dict) and "port" in raw_section:
-        raw_port = raw_section.get("port")
-    else:
-        raw_port = settings.get("port")
+    raw_port: Any = ida_helper.raw_port_for_validation(raw_section)
 
     if isinstance(raw_port, bool):
         return Check(

@@ -125,13 +125,7 @@ def ida_entry(settings: Optional[dict] = None) -> Tuple[Optional[Dict[str, Any]]
         )
     raw_url = resolved.get("url")
     if not raw_url:
-        raw_env_port = os.environ.get(ida_helper.ENV_PORT)
-        if raw_env_port is not None and raw_env_port.strip() != "":
-            raw_port: Any = raw_env_port.strip()
-        elif isinstance(settings, dict) and "port" in settings:
-            raw_port = settings.get("port")
-        else:
-            raw_port = resolved.get("port")
+        raw_port: Any = ida_helper.raw_port_for_validation(settings)
         if isinstance(raw_port, bool):
             return None, f"invalid IDA port {raw_port!r}"
         if raw_port in (None, "") or (raw_port == 0 and not isinstance(raw_port, str)):

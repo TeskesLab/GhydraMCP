@@ -25,7 +25,7 @@ import sys
 import time
 import uuid
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from urllib.parse import parse_qsl, quote, unquote, urlencode, urlparse, urlunparse
 
 import requests
@@ -402,6 +402,39 @@ def resolve_config(section: Optional[dict] = None) -> Dict[str, Any]:
     }
 
 
+def raw_port_for_validation(section: Optional[dict] = None) -> Any:
+    """The raw port value from the source that wins ``resolve_config`` precedence.
+
+    ``resolve_config`` lets a config-file port that parses to a nonzero integer
+    win over ``GHYDRA_IDA_PORT``; this returns the raw value of that same winning
+    source so callers can validate it without re-deriving a different ordering.
+    When no valid port won, an invalid configured value is still returned (so it
+    is reported rather than silently defaulted), preferring the config file over
+    the environment, and ``None`` when neither names a port.
+    """
+    settings = dict(section or {})
+    cfg_raw = settings.get("port")
+    env_raw = os.environ.get(ENV_PORT)
+
+    def _to_int(raw: Any) -> int:
+        if isinstance(raw, bool):
+            return 0
+        try:
+            return int(raw) if raw not in (None, "") else 0
+        except (TypeError, ValueError):
+            return 0
+
+    if _to_int(cfg_raw):
+        return cfg_raw
+    if _to_int(env_raw):
+        return env_raw.strip() if isinstance(env_raw, str) else env_raw
+    if cfg_raw not in (None, ""):
+        return cfg_raw
+    if env_raw is not None and str(env_raw).strip() != "":
+        return env_raw.strip() if isinstance(env_raw, str) else env_raw
+    return None
+
+
 def require_enabled(settings: Dict[str, Any]) -> None:
     """Raise ``IDA_DISABLED`` if the IDA integration has not been opted into."""
     if not settings.get("enabled"):
@@ -758,7 +791,9 @@ class Client:
             "allow_redirects": False,
         }
         if not self.allow_remote:
-            req_kwargs["proxies"] = {"http": None, "https": None}
+            # "all" must be cleared too: requests otherwise merges ALL_PROXY /
+            # all_proxy from the environment and sends the RPC body to it.
+            req_kwargs["proxies"] = {"http": None, "https": None, "all": None}
 
         for attempt in range(max_attempts):
             try:
@@ -903,7 +938,7 @@ class Client:
         try:
             dl_kwargs: Dict[str, Any] = {"timeout": DOWNLOAD_TIMEOUT, "allow_redirects": False}
             if not self.allow_remote:
-                dl_kwargs["proxies"] = {"http": None, "https": None}
+                dl_kwargs["proxies"] = {"http": None, "https": None, "all": None}
             response = requests.get(target, **dl_kwargs)
             if 300 <= response.status_code < 400:
                 raise IDAError(
@@ -2768,34 +2803,84 @@ def _release_export_marker(marker: Path, token: str) -> None:
         pass
 
 
-def _invalidate_export_bundle(dest: Path) -> None:
-    """Remove prior index/sidecar/artifact files before overwriting an export directory."""
+#: Persistent sidecars whose presence marks a directory as a previous IDA export.
+_EXPORT_OWNERSHIP_MARKERS = ("index.jsonl", EXPORT_META, ".idalib_meta.json", ".idalib_md5", ".ghydra_attempt")
+
+
+def _export_dir_owned(dest: Path) -> bool:
+    """True when *dest* holds persistent evidence of a previous IDA export."""
+    return any((dest / name).exists() for name in _EXPORT_OWNERSHIP_MARKERS)
+
+
+def _guard_unowned_export_dir(dest: Path, *, force: bool = False) -> None:
+    """Refuse to export into a directory holding unowned source files.
+
+    A directory that never held an IDA export may be the user's working
+    directory; exporting into it must not delete or overwrite what is already
+    there. ``force=True`` proceeds alongside the files (slug allocation avoids
+    every existing name) but never removes them.
+    """
+    if force or not dest.is_dir() or _export_dir_owned(dest):
+        return
+    if (dest / ".streaming").exists() or (dest / ".streaming.lock").exists():
+        return
+    try:
+        stray = sorted(
+            child.name
+            for child in dest.iterdir()
+            if child.suffix.lower() in (".c", ".asm") and (child.is_file() or child.is_symlink())
+        )
+    except OSError:
+        return
+    if stray:
+        shown = ", ".join(stray[:5]) + (" ..." if len(stray) > 5 else "")
+        raise IDAError(
+            f"Refusing to export into {dest}: the directory holds unowned source files ({shown}). "
+            "Use an empty directory or an existing IDA export directory, or pass force=True "
+            "to export alongside them without overwriting.",
+            code="IDA_ERROR",
+        )
+
+
+def _read_attempt_manifest(dest: Path) -> List[str]:
+    """Filenames recorded by a crashed idalib worker's ``.ghydra_attempt`` manifest."""
+    try:
+        raw = (dest / ".ghydra_attempt").read_text(encoding="utf-8")
+    except OSError:
+        return []
+    return [line.strip() for line in raw.splitlines() if line.strip()]
+
+
+def _invalidate_export_bundle(dest: Path, *, attempt_files: Iterable[str] = ()) -> None:
+    """Remove export-owned artifacts before overwriting; never touch unowned files.
+
+    Cleanup is restricted to artifacts listed by the previous ``index.jsonl``,
+    files created by the current attempt (*attempt_files* / the idalib worker's
+    ``.ghydra_attempt`` manifest), and the bundle's own sidecars. A ``README.md``
+    is only removed when the directory actually held an export.
+    """
+    owned = _export_dir_owned(dest)
+    rels: List[str] = []
     for rec in index_records(dest):
         for key in ("file_c", "file_asm"):
             rel = rec.get(key)
-            if not rel:
+            if rel:
+                rels.append(str(rel))
+    rels.extend(str(rel) for rel in attempt_files if rel)
+    for rel in rels:
+        raw_path = dest / rel
+        try:
+            if raw_path.is_symlink():
+                raw_path.unlink()
                 continue
-            raw_path = dest / str(rel)
-            try:
-                if raw_path.is_symlink():
-                    raw_path.unlink()
-                    continue
-                artifact = _safe_export_file(dest, str(rel))
-                if artifact.is_file():
-                    artifact.unlink()
-            except (IDAError, OSError):
-                pass
-    try:
-        for child in dest.iterdir():
-            if child.suffix.lower() in (".c", ".asm"):
-                try:
-                    if child.is_symlink() or child.is_file():
-                        child.unlink()
-                except OSError:
-                    pass
-    except OSError:
-        pass
-    for name in ("index.jsonl", EXPORT_META, "README.md", ".idalib_meta.json", ".idalib_md5"):
+            artifact = _safe_export_file(dest, rel)
+            if artifact.is_file():
+                artifact.unlink()
+        except (IDAError, OSError):
+            pass
+    for name in ("index.jsonl", EXPORT_META, "README.md", ".idalib_meta.json", ".idalib_md5", ".ghydra_attempt"):
+        if name == "README.md" and not owned:
+            continue
         try:
             p = dest / name
             if p.is_symlink() or p.is_file():
@@ -3123,6 +3208,7 @@ def export_database(
                 code="IDA_NOT_FOUND",
             )
         dest = Path(os.path.abspath(os.path.expanduser(output))) if output else export_work_dir(target)
+        _guard_unowned_export_dir(dest, force=force)
         existing = None if force else export_state(dest)
         if (
             existing
@@ -3229,8 +3315,12 @@ def export_database(
                 c_complete=actual_c,
                 include_disasm=actual_disasm,
             )
+            try:
+                (dest / ".ghydra_attempt").unlink()
+            except OSError:
+                pass
         except BaseException:
-            _invalidate_export_bundle(dest)
+            _invalidate_export_bundle(dest, attempt_files=_read_attempt_manifest(dest))
             raise
         finally:
             _release_export_marker(marker, claim_token)
@@ -3248,6 +3338,7 @@ def export_database(
     source_binary = str(binary or meta.get("path") or health.get("input_path") or health.get("idb_path") or "ida")
     md5 = str(meta.get("md5") or "").strip().lower()
     dest = Path(os.path.abspath(os.path.expanduser(output))) if output else export_work_dir(source_binary, md5=md5)
+    _guard_unowned_export_dir(dest, force=force)
 
     existing = None if force else export_state(dest)
     provenance_ok = bool(existing and export_matches(existing, source_binary, md5=md5))
@@ -3262,6 +3353,7 @@ def export_database(
 
     marker, claim_token = _claim_export_marker(dest)
     records: List[Dict[str, Any]] = []
+    attempt_files: List[str] = []
     failed = 0
     seen_slugs: set[str] = set()
     batch_map: Dict[str, Dict[str, Any]] = {}
@@ -3272,6 +3364,10 @@ def export_database(
     ]
     try:
         _invalidate_export_bundle(dest)
+        try:
+            seen_slugs.update(core_ida_sync.existing_export_stems(child.name for child in dest.iterdir()))
+        except OSError:
+            pass
         for idx in range(0, len(batch_addrs), 20):
             chunk = batch_addrs[idx:idx + 20]
             try:
@@ -3332,11 +3428,13 @@ def export_database(
             batched_code = str(batched.get("code") or "") if (batched is not None and not batched.get("error")) else ""
             if batched_code:
                 _atomic_write_text(dest, file_c, batched_code + ("\n" if not batched_code.endswith("\n") else ""))
+                attempt_files.append(file_c)
             else:
                 try:
                     code, c_truncated = _fetch_full_decompile_code(client, addr)
                     if code:
                         _atomic_write_text(dest, file_c, code + ("\n" if not code.endswith("\n") else ""))
+                        attempt_files.append(file_c)
                     else:
                         file_c = None
                         fn_failed = True
@@ -3362,6 +3460,7 @@ def export_database(
                     if asm_text:
                         file_asm = f"{slug}.asm"
                         _atomic_write_text(dest, file_asm, asm_text)
+                        attempt_files.append(file_asm)
                         batched_asm_used = True
                 if not batched_asm_used:
                     try:
@@ -3369,6 +3468,7 @@ def export_database(
                         if lines:
                             file_asm = f"{slug}.asm"
                             _atomic_write_text(dest, file_asm, "\n".join(lines) + "\n")
+                            attempt_files.append(file_asm)
                     except IDAError as exc:
                         if exc.code == "IDA_TRUNCATED" or exc.code in _FATAL_TRANSPORT_CODES:
                             raise
@@ -3424,7 +3524,7 @@ def export_database(
             include_disasm=actual_disasm,
         )
     except BaseException:
-        _invalidate_export_bundle(dest)
+        _invalidate_export_bundle(dest, attempt_files=attempt_files)
         raise
     finally:
         _release_export_marker(marker, claim_token)

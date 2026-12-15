@@ -78,6 +78,20 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - A partially started HTTP server is stopped and its decompiler disposed when the
   start fails, so a failed instance no longer leaks a bound port and a native
   decompiler process.
+- IDA export bundles no longer delete unowned files: invalidation removes only
+  artifacts listed by the previous `index.jsonl`, files created by the current
+  attempt (tracked per write, and by the idalib worker's `.ghydra_attempt`
+  manifest), and the bundle's own sidecars. Exporting into a directory that
+  never held an export and contains `.c`/`.asm` files is refused unless
+  `force=True`, and slug allocation avoids every existing filename, so user
+  sources are never overwritten.
+- Loopback IDA JSON-RPC and overflow downloads clear the `all` proxy entry as
+  well as `http`/`https`, so an ambient `ALL_PROXY`/`all_proxy` can no longer
+  receive annotation bodies or supply responses when `allow_remote` is off.
+- `ghydra mcp-config --with-ida` and `ghydra doctor` validate the IDA port from
+  the source that wins configuration resolution (config file over
+  `GHYDRA_IDA_PORT`), so the generated MCP endpoint targets the same instance
+  as the CLI and bridge.
 
 ### Changed
 

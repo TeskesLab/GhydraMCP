@@ -48,6 +48,13 @@ def _atomically_write_text(dest_path, content):
             pass
         raise
 
+def _record_attempt(filename):
+    try:
+        with open(os.path.join(out_dir, ".ghydra_attempt"), "a", encoding="utf-8") as fh:
+            fh.write(filename + "\n")
+    except OSError:
+        pass
+
 def _verify_claim(record_worker=False):
     if not claim_token:
         return
@@ -184,6 +191,15 @@ try:
     records = []
     failed = 0
     seen_slugs = set()
+    try:
+        for _existing in os.listdir(out_dir):
+            _low = _existing.lower()
+            if _low.endswith(".asm"):
+                seen_slugs.add(_low[:-4])
+            elif _low.endswith(".c"):
+                seen_slugs.add(_low[:-2])
+    except OSError:
+        pass
     _verify_claim()
     for ea, name, addr_hex in selected_entries:
         max_stem = 120
@@ -219,6 +235,7 @@ try:
                 cfunc = ida_hexrays.decompile(ea)
                 if cfunc:
                     _atomically_write_text(os.path.join(out_dir, c_file), str(cfunc) + "\n")
+                    _record_attempt(c_file)
                     c_ok = True
             except Exception:
                 c_ok = False
@@ -231,6 +248,7 @@ try:
                     lines.append(f"{hex(item_ea)}: {dis}")
                 if lines:
                     _atomically_write_text(os.path.join(out_dir, asm_file), "\n".join(lines) + "\n")
+                    _record_attempt(asm_file)
                     asm_ok = True
             except Exception:
                 asm_ok = False
@@ -284,6 +302,23 @@ def safe_function_slug(name: str, addr: str = "", max_len: int = MAX_EXPORT_STEM
         prefix = cleaned[:limit - 9].rstrip("._-") or "fn"
         cleaned = f"{prefix}_{digest8}"
     return cleaned
+
+
+def existing_export_stems(filenames: Any) -> set:
+    """Lowercase stems of existing ``.c``/``.asm`` filenames.
+
+    Seeding slug allocation with these keeps a new export from overwriting any
+    file already on disk — including unowned user files and orphaned artifacts
+    of a crashed attempt that no index lists.
+    """
+    stems: set = set()
+    for name in filenames or ():
+        low = str(name).lower()
+        if low.endswith(".asm"):
+            stems.add(low[:-4])
+        elif low.endswith(".c"):
+            stems.add(low[:-2])
+    return stems
 
 
 def allocate_unique_slug(

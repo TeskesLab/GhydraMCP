@@ -4281,7 +4281,7 @@ class CodexReviewRegressionTests(unittest.TestCase):
             with self.assertRaises(ida_helper.IDAError):
                 c_post._post({"jsonrpc": "2.0", "id": 1, "method": "tools/list", "params": {}})
             self.assertFalse(m_post.call_args.kwargs.get("allow_redirects", True))
-            self.assertEqual(m_post.call_args.kwargs.get("proxies"), {"http": None, "https": None})
+            self.assertEqual(m_post.call_args.kwargs.get("proxies"), {"http": None, "https": None, "all": None})
 
         with mock.patch.object(
             bridge.requests,
@@ -4291,7 +4291,7 @@ class CodexReviewRegressionTests(unittest.TestCase):
             with self.assertRaises(bridge._IdaFailure):
                 bridge._ida_post("http://127.0.0.1:13337/mcp", "tools/list", {})
             self.assertFalse(m_bpost.call_args.kwargs.get("allow_redirects", True))
-            self.assertEqual(m_bpost.call_args.kwargs.get("proxies"), {"http": None, "https": None})
+            self.assertEqual(m_bpost.call_args.kwargs.get("proxies"), {"http": None, "https": None, "all": None})
 
         # 3. Codex R17 Finding 3: paginate >1000 functions in sync_annotations, ida_sync, collect_ghidra, collect_ida
         g_pages = [
@@ -4456,6 +4456,243 @@ class CodexReviewRegressionTests(unittest.TestCase):
         out_disasm = tfmt.format_ida({"kind": "disasm", "data": {"addr": "0x1", "asm": {"lines": ["0x1: nop"], "cursor": {"done": False}}}})
         self.assertIn("partial", out_disasm)
         self.assertFalse(ida_helper._pid_alive(99999999))
+
+    def test_round18_unowned_export_files_all_proxy_and_port_precedence(self):
+        import requests as requests_mod
+
+        from ghydra import doctor as doctor_mod
+        from ghydra import mcpconfig as mcpconfig_mod
+        from ghydra.core import ida_sync as core_ida_sync
+
+        # 1. Codex R18 Finding 1: an unowned working directory is never swept.
+        state_a = _FakeIDAState(module="a.exe", md5="11" * 16)
+        state_a.functions_list = [{"addr": "0x140001000", "name": "manual_analysis", "size": "0x10"}]
+        with tempfile.TemporaryDirectory() as tmp, _ServerFixture(state_a) as srv_a:
+            client_a = ida_helper.Client(port=srv_a.port)
+            work = Path(tmp, "work")
+            work.mkdir()
+            (work / "manual_analysis.c").write_text("/* user C source */\n", encoding="utf-8")
+            (work / "manual_patch.asm").write_text("; user ASM source\n", encoding="utf-8")
+
+            with self.assertRaises(ida_helper.IDAError) as refused:
+                ida_helper.export_database(client_a, output=str(work), include_disasm=False)
+            self.assertEqual("IDA_ERROR", refused.exception.code)
+            self.assertIn("unowned", str(refused.exception))
+            self.assertEqual("/* user C source */\n", (work / "manual_analysis.c").read_text(encoding="utf-8"))
+            self.assertEqual("; user ASM source\n", (work / "manual_patch.asm").read_text(encoding="utf-8"))
+
+            forced = ida_helper.export_database(client_a, output=str(work), include_disasm=False, force=True)
+            self.assertFalse(forced["reused"])
+            self.assertEqual("/* user C source */\n", (work / "manual_analysis.c").read_text(encoding="utf-8"))
+            self.assertEqual("; user ASM source\n", (work / "manual_patch.asm").read_text(encoding="utf-8"))
+            recs = ida_helper.index_records(work)
+            self.assertEqual(1, len(recs))
+            self.assertNotEqual("manual_analysis.c", recs[0]["file_c"])
+            self.assertIn("return 0", ida_helper.read_export(str(work), "manual_analysis", artifact="c")["text"])
+
+            # An owned directory: re-export replaces indexed artifacts but keeps user files.
+            (work / "precious.c").write_text("/* keep me */\n", encoding="utf-8")
+            ida_helper.export_database(client_a, output=str(work), include_disasm=False, force=True)
+            self.assertEqual("/* keep me */\n", (work / "precious.c").read_text(encoding="utf-8"))
+
+            # Failure-path cleanup removes only the current attempt's artifacts.
+            state_b = _FakeIDAState(module="b.exe", md5="22" * 16)
+            state_b.functions_list = [{"addr": "0x140001000", "name": "beta_fn", "size": "0x10"}]
+            with _ServerFixture(state_b) as srv_b:
+                client_b = ida_helper.Client(port=srv_b.port)
+
+                def _no_batch(addrs, *, fmt="json", fetch_full=True):
+                    raise ida_helper.IDAError("no batch", code="IDA_ERROR")
+
+                with mock.patch.object(client_b, "export_funcs", side_effect=_no_batch), \
+                        mock.patch.object(client_b, "decompile", return_value={"data": {"code": "int beta_fn(void) { return 2; }"}}), \
+                        mock.patch.object(ida_helper, "_fetch_full_disasm_lines", side_effect=OSError("disk fail")):
+                    with self.assertRaises(OSError):
+                        ida_helper.export_database(client_b, output=str(work), include_disasm=True, force=True)
+            self.assertIsNone(ida_helper.export_state(str(work)))
+            self.assertFalse((work / "beta_fn.c").exists())
+            self.assertEqual("/* keep me */\n", (work / "precious.c").read_text(encoding="utf-8"))
+            self.assertEqual("/* user C source */\n", (work / "manual_analysis.c").read_text(encoding="utf-8"))
+
+            # A directory with only unrelated non-source files needs no force.
+            notes = Path(tmp, "notes")
+            notes.mkdir()
+            (notes / "notes.txt").write_text("hello", encoding="utf-8")
+            ok = ida_helper.export_database(client_a, output=str(notes), include_disasm=False)
+            self.assertFalse(ok["reused"])
+            self.assertEqual("hello", (notes / "notes.txt").read_text(encoding="utf-8"))
+
+        # 2. idalib worker attempt manifest: success removes it, failure cleans only its files.
+        with tempfile.TemporaryDirectory() as tmp:
+            fake_bin = os.path.join(tmp, "sample.exe")
+            Path(fake_bin).write_bytes(b"MZ")
+
+            def _ok_worker(cmd, kwargs):
+                dest = Path(cmd[4])
+                (dest / "sub_1000.c").write_text("int sub_1000(void) { return 1; }\n", encoding="utf-8")
+                (dest / "sub_1000.asm").write_text("0x1000: ret\n", encoding="utf-8")
+                (dest / ".ghydra_attempt").write_text("sub_1000.c\nsub_1000.asm\n", encoding="utf-8")
+                (dest / "index.jsonl").write_text(
+                    json.dumps({"addr": "0x1000", "name": "sub_1000", "slug": "sub_1000", "file_c": "sub_1000.c", "file_asm": "sub_1000.asm"}) + "\n",
+                    encoding="utf-8",
+                )
+
+            out_ok = os.path.join(tmp, "ok")
+            with mock.patch("subprocess.Popen", _make_fake_popen(callback=_ok_worker)):
+                exp = ida_helper.export_database(backend="idalib", idb_path=fake_bin, output=out_ok)
+            self.assertEqual(1, exp["functions"])
+            self.assertFalse(os.path.exists(os.path.join(out_ok, ".ghydra_attempt")))
+
+            def _crashed_worker(cmd, kwargs):
+                dest = Path(cmd[4])
+                (dest / "partial_fn.c").write_text("partial\n", encoding="utf-8")
+                (dest / ".ghydra_attempt").write_text("partial_fn.c\n", encoding="utf-8")
+
+            out_bad = os.path.join(tmp, "bad")
+            with mock.patch("subprocess.Popen", _make_fake_popen(returncode=1, stderr="boom", callback=_crashed_worker)):
+                with self.assertRaises(ida_helper.IDAError):
+                    ida_helper.export_database(backend="idalib", idb_path=fake_bin, output=out_bad)
+            self.assertFalse(os.path.exists(os.path.join(out_bad, "partial_fn.c")))
+            self.assertFalse(os.path.exists(os.path.join(out_bad, ".ghydra_attempt")))
+
+        self.assertIn(".ghydra_attempt", ida_helper._IDALIB_EXPORT_SCRIPT)
+        self.assertIn("os.listdir(out_dir)", ida_helper._IDALIB_EXPORT_SCRIPT)
+        self.assertEqual(ida_helper._IDALIB_EXPORT_SCRIPT, bridge._CORE_IDALIB_EXPORT_SCRIPT)
+        self.assertEqual({"foo"}, core_ida_sync.existing_export_stems(["foo.c", "FOO.ASM", "bar.txt"]))
+        self.assertEqual({"foo"}, bridge._core_ida_existing_export_stems(["foo.c", "FOO.ASM", "bar.txt"]))
+
+        # 3. Bridge mirror: guard, ownership-restricted invalidation, attempt cleanup.
+        with tempfile.TemporaryDirectory() as tmp:
+            b_work = os.path.join(tmp, "bwork")
+            os.makedirs(b_work)
+            with open(os.path.join(b_work, "user.c"), "w", encoding="utf-8") as fh:
+                fh.write("/* user */\n")
+            with self.assertRaises(bridge._IdaFailure):
+                bridge._ida_guard_unowned_export_dir(b_work)
+            bridge._ida_guard_unowned_export_dir(b_work, force=True)
+            with open(os.path.join(b_work, "README.md"), "w", encoding="utf-8") as fh:
+                fh.write("user readme\n")
+            bridge._ida_invalidate_export_bundle(b_work)
+            self.assertTrue(os.path.isfile(os.path.join(b_work, "user.c")))
+            self.assertTrue(os.path.isfile(os.path.join(b_work, "README.md")))
+
+            b_owned = os.path.join(tmp, "bowned")
+            os.makedirs(b_owned)
+            with open(os.path.join(b_owned, "owned.c"), "w", encoding="utf-8") as fh:
+                fh.write("old export\n")
+            with open(os.path.join(b_owned, "precious.c"), "w", encoding="utf-8") as fh:
+                fh.write("/* keep */\n")
+            with open(os.path.join(b_owned, "index.jsonl"), "w", encoding="utf-8") as fh:
+                fh.write(json.dumps({"addr": "0x1", "name": "owned", "slug": "owned", "file_c": "owned.c", "file_asm": None}) + "\n")
+            with open(os.path.join(b_owned, ".ghydra.json"), "w", encoding="utf-8") as fh:
+                fh.write("{}")
+            with open(os.path.join(b_owned, "README.md"), "w", encoding="utf-8") as fh:
+                fh.write("export readme\n")
+            bridge._ida_invalidate_export_bundle(b_owned)
+            self.assertFalse(os.path.exists(os.path.join(b_owned, "owned.c")))
+            self.assertFalse(os.path.exists(os.path.join(b_owned, "index.jsonl")))
+            self.assertFalse(os.path.exists(os.path.join(b_owned, "README.md")))
+            self.assertEqual("/* keep */\n", Path(b_owned, "precious.c").read_text(encoding="utf-8"))
+
+            b_run = os.path.join(tmp, "brun")
+            os.makedirs(b_run)
+            with open(os.path.join(b_run, "precious.c"), "w", encoding="utf-8") as fh:
+                fh.write("/* keep */\n")
+            with _ServerFixture(state_a) as srv_a:
+                cnt, _ = bridge._ida_run_mcp_export(
+                    f"http://127.0.0.1:{srv_a.port}/mcp",
+                    {"allow_remote": False, "allow_unsafe": False},
+                    b_run, state_a.input_path, state_a.md5, [], 10, False,
+                )
+                self.assertEqual(1, cnt)
+            self.assertEqual("/* keep */\n", Path(b_run, "precious.c").read_text(encoding="utf-8"))
+            state_b2 = _FakeIDAState(module="b.exe", md5="22" * 16)
+            state_b2.functions_list = [{"addr": "0x140001000", "name": "beta_fn", "size": "0x10"}]
+            with mock.patch.object(bridge, "_ida_collect_mcp_export_functions", side_effect=lambda *a: (state_b2.functions_list, 1, True)), \
+                    mock.patch.object(bridge, "_ida_call_tool", side_effect=RuntimeError("boom")):
+                with self.assertRaises(RuntimeError):
+                    bridge._ida_run_mcp_export(
+                        "http://127.0.0.1:1/mcp",
+                        {"allow_remote": False, "allow_unsafe": False},
+                        b_run, state_b2.input_path, state_b2.md5, [], 10, False,
+                    )
+            self.assertIsNone(bridge._ida_export_state(b_run))
+            self.assertFalse(os.path.exists(os.path.join(b_run, "beta_fn.c")))
+            self.assertEqual("/* keep */\n", Path(b_run, "precious.c").read_text(encoding="utf-8"))
+
+        # 4. Codex R18 Finding 2: ALL_PROXY / all_proxy must not carry loopback RPC bodies.
+        with mock.patch.object(requests_mod.utils, "getproxies", return_value={"all": "http://127.0.0.1:9"}):
+            sess = requests_mod.Session()
+            leaky = sess.merge_environment_settings(
+                "http://127.0.0.1:13337/mcp", {"http": None, "https": None}, None, None, None)
+            self.assertTrue(leaky["proxies"])
+            sealed = sess.merge_environment_settings(
+                "http://127.0.0.1:13337/mcp", {"http": None, "https": None, "all": None}, None, None, None)
+            self.assertFalse(sealed["proxies"])
+
+        c_dl = ida_helper.Client(url="http://127.0.0.1:13337/mcp")
+        with mock.patch.object(
+            ida_helper.requests, "get",
+            return_value=mock.MagicMock(status_code=200, json=lambda: {"data": ["full"]}),
+        ) as m_get:
+            c_dl.download_output("/output/abc.json")
+            self.assertEqual(m_get.call_args.kwargs.get("proxies"), {"http": None, "https": None, "all": None})
+
+        truncated_reply = {
+            "content": [{"type": "text", "text": json.dumps({"data": ["partial"]})}],
+            "structuredContent": {"data": ["partial"]},
+            "_meta": {"ida_mcp": {"output_truncated": True, "download_url": "/output/abc.json"}},
+        }
+
+        def _fake_post(endpoint, method, params=None, **kwargs):
+            if method == "tools/list":
+                return {"tools": []}
+            return truncated_reply
+
+        with mock.patch.object(bridge, "_ida_post", side_effect=_fake_post), \
+                mock.patch.object(
+                    bridge.requests, "get",
+                    return_value=mock.MagicMock(status_code=200, json=lambda: {"data": ["full"]}),
+                ) as m_bget:
+            out = bridge._ida_call_tool("http://127.0.0.1:13337/mcp", "list_funcs", {}, fetch_full=True)
+            self.assertEqual({"data": ["full"]}, out["data"])
+            self.assertEqual(m_bget.call_args.kwargs.get("proxies"), {"http": None, "https": None, "all": None})
+
+        # 5. Codex R18 Finding 3: configured port wins over GHYDRA_IDA_PORT in entry & doctor.
+        with mock.patch.dict(os.environ, {"GHYDRA_IDA_PORT": "14444"}, clear=False):
+            self.assertEqual(13338, ida_helper.resolve_config({"port": 13338})["port"])
+            entry, reason = mcpconfig_mod.ida_entry({"enabled": True, "port": 13338})
+            self.assertIsNone(reason)
+            self.assertEqual("http://127.0.0.1:13338/mcp", entry["url"])
+
+            cfg = type("Cfg", (), {"ida_section": lambda self: {"enabled": True, "port": 13338}})()
+            with mock.patch.object(ida_helper, "Client") as m_client:
+                m_client.return_value.health.return_value = {"module": "sample.exe"}
+                m_client.return_value.endpoint = "http://127.0.0.1:13338/mcp"
+                chk = doctor_mod.check_ida(cfg)
+                self.assertEqual(doctor_mod.STATUS_OK, chk.status)
+                self.assertEqual(13338, m_client.call_args.kwargs.get("port"))
+
+            env_only, _ = mcpconfig_mod.ida_entry({"enabled": True})
+            self.assertEqual("http://127.0.0.1:14444/mcp", env_only["url"])
+            # An invalid config port does not win resolution; the valid env port does.
+            self.assertEqual(14444, ida_helper.resolve_config({"port": "abc"})["port"])
+            env_wins, _ = mcpconfig_mod.ida_entry({"enabled": True, "port": "abc"})
+            self.assertEqual("http://127.0.0.1:14444/mcp", env_wins["url"])
+
+        with mock.patch.dict(os.environ, {"GHYDRA_IDA_PORT": "abc"}, clear=False):
+            wins, _ = mcpconfig_mod.ida_entry({"enabled": True, "port": 13338})
+            self.assertEqual("http://127.0.0.1:13338/mcp", wins["url"])
+            cfg_bad = type("Cfg", (), {"ida_section": lambda self: {"enabled": True}})()
+            self.assertEqual(doctor_mod.STATUS_FAIL, doctor_mod.check_ida(cfg_bad).status)
+
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GHYDRA_IDA_PORT", None)
+            no_port, _ = mcpconfig_mod.ida_entry({"enabled": True})
+            self.assertEqual("http://127.0.0.1:13337/mcp", no_port["url"])
+            bad_cfg, bad_cfg_reason = mcpconfig_mod.ida_entry({"enabled": True, "port": "abc"})
+            self.assertIsNone(bad_cfg)
+            self.assertIn("invalid IDA port", bad_cfg_reason)
 
 
 if __name__ == "__main__":
