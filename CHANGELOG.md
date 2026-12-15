@@ -57,6 +57,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- IDA export reuse is scoped to the active database: `.ghydra.json` now records
+  the IDB path and image base, and both the CLI and the bridge refuse a cached
+  bundle from another IDB of the same binary even though its MD5 matches.
 - IDA disassembly normalization preserves plural instruction `comments` arrays:
   the CLI and the MCP bridge render every annotation (deduplicated against the
   singular `comment`) in text output and in exported `.asm` artifacts instead of

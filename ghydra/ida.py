@@ -2414,6 +2414,8 @@ def export_state(directory: Path | str) -> Optional[Dict[str, Any]]:
         "mtime": meta.get("mtime"),
         "size": meta.get("size"),
         "md5": meta.get("md5") or "",
+        "idb_path": meta.get("idb_path") or "",
+        "image_base": meta.get("image_base"),
         "backend": meta.get("backend") or "mcp",
         "created": meta.get("created"),
         "functions": len(records),
@@ -3282,6 +3284,7 @@ def export_database(
         if (
             existing
             and export_matches(existing, target)
+            and core_ida_sync.export_session_matches(existing, idb_path=target)
             and export_covers(existing, wanted, max_functions=max_functions, include_disasm=include_disasm)
         ):
             return {**existing, "reused": True}
@@ -3375,6 +3378,7 @@ def export_database(
                 dest,
                 target,
                 md5=md5,
+                idb_path=target,
                 backend="idalib",
                 failed=failed,
                 filtered=bool(wanted),
@@ -3406,15 +3410,30 @@ def export_database(
     meta = client.metadata()
     source_binary = str(binary or meta.get("path") or health.get("input_path") or health.get("idb_path") or "ida")
     md5 = str(meta.get("md5") or "").strip().lower()
+    idb_identity = str(
+        health.get("idb_path")
+        or meta.get("idb_path")
+        or meta.get("path")
+        or source_binary
+        or ""
+    )
+    image_base = meta.get("base") if meta.get("base") is not None else health.get("imagebase")
     dest = Path(os.path.abspath(os.path.expanduser(output))) if output else export_work_dir(source_binary, md5=md5)
     _guard_unowned_export_dir(dest, force=force)
     _preserve_unowned_readme(dest)
 
     existing = None if force else export_state(dest)
     provenance_ok = bool(existing and export_matches(existing, source_binary, md5=md5))
+    session_ok = bool(
+        existing
+        and core_ida_sync.export_session_matches(
+            existing, idb_path=idb_identity, image_base=image_base
+        )
+    )
     if (
         existing
         and provenance_ok
+        and session_ok
         and export_covers(existing, wanted, max_functions=max_functions, include_disasm=include_disasm)
     ):
         return {**existing, "reused": True}
@@ -3584,6 +3603,8 @@ def export_database(
             dest,
             source_binary,
             md5=md5,
+            idb_path=idb_identity,
+            image_base=image_base,
             backend="mcp",
             failed=failed,
             filtered=bool(wanted),

@@ -992,6 +992,34 @@ def normalize_page_payload(payload: Any, *, item_key: str = "data") -> Dict[str,
     return page
 
 
+def export_session_matches(
+    state: Dict[str, Any],
+    *,
+    idb_path: str = "",
+    image_base: Any = None,
+) -> bool:
+    """Return True when a cached export belongs to the same IDB and image base.
+
+    Two IDBs over one input binary share that binary's MD5 but describe different
+    addresses. A bundle written before these fields existed has no recorded
+    identity, so it is refused whenever the caller can supply one instead of
+    being silently reused across databases.
+    """
+    if not isinstance(state, dict):
+        return False
+    want_idb = normalize_binary_path(idb_path)
+    want_ea = parse_ea(image_base)
+    rec_idb = normalize_binary_path(state.get("idb_path"))
+    rec_ea = parse_ea(state.get("image_base"))
+    if want_idb or rec_idb:
+        if want_idb != rec_idb:
+            return False
+    if want_ea is not None or rec_ea is not None:
+        if want_ea != rec_ea:
+            return False
+    return True
+
+
 def export_covers(
     state: Dict[str, Any],
     functions: Optional[List[str]],

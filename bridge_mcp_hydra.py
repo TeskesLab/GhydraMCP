@@ -2440,7 +2440,7 @@ def _core_raw_import_arguments(options):
 # <<< end generated from ghydra/core/raw_import.py
 
 
-# >>> generated from ghydra/core/ida_sync.py (f04e74d0b1486277) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/ida_sync.py (152b464ae3c5ec20) — edit the core, then run scripts/gen_core.py
 _CORE_IDA_SYNC_DIRECTIONS = ('ghidra-to-ida', 'ida-to-ghidra')
 
 _CORE_IDA_MAX_EXPORT_STEM_LEN = 120
@@ -2999,6 +2999,28 @@ def _core_ida_normalize_page_payload(payload, *, item_key='data'):
         elif key not in page or page.get(key) is None:
             page[key] = value
     return page
+
+def _core_ida_export_session_matches(state, *, idb_path='', image_base=None):
+    """Return True when a cached export belongs to the same IDB and image base.
+
+    Two IDBs over one input binary share that binary's MD5 but describe different
+    addresses. A bundle written before these fields existed has no recorded
+    identity, so it is refused whenever the caller can supply one instead of
+    being silently reused across databases.
+    """
+    if not isinstance(state, dict):
+        return False
+    want_idb = _core_ida_normalize_binary_path(idb_path)
+    want_ea = _core_ida_parse_ea(image_base)
+    rec_idb = _core_ida_normalize_binary_path(state.get('idb_path'))
+    rec_ea = _core_ida_parse_ea(state.get('image_base'))
+    if want_idb or rec_idb:
+        if want_idb != rec_idb:
+            return False
+    if want_ea is not None or rec_ea is not None:
+        if want_ea != rec_ea:
+            return False
+    return True
 
 def _core_ida_export_covers(state, functions, *, max_functions=None, include_disasm=False):
     """Return True if an existing complete export satisfies *functions*, *max_functions*, and *include_disasm*."""
@@ -13933,6 +13955,8 @@ def _ida_export_state(directory: str) -> Optional[dict]:
         "mtime": meta.get("mtime"),
         "size": meta.get("size"),
         "md5": meta.get("md5") or "",
+        "idb_path": meta.get("idb_path") or "",
+        "image_base": meta.get("image_base"),
         "backend": meta.get("backend") or "mcp",
         "functions": len(records),
         "failed": int(meta.get("failed") or 0),
@@ -14640,7 +14664,8 @@ def _ida_read_attempt_manifest(dest: str) -> list:
 
 def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary: str,
                         md5: str, wanted: list, max_functions: int,
-                        include_disasm: bool, *, marker_claimed: bool = False) -> tuple[int, int]:
+                        include_disasm: bool, *, marker_claimed: bool = False,
+                        idb_identity: str = "", image_base: Any = None) -> tuple[int, int]:
     selected, total_functions, complete = _ida_collect_mcp_export_functions(
         endpoint, settings, wanted, max_functions
     )
@@ -14884,6 +14909,8 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
         meta_doc = {
             "binary": os.path.abspath(str(source_binary or "")),
             "md5": md5,
+            "idb_path": idb_identity,
+            "image_base": image_base,
             "backend": "mcp",
             "created": time.time(),
             "failed": failed,
@@ -14911,7 +14938,7 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
 
 def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: int,
                            include_disasm: bool, *, marker_claimed: bool = False,
-                           claim_token: str = "") -> tuple[int, int]:
+                           claim_token: str = "", idb_identity: str = "") -> tuple[int, int]:
     if marker_claimed:
         marker = os.path.join(dest, ".streaming")
     else:
@@ -15003,6 +15030,7 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
         meta_doc = {
             "binary": os.path.abspath(str(target)),
             "md5": md5,
+            "idb_path": idb_identity,
             "backend": "idalib",
             "created": time.time(),
             "failed": failed,
@@ -15081,11 +15109,13 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
                 return _ida_error(f"Target binary or IDB file does not exist for idalib: {idb_path!r}.", code="IDA_NOT_FOUND")
             source_binary = target
             md5 = ""
+            idb_identity = target
+            image_base = None
             digest = _ida_export_digest(source_binary)
             dest = os.path.join(_ida_export_root(), digest)
             runner = lambda tok: _ida_run_idalib_export(
                 target, dest, wanted, max_functions, include_disasm,
-                marker_claimed=True, claim_token=tok,
+                marker_claimed=True, claim_token=tok, idb_identity=idb_identity,
             )
         else:
             endpoint, settings = _ida_select_endpoint(ida_port, ida_url)
@@ -15101,11 +15131,22 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
                 or "ida"
             )
             md5 = str(meta.get("md5") or "").strip().lower()
+            idb_identity = str(
+                (health.get("idb_path") if isinstance(health, dict) else "")
+                or meta.get("idb_path")
+                or meta.get("path")
+                or source_binary
+                or ""
+            )
+            image_base = meta.get("base")
+            if image_base is None and isinstance(health, dict):
+                image_base = health.get("imagebase")
             digest = _ida_export_digest(source_binary, md5=md5)
             dest = os.path.join(_ida_export_root(), digest)
             runner = lambda _tok: _ida_run_mcp_export(
                 endpoint, settings, dest, source_binary, md5,
                 wanted, max_functions, include_disasm, marker_claimed=True,
+                idb_identity=idb_identity, image_base=image_base,
             )
 
         _ida_guard_unowned_export_dir(dest, force=force)
@@ -15130,8 +15171,15 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
 
             state = None if force else _ida_export_state(dest)
             provenance_ok = bool(state and _ida_export_matches(state, source_binary, md5=md5))
+            session_ok = bool(
+                state
+                and _core_ida_export_session_matches(
+                    state, idb_path=idb_identity, image_base=image_base
+                )
+            )
             covers = bool(
                 provenance_ok
+                and session_ok
                 and _core_ida_export_covers(
                     state,
                     wanted,

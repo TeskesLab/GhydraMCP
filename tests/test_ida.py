@@ -4948,6 +4948,73 @@ class CodexReviewRegressionTests(unittest.TestCase):
         self.assertEqual(["nop"], ida_helper.format_disasm_lines(odd))
         self.assertEqual(["nop"], bridge._ida_format_disasm_lines(odd))
 
+    def test_round23_export_reuse_scoped_to_idb_and_image_base(self):
+        import time
+
+        with tempfile.TemporaryDirectory() as tmp:
+            # Same input binary and MD5, two IDBs rebased to different image bases.
+            state_a = _FakeIDAState(module="same.exe", md5="33" * 16, base="0x140000000")
+            state_a.idb_path = os.path.join(tmp, "a.i64")
+            state_b = _FakeIDAState(module="same.exe", md5="33" * 16, base="0x180000000")
+            state_b.idb_path = os.path.join(tmp, "b.i64")
+            state_b.functions_list = [{"addr": "0x180001000", "name": "b_fn", "size": "0x20"}]
+            out_dir = os.path.join(tmp, "shared")
+
+            with _ServerFixture(state_a) as srv_a:
+                client_a = ida_helper.Client(port=srv_a.port)
+                first = ida_helper.export_database(client_a, output=out_dir)
+                self.assertFalse(first["reused"])
+                meta = json.loads(Path(out_dir, ".ghydra.json").read_text(encoding="utf-8"))
+                self.assertEqual(state_a.idb_path, meta["idb_path"])
+                self.assertEqual("0x140000000", meta["image_base"])
+                self.assertTrue(ida_helper.export_database(client_a, output=out_dir)["reused"])
+
+            with _ServerFixture(state_b) as srv_b:
+                client_b = ida_helper.Client(port=srv_b.port)
+                second = ida_helper.export_database(client_b, output=out_dir)
+                self.assertFalse(second["reused"])
+                meta = json.loads(Path(out_dir, ".ghydra.json").read_text(encoding="utf-8"))
+                self.assertEqual(state_b.idb_path, meta["idb_path"])
+                self.assertEqual("0x180000000", meta["image_base"])
+                addrs = [str(r.get("addr")) for r in ida_helper.index_records(Path(out_dir))]
+                self.assertIn("0x180001000", addrs)
+
+            # The bridge fast path must refuse the other IDB's cached bundle too.
+            with mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": tmp, "GHYDRA_IDA": "1"}, clear=False):
+                with _ServerFixture(state_a) as srv_a:
+                    a1 = bridge.ida_export_start.__wrapped__(ida_port=srv_a.port, job_id="r23-a1")
+                    self.assertTrue(a1["success"], a1)
+                    st = a1
+                    deadline = time.time() + 5.0
+                    while st["result"]["status"] == "running" and time.time() < deadline:
+                        time.sleep(0.05)
+                        st = bridge.ida_export_status.__wrapped__(job_id="r23-a1")
+                    self.assertEqual("done", st["result"]["status"])
+
+                with _ServerFixture(state_b) as srv_b:
+                    b1 = bridge.ida_export_start.__wrapped__(ida_port=srv_b.port, job_id="r23-b1")
+                    self.assertTrue(b1["success"], b1)
+                    self.assertFalse(b1["result"]["reused"], b1)
+                    st = b1
+                    deadline = time.time() + 5.0
+                    while st["result"]["status"] == "running" and time.time() < deadline:
+                        time.sleep(0.05)
+                        st = bridge.ida_export_status.__wrapped__(job_id="r23-b1")
+                    self.assertEqual("done", st["result"]["status"])
+                    b_digest = b1["result"]["digest"]
+                    b_meta = json.loads(Path(tmp, "ida", b_digest, ".ghydra.json").read_text(encoding="utf-8"))
+                    self.assertEqual(state_b.idb_path, b_meta["idb_path"])
+                    self.assertEqual("0x180000000", b_meta["image_base"])
+
+            # A legacy bundle with no recorded identity is refused, not reused.
+            legacy = {"binary": "/bins/same.exe", "md5": "33" * 16, "complete": True}
+            self.assertFalse(ida_helper.core_ida_sync.export_session_matches(
+                legacy, idb_path=state_a.idb_path, image_base="0x140000000"
+            ))
+            self.assertFalse(bridge._core_ida_export_session_matches(
+                legacy, idb_path=state_a.idb_path, image_base="0x140000000"
+            ))
+
 
 if __name__ == "__main__":
     unittest.main()
