@@ -4912,6 +4912,42 @@ class CodexReviewRegressionTests(unittest.TestCase):
         cfg_doc = type("Cfg", (), {"ida_section": lambda self: {"enabled": True, "port": False}})()
         self.assertEqual(doctor.STATUS_FAIL, doctor.check_ida(cfg_doc).status)
 
+    def test_round22_plural_disasm_comments_preserved(self):
+        from ghydra.formatters.table_formatter import TableFormatter
+
+        # Codex R22: instruction entries may carry a plural ``comments`` array.
+        payload = {
+            "addr": "0x140001010",
+            "asm": {
+                "name": "pre_c_init",
+                "lines": [
+                    {"addr": "140001010", "instruction": "nop", "comments": ["ida existing", "analyst note"]},
+                    {"addr": "140001014", "instruction": "mov eax, 1", "comment": "single", "comments": ["single", "extra"]},
+                    {"addr": "140001018", "instruction": "ret"},
+                ],
+            },
+        }
+        expected = [
+            "0x140001010: nop  ; ida existing; analyst note",
+            "0x140001014: mov eax, 1  ; single; extra",
+            "0x140001018: ret",
+        ]
+        self.assertEqual(expected, ida_helper.format_disasm_lines(payload))
+        self.assertEqual(expected, bridge._ida_format_disasm_lines(payload))
+
+        mcp_text = bridge.format_ida_result({"success": True, "result": payload})
+        self.assertIn("0x140001010: nop  ; ida existing; analyst note", mcp_text)
+        self.assertIn("0x140001014: mov eax, 1  ; single; extra", mcp_text)
+
+        cli_text = TableFormatter(use_colors=False).format_ida({"kind": "disasm", "data": payload})
+        self.assertIn("0x140001010: nop  ; ida existing; analyst note", cli_text)
+        self.assertIn("0x140001014: mov eax, 1  ; single; extra", cli_text)
+
+        # Non-list plural values are ignored rather than crashing the normalizer.
+        odd = {"lines": [{"instruction": "nop", "comments": {"a": 1}}]}
+        self.assertEqual(["nop"], ida_helper.format_disasm_lines(odd))
+        self.assertEqual(["nop"], bridge._ida_format_disasm_lines(odd))
+
 
 if __name__ == "__main__":
     unittest.main()

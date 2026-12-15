@@ -57,6 +57,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ### Fixed
 
+- IDA disassembly normalization preserves plural instruction `comments` arrays:
+  the CLI and the MCP bridge render every annotation (deduplicated against the
+  singular `comment`) in text output and in exported `.asm` artifacts instead of
+  silently dropping the notes.
 - A failure that carries its own HTTP status (404, 400, 409, 503) keeps it when it
   happens inside a transaction, instead of being answered as 409
   `TRANSACTION_FAILED` — adding a field to a struct that does not exist is 404

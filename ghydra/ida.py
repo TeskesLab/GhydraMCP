@@ -2281,7 +2281,22 @@ def format_disasm_lines(payload: Any) -> List[str]:
         if ea and not ea.lower().startswith("0x") and all(c in "0123456789abcdefABCDEF" for c in ea):
             ea = "0x" + ea
         insn = str(entry.get("instruction") or entry.get("text") or "").strip()
-        comment = str(entry.get("comment") or "").strip()
+        comment_parts: List[str] = []
+        single_comment = str(entry.get("comment") or "").strip()
+        if single_comment:
+            comment_parts.append(single_comment)
+        plural_comments = entry.get("comments")
+        if isinstance(plural_comments, (list, tuple)):
+            raw_comments = plural_comments
+        elif isinstance(plural_comments, str):
+            raw_comments = [plural_comments]
+        else:
+            raw_comments = []
+        for value in raw_comments:
+            text = str(value).strip() if value is not None else ""
+            if text and text not in comment_parts:
+                comment_parts.append(text)
+        comment = "; ".join(comment_parts)
         line = f"{ea}: {insn}" if (ea and insn) else (insn or ea)
         if comment:
             line = f"{line}  ; {comment}" if line else f"; {comment}"
