@@ -191,7 +191,7 @@ def collect_ghidra(client: GhidraHTTPClient, request: ReportRequest) -> Dict[str
             if not isinstance(batch, list) or not batch:
                 break
             fn_all.extend(batch)
-            if len(batch) < page_limit or (fn_total is not None and offset + len(batch) >= fn_total):
+            if (fn_total is None and len(batch) < page_limit) or (fn_total is not None and offset + len(batch) >= fn_total):
                 break
             offset += len(batch)
         out["functions"] = fn_all[:request.max_functions]
@@ -360,23 +360,35 @@ def collect_ida_code(ida_data: Dict[str, Any], chosen: List[Dict[str, Any]],
         return []
     g_base = corr.get("ghidra_image_base")
     i_base = corr.get("ida_image_base")
-    if not g_base or not i_base:
+    g_space = corr.get("ghidra_base_space")
+    i_space = corr.get("ida_base_space")
+    if g_base in (None, "") or i_base in (None, ""):
         return []
     out: List[Dict[str, Any]] = []
     for item in chosen[:limit]:
-        raw_g_addr = str(item.get("address") or "").strip()
-        if "::" in raw_g_addr:
+        if not isinstance(item, dict) or item.get("isExternal") is True:
             continue
-        if ":" in raw_g_addr:
-            space, rest = raw_g_addr.split(":", 1)
-            if space.strip().lower() != "ram":
+        raw_g = item.get("address")
+        if isinstance(raw_g, bool) or raw_g in (None, ""):
+            continue
+        if isinstance(raw_g, int):
+            if raw_g < 0:
                 continue
-            raw_g_addr = rest.strip()
-        g_hex = _hex(raw_g_addr)
-        if not g_hex or not all(ch in "0123456789abcdef" for ch in g_hex):
+            raw_g_text = hex(raw_g)
+        else:
+            raw_g_text = str(raw_g).strip()
+        sp, ea = ida_helper.core_ida_sync.parse_ea_with_space(raw_g_text)
+        if ea is None or ea < 0 or not ida_helper.core_ida_sync.is_image_address_space(sp, g_space):
             continue
+        g_addr_arg = f"{sp}:{ea:x}" if (sp and sp.lower() != "ram") else hex(ea)
         try:
-            ida_addr = ida_helper.ghidra_to_ida_address(f"0x{g_hex}", g_base, i_base)
+            ida_addr = ida_helper.ghidra_to_ida_address(
+                g_addr_arg,
+                g_base,
+                i_base,
+                ghidra_base_space=g_space,
+                ida_base_space=i_space,
+            )
         except ida_helper.IDAError:
             continue
         chunks: List[str] = []
@@ -447,7 +459,7 @@ def collect_ida_code(ida_data: Dict[str, Any], chosen: List[Dict[str, Any]],
         if first_failed or not chunks:
             continue
         rec: Dict[str, Any] = {
-            "address": g_hex,
+            "address": format(ea, "x"),
             "ida_address": ida_addr,
             "name": item.get("name", ""),
             "code": "\n".join(chunks),
@@ -470,44 +482,54 @@ def compare_ghidra_ida(ghidra: Dict[str, Any], ida_data: Dict[str, Any]) -> Dict
         return {}
     g_base = corr.get("ghidra_image_base")
     i_base = corr.get("ida_image_base")
-    if not g_base or not i_base:
+    g_space = corr.get("ghidra_base_space")
+    i_space = corr.get("ida_base_space")
+    if g_base in (None, "") or i_base in (None, ""):
         return {}
 
-    def _addr_hex(raw: Any) -> str:
-        text = str(raw or "").strip()
-        if not text or "::" in text:
+    def _addr_hex(raw: Any, base_space: Optional[str]) -> str:
+        if isinstance(raw, bool) or raw in (None, ""):
             return ""
-        if ":" in text:
-            space, rest = text.split(":", 1)
-            if space.strip().lower() != "ram":
-                return ""
-            text = rest.strip()
-        if ":" in text:
+        if isinstance(raw, int):
+            return format(raw, "x") if raw >= 0 else ""
+        text = str(raw).strip()
+        sp, ea = ida_helper.core_ida_sync.parse_ea_with_space(text)
+        if ea is None or ea < 0 or not ida_helper.core_ida_sync.is_image_address_space(sp, base_space):
             return ""
-        candidate = text[2:] if text.lower().startswith("0x") else text
-        try:
-            return format(int(candidate, 16), "x")
-        except ValueError:
-            return ""
+        return format(ea, "x")
 
     ghidra_addresses: Dict[str, Dict[str, Any]] = {}
     for function in ghidra.get("functions") or []:
-        address = _addr_hex(function.get("address"))
+        if not isinstance(function, dict) or function.get("isExternal") is True:
+            continue
+        address = _addr_hex(function.get("address"), g_space)
         if address:
             ghidra_addresses[address] = function
 
     ida_addresses: Dict[str, Dict[str, Any]] = {}
     for function in ida_data.get("functions") or []:
-        if not isinstance(function, dict):
+        if not isinstance(function, dict) or function.get("isExternal") is True:
             continue
         raw_addr = function.get("addr") if function.get("addr") is not None else function.get("address")
-        if raw_addr in (None, ""):
+        if isinstance(raw_addr, bool) or raw_addr in (None, ""):
             continue
+        if isinstance(raw_addr, int):
+            if raw_addr < 0:
+                continue
+            raw_addr_arg: Any = hex(raw_addr)
+        else:
+            raw_addr_arg = raw_addr
         try:
-            translated = ida_helper.ida_to_ghidra_address(raw_addr, i_base, g_base)
+            translated = ida_helper.ida_to_ghidra_address(
+                raw_addr_arg,
+                i_base,
+                g_base,
+                ida_base_space=i_space,
+                ghidra_base_space=g_space,
+            )
         except ida_helper.IDAError:
             continue
-        address = _hex(translated)
+        address = _addr_hex(translated, g_space)
         if address:
             ida_addresses[address] = function
 

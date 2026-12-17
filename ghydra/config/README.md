@@ -13,9 +13,9 @@ Configuration defaults and persistent `~/.ghydra/config.json` loader/saver share
 - ConfigManager.save(cls, config: GhidraConfig, verbose: bool = False) [ghydra/config/config_manager.py:ConfigManager.save]
 - ConfigManager.init_config(cls, force: bool = False) -> bool [ghydra/config/config_manager.py:ConfigManager.init_config]
 - ConfigManager.get_config_path(cls) -> Path [ghydra/config/config_manager.py:ConfigManager.get_config_path]
-- @dataclass class GhidraConfig(default_host='localhost', default_port=8192, timeout=900, use_colors=True, page_output=True, max_pagination=100, kuna_enabled=None, kuna_path='', ghidra_home='', java_home='', x64dbg_host='', x64dbg_port=0, x64dbg_token='', x64dbg_path='', ida_enabled=None, ida_host='', ida_port=0, ida_url='', ida_allow_remote=None, ida_allow_unsafe=None) [ghydra/config/defaults.py:GhidraConfig]
+- @dataclass class GhidraConfig(..., frida_enabled=None, frida_device='', frida_allow_remote=None, frida_allow_usb=None, frida_allow_custom_script=None, emu_enabled=None, emu_max_steps=0, emu_timeout_sec=0.0, emu_backend='') [ghydra/config/defaults.py:GhidraConfig]
 - GhidraConfig.to_dict(self) -> Dict[str, Any] [ghydra/config/defaults.py:GhidraConfig.to_dict]
-- GhidraConfig.x64dbg_section(self) -> Dict[str, Any] and ida_section(self) -> Dict[str, Any] [ghydra/config/defaults.py:GhidraConfig.x64dbg_section], [ghydra/config/defaults.py:GhidraConfig.ida_section]
+- GhidraConfig.x64dbg_section(self), ida_section(self), frida_section(self), and emu_section(self) -> Dict[str, Any] [ghydra/config/defaults.py:GhidraConfig.x64dbg_section], [ghydra/config/defaults.py:GhidraConfig.ida_section], [ghydra/config/defaults.py:GhidraConfig.frida_section], [ghydra/config/defaults.py:GhidraConfig.emu_section]
 - GhidraConfig.from_dict(cls, data: Dict[str, Any]) -> GhidraConfig [ghydra/config/defaults.py:GhidraConfig.from_dict]
 
 </details>
@@ -23,7 +23,7 @@ Configuration defaults and persistent `~/.ghydra/config.json` loader/saver share
 ## Invariants
 - ConfigManager.load filters loaded JSON keys to a fixed valid_keys allowlist, returns default GhidraConfig() if CONFIG_FILE is missing or on unexpected Exception, and raises GhidraConfigError on json.JSONDecodeError or TypeError [ghydra/config/config_manager.py:ConfigManager.load]
 - ConfigManager.init_config refuses to overwrite an existing CONFIG_FILE unless force=True (returns False) [ghydra/config/config_manager.py:ConfigManager.init_config]
-- GhidraConfig.to_dict nests kuna_enabled/kuna_path under 'kuna', x64dbg_* under 'x64dbg', and ida_* under 'ida' rather than emitting flat keys [ghydra/config/defaults.py:GhidraConfig.to_dict]
+- GhidraConfig.to_dict nests kuna_enabled/kuna_path under 'kuna', x64dbg_* under 'x64dbg', ida_* under 'ida', frida_* under 'frida', and emu_* under 'emu' rather than emitting flat keys [ghydra/config/defaults.py:GhidraConfig.to_dict]
 - GhidraConfig.from_dict discards unknown keys not in __dataclass_fields__, treats non-dict 'kuna'/'x64dbg'/'ida' values as empty dicts, converts 'kuna.enabled'/'ida.enabled'/'ida.allow_remote'/'ida.allow_unsafe' via truthy() when non-None, and coerces 'x64dbg.port'/'ida.port' via int() falling back to 0 on TypeError/ValueError [ghydra/config/defaults.py:GhidraConfig.from_dict]
 - GhidraConfig.x64dbg_section and ida_section emit only configured non-empty/non-None section keys [ghydra/config/defaults.py:GhidraConfig.x64dbg_section], [ghydra/config/defaults.py:GhidraConfig.ida_section]
 

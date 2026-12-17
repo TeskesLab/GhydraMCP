@@ -20,6 +20,9 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from . import deep_triage as deep_triage_helper
+from . import emu as emu_helper
+from . import frida as frida_helper
 from . import ida as ida_helper
 from . import kuna as kuna_helper
 from . import launcher as ghidra_launcher
@@ -50,6 +53,9 @@ CHECK_ORDER = (
     "kuna",
     "x64dbg",
     "ida",
+    "frida",
+    "emu",
+    "deep_triage",
 )
 
 
@@ -352,15 +358,17 @@ def check_ida(config: GhidraConfig) -> Check:
         )
 
     url = str(settings.get("url") or "").strip()
-    raw_port: Any = ida_helper.raw_port_for_validation(raw_section)
-    try:
-        port = ida_helper.validate_raw_port(raw_port)
-    except ida_helper.IDAError:
-        return Check(
-            "ida", STATUS_FAIL,
-            f"IDA integration has invalid configured port {raw_port!r}",
-            "Update ida.port in ~/.ghydra/config.json to a valid TCP port (1-65535).",
-        )
+    port = 0
+    if not url:
+        raw_port: Any = ida_helper.raw_port_for_validation(raw_section)
+        try:
+            port = ida_helper.validate_raw_port(raw_port)
+        except ida_helper.IDAError:
+            return Check(
+                "ida", STATUS_FAIL,
+                f"IDA integration has invalid configured port {raw_port!r}",
+                "Update ida.port in ~/.ghydra/config.json to a valid TCP port (1-65535).",
+            )
     host = str(settings.get("host") or ida_helper.DEFAULT_HOST)
     allow_remote = bool(settings.get("allow_remote"))
     allow_unsafe = bool(settings.get("allow_unsafe"))
@@ -407,6 +415,15 @@ def check_ida(config: GhidraConfig) -> Check:
 
     instances = ida_helper.discover_instances(allow_remote=allow_remote, timeout=1.5)
     reachable = [inst for inst in instances if inst.get("reachable")]
+    configured_host = str(
+        raw_section.get("host") or os.environ.get(ida_helper.ENV_HOST) or ""
+    ).strip()
+    if configured_host:
+        want_host = ida_helper.connectable_host(configured_host).lower()
+        reachable = [
+            inst for inst in reachable
+            if ida_helper.connectable_host(inst.get("host")).lower() == want_host
+        ]
     if not reachable:
         idalib_info = ida_helper.check_idalib_available()
         if idalib_info.get("available"):
@@ -434,6 +451,81 @@ def check_ida(config: GhidraConfig) -> Check:
     return Check(
         "ida", STATUS_OK,
         f"{len(reachable)} ida-pro-mcp instances reachable (ports: {ports})",
+    )
+
+
+def check_frida(config: GhidraConfig) -> Check:
+    """Is the optional Frida dynamic instrumentation backend configured and ready."""
+    settings = frida_helper.resolve_config(config.frida_section())
+    if not settings.get("enabled"):
+        return Check(
+            "frida", STATUS_WARN,
+            "the Frida integration is off",
+            'Opt in with GHYDRA_FRIDA=1 or "frida": {"enabled": true} in ~/.ghydra/config.json.',
+        )
+    avail = frida_helper.check_frida_available()
+    if avail.get("available"):
+        return Check(
+            "frida", STATUS_OK,
+            f"{avail['detail']} (device={settings.get('device', 'local')})",
+        )
+    return Check(
+        "frida", STATUS_WARN,
+        "Frida integration is on, but Python 'frida' bindings are missing",
+        "Install Frida bindings with `pip install frida frida-tools`.",
+    )
+
+
+def check_emu(config: GhidraConfig) -> Check:
+    """Is the optional Unicorn micro-emulator sandbox configured and ready."""
+    settings = emu_helper.resolve_config(config.emu_section())
+    if not settings.get("enabled"):
+        return Check(
+            "emu", STATUS_WARN,
+            "the micro-emulator integration is off",
+            'Opt in with GHYDRA_EMU=1 or "emu": {"enabled": true} in ~/.ghydra/config.json.',
+        )
+    avail = emu_helper.check_emu_available()
+    if avail.get("available"):
+        return Check(
+            "emu", STATUS_OK,
+            f"{avail['detail']} (max_steps={settings.get('max_steps')})",
+        )
+    return Check(
+        "emu", STATUS_WARN,
+        "micro-emulator integration is on, but Python 'unicorn' is missing",
+        "Install Unicorn with `pip install unicorn`.",
+    )
+
+
+def check_deep_triage(config: Optional[GhidraConfig] = None) -> Check:
+    """Report optional deep triage backend availability (LIEF, capa, FLOSS, unblob, binwalk)."""
+    del config
+    try:
+        info = deep_triage_helper.check_backends()
+    except Exception as exc:
+        return Check("deep_triage", STATUS_WARN, f"deep triage check failed: {exc}")
+    available = [
+        name
+        for name in ("lief", "capa", "floss", "unblob", "binwalk")
+        if (info.get(name) or {}).get("available")
+    ]
+    missing = [
+        name
+        for name in ("lief", "capa", "floss", "unblob", "binwalk")
+        if not (info.get(name) or {}).get("available")
+    ]
+    if available:
+        return Check(
+            "deep_triage",
+            STATUS_OK,
+            f"builtin headers + {', '.join(available)} (optional missing: {', '.join(missing) or 'none'})",
+        )
+    return Check(
+        "deep_triage",
+        STATUS_OK,
+        "builtin ELF/PE/Mach-O headers available (optional missing: lief, capa, floss, unblob, binwalk)",
+        "Install optional backends with `pip install ghydramcp[triage]` or install unblob/binwalk on PATH.",
     )
 
 
@@ -472,6 +564,9 @@ def run_checks(config: Optional[GhidraConfig] = None,
     report.add(check_kuna(config))
     report.add(check_x64dbg(config))
     report.add(check_ida(config))
+    report.add(check_frida(config))
+    report.add(check_emu(config))
+    report.add(check_deep_triage(config))
 
     ordered = sorted(report.checks, key=lambda check: (
         CHECK_ORDER.index(check.name) if check.name in CHECK_ORDER else 99))

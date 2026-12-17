@@ -177,10 +177,16 @@ class ReportTests(unittest.TestCase):
                                                                return_value=doctor.Check("x64dbg", doctor.STATUS_OK, "x")):
                                             with mock.patch.object(doctor, "check_ida",
                                                                    return_value=doctor.Check("ida", doctor.STATUS_OK, "i")):
-                                                report = doctor.run_checks(GhidraConfig())
+                                                with mock.patch.object(doctor, "check_frida",
+                                                                       return_value=doctor.Check("frida", doctor.STATUS_OK, "f")):
+                                                    with mock.patch.object(doctor, "check_emu",
+                                                                           return_value=doctor.Check("emu", doctor.STATUS_OK, "e")):
+                                                        with mock.patch.object(doctor, "check_deep_triage",
+                                                                               return_value=doctor.Check("deep_triage", doctor.STATUS_OK, "t")):
+                                                            report = doctor.run_checks(GhidraConfig())
         names = [check.name for check in report.checks]
         self.assertEqual(sorted(names, key=doctor.CHECK_ORDER.index), names)
-        self.assertEqual(10, len(names))
+        self.assertEqual(13, len(names))
 
     def test_every_finding_the_doctor_builds_carries_a_hint(self):
         """A finding without a way out is a dead end, and the doctor promises
@@ -190,6 +196,8 @@ class ReportTests(unittest.TestCase):
             lambda: doctor.check_config(GhidraConfig()),
             lambda: doctor.check_kuna(GhidraConfig()),
             lambda: doctor.check_ida(GhidraConfig()),
+            lambda: doctor.check_frida(GhidraConfig()),
+            lambda: doctor.check_emu(GhidraConfig()),
         )
         with mock.patch("ghydra.doctor.api_answers", return_value=False):
             with mock.patch("ghydra.launcher.find_ghidra_home",

@@ -11,9 +11,9 @@
     "takes_instance": "the tool names a Ghidra instance through its port"
   },
   "counts": {
-    "tools": 171,
-    "namespaces": 42,
-    "with_formatter": 171,
+    "tools": 189,
+    "namespaces": 45,
+    "with_formatter": 189,
     "with_reserved_parameter": 0
   },
   "tools": [
@@ -583,6 +583,70 @@
       "has_formatter": true
     },
     {
+      "name": "emu_function",
+      "namespace": "emu",
+      "group": "emu",
+      "parameters": [
+        "address",
+        "apply_comment",
+        "args_json",
+        "max_bytes",
+        "max_steps",
+        "mem_writes_json",
+        "port",
+        "regs_json",
+        "timeout_sec"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "emu_run",
+      "namespace": "emu",
+      "group": "emu",
+      "parameters": [
+        "arch",
+        "args_json",
+        "base_addr",
+        "code_hex",
+        "end_addr",
+        "max_steps",
+        "mem_writes_json",
+        "regs_json",
+        "timeout_sec"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "emu_status",
+      "namespace": "emu",
+      "group": "emu",
+      "parameters": [],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "emu_trace_values",
+      "namespace": "emu",
+      "group": "emu",
+      "parameters": [
+        "address",
+        "max_bytes",
+        "max_steps",
+        "port",
+        "regs_json",
+        "timeout_sec",
+        "watch_regs_csv"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
       "name": "evidence_add",
       "namespace": "evidence",
       "group": "core",
@@ -638,6 +702,126 @@
         "ports",
         "target"
       ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_capture",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [
+        "capture_id",
+        "device",
+        "duration_sec",
+        "hooks_json",
+        "max_events",
+        "module_name",
+        "runtime_module_base",
+        "scenario",
+        "spawn",
+        "stalker_module",
+        "static_image_base",
+        "target"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_captures",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_compare",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [
+        "capture_a",
+        "capture_b"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_correlate",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [
+        "apply_comments",
+        "capture_id",
+        "port"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_dump_memory",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [
+        "address",
+        "device",
+        "output_path",
+        "size",
+        "target"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_modules",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [
+        "device",
+        "filter_pattern",
+        "target"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_processes",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [
+        "device",
+        "filter_pattern"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_script",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [
+        "device",
+        "duration_sec",
+        "script_source",
+        "spawn",
+        "target"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_status",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [],
       "reserved_parameters": [],
       "takes_instance": false,
       "has_formatter": true
@@ -2194,6 +2378,70 @@
       "parameters": [
         "group"
       ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "triage_capa",
+      "namespace": "triage",
+      "group": "triage",
+      "parameters": [
+        "binary_path",
+        "max_items",
+        "rules_dir",
+        "timeout_sec"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "triage_extract",
+      "namespace": "triage",
+      "group": "triage",
+      "parameters": [
+        "artifact_path",
+        "backend",
+        "max_depth",
+        "max_files",
+        "output_dir",
+        "timeout_sec"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "triage_floss",
+      "namespace": "triage",
+      "group": "triage",
+      "parameters": [
+        "binary_path",
+        "max_strings",
+        "min_len",
+        "timeout_sec"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "triage_layout",
+      "namespace": "triage",
+      "group": "triage",
+      "parameters": [
+        "binary_path"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "triage_status",
+      "namespace": "triage",
+      "group": "triage",
+      "parameters": [],
       "reserved_parameters": [],
       "takes_instance": false,
       "has_formatter": true

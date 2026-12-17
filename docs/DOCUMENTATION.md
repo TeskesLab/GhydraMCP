@@ -1,8 +1,8 @@
 # Documentation
 
 Where to read what. This project has three surfaces (REST, MCP, CLI) and local
-integrations (Kuna, x64dbg, IDA Pro), so the documentation is split by **what you
-are trying to do**, not by where the code lives.
+integrations (Kuna, x64dbg, IDA Pro, Frida, Micro-Emulator, Deep Triage), so the
+documentation is split by **what you are trying to do**, not by where the code lives.
 
 > **New here?** [Installation and building](GHYDRA_INSTALLATION.md) gets the
 > extension and Python clients ready; [Getting started](GHYDRA_GETTING_STARTED.md)
@@ -20,7 +20,7 @@ are trying to do**, not by where the code lives.
 | do a specific job | [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) | task recipes and an illustrative assistant session |
 | translate an answer that looks wrong | [GHYDRA_TROUBLESHOOTING.md](GHYDRA_TROUBLESHOOTING.md) | error codes → cause → fix |
 | parse an answer, or wire it into CI | [GHYDRA_OUTPUT.md](GHYDRA_OUTPUT.md) | formats, the envelope, exit codes |
-| look up a tool | [GHYDRA_TOOLS.md](GHYDRA_TOOLS.md) | the generated catalogue (171 tools) |
+| look up a tool | [GHYDRA_TOOLS.md](GHYDRA_TOOLS.md) | the generated catalogue (189 tools) |
 | look up an error code | [GHYDRA_ERRORS.md](GHYDRA_ERRORS.md) | every code, its status and the line that raises it |
 | unify this with the x64dbg side | [../contract/README.md](../contract/README.md) | the contract: vocabulary, address model, error envelope, conformance |
 | recall a command | [GHYDRA_CHEATSHEET.md](GHYDRA_CHEATSHEET.md) | **generated** one-liner for every command |
@@ -33,6 +33,9 @@ are trying to do**, not by where the code lives.
 | use Kuna | [GHYDRA_KUNA.md](GHYDRA_KUNA.md) | the decompiler integration, and its costs |
 | use x64dbg | [GHYDRA_X64DBG.md](GHYDRA_X64DBG.md) | the debugger integration, the address model |
 | use IDA Pro | [GHYDRA_IDA.md](GHYDRA_IDA.md) | the external ida-pro-mcp client, RVA/MD5 sync, `--with-ida` reports |
+| use Frida | [GHYDRA_FRIDA.md](GHYDRA_FRIDA.md) | opt-in dynamic instrumentation, Stalker coverage, scenario capture & diff |
+| use Micro-Emulator | [GHYDRA_EMU.md](GHYDRA_EMU.md) | opt-in Unicorn CPU sandbox, slice execution, value tracing, string recovery |
+| run Deep Triage | [GHYDRA_TRIAGE.md](GHYDRA_TRIAGE.md) | LIEF/builtin binary layout, Mandiant capa, FLARE FLOSS, unblob/binwalk extraction |
 | contribute code | [AGENTS.md](../AGENTS.md) · [CONTRIBUTING.md](../CONTRIBUTING.md) · [ARCHITECTURE.md](ARCHITECTURE.md) | conventions, workflow, internals |
 | understand the engineering contracts | [GHYDRA_CONTRACTS.md](GHYDRA_CONTRACTS.md) | the root interface, invariants and side effects, with code citations |
 | look up a verified rough edge | [GHYDRA_INTERNALS.md](GHYDRA_INTERNALS.md) | known drift, the REA gaps, the composed calls |

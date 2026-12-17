@@ -2440,7 +2440,7 @@ def _core_raw_import_arguments(options):
 # <<< end generated from ghydra/core/raw_import.py
 
 
-# >>> generated from ghydra/core/ida_sync.py (f04e74d0b1486277) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/ida_sync.py (e4d35d30d845c0cb) — edit the core, then run scripts/gen_core.py
 _CORE_IDA_SYNC_DIRECTIONS = ('ghidra-to-ida', 'ida-to-ghidra')
 
 _CORE_IDA_MAX_EXPORT_STEM_LEN = 120
@@ -2451,7 +2451,7 @@ _CORE_IDA_GENERIC_NAME_RE = re.compile('^(?:FUN_|sub_|LAB_|loc_|j_sub_|nullsub_)
 
 _CORE_IDA_PATH_DRIVE_RE = re.compile('^[A-Za-z]:')
 
-_CORE_IDALIB_EXPORT_SCRIPT = '\nimport hashlib, json, os, re, sys\ntarget, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]\nclaim_token = sys.argv[6] if len(sys.argv) > 6 else ""\n\ndef _atomically_write_text(dest_path, content):\n    if os.path.islink(dest_path):\n        raise OSError(f"Refusing to overwrite symlink {dest_path}")\n    tmp_path = f"{dest_path}.tmp.{os.getpid()}"\n    try:\n        with open(tmp_path, "w", encoding="utf-8") as fh:\n            fh.write(content)\n        os.replace(tmp_path, dest_path)\n    except Exception:\n        try:\n            if os.path.lexists(tmp_path):\n                os.remove(tmp_path)\n        except OSError:\n            pass\n        raise\n\ndef _record_attempt(filename):\n    try:\n        with open(os.path.join(out_dir, ".ghydra_attempt"), "a", encoding="utf-8") as fh:\n            fh.write(filename + "\\n")\n    except OSError:\n        pass\n\ndef _verify_claim(record_worker=False):\n    if not claim_token:\n        return\n    marker_path = os.path.join(out_dir, ".streaming")\n    lock_path = os.path.join(out_dir, ".streaming.lock")\n    os.makedirs(out_dir, exist_ok=True)\n    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)\n    locked = False\n    try:\n        if os.name == "nt":\n            import msvcrt\n            if os.fstat(fd).st_size == 0:\n                os.write(fd, b"\\0")\n            os.lseek(fd, 0, os.SEEK_SET)\n            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)\n        else:\n            import fcntl\n            fcntl.flock(fd, fcntl.LOCK_EX)\n        locked = True\n        with open(marker_path, "r", encoding="utf-8") as mf:\n            raw = json.load(mf)\n        if not isinstance(raw, dict) or raw.get("token") != claim_token:\n            sys.stderr.write("CLAIM_LOST: streaming claim replaced\\n")\n            sys.exit(14)\n        if record_worker and raw.get("worker_pid") != os.getpid():\n            raw["worker_pid"] = os.getpid()\n            tmp_marker = marker_path + f".tmp.{os.getpid()}"\n            with open(tmp_marker, "w", encoding="utf-8") as mf:\n                json.dump(raw, mf)\n                mf.write("\\n")\n            os.replace(tmp_marker, marker_path)\n    except SystemExit:\n        raise\n    except Exception:\n        sys.stderr.write("CLAIM_LOST: unable to verify streaming claim\\n")\n        sys.exit(14)\n    finally:\n        if locked:\n            try:\n                if os.name == "nt":\n                    import msvcrt\n                    os.lseek(fd, 0, os.SEEK_SET)\n                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)\n                else:\n                    import fcntl\n                    fcntl.flock(fd, fcntl.LOCK_UN)\n            except OSError:\n                pass\n        try:\n            os.close(fd)\n        except OSError:\n            pass\n\n_verify_claim(record_worker=True)\nwanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]\nwanted_set = set(wanted)\nwanted_lower = {w.lower() for w in wanted}\nmax_count = int(max_fns)\nwant_asm = include_disasm == "1"\ntry:\n    import idapro\nexcept ImportError as exc:\n    sys.stderr.write("MISSING_IDAPRO: " + str(exc) + "\\n")\n    sys.exit(12)\n\nrc = idapro.open_database(target, run_auto_analysis=True)\nif rc:\n    sys.stderr.write(f"OPEN_FAILED ({rc}): {target}\\n")\n    sys.exit(13)\n\ntry:\n    import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt\n    idaapi.auto_wait()\n    has_hexrays = bool(ida_hexrays.init_hexrays_plugin())\n    md5_hex = ""\n    try:\n        raw_md5 = ida_nalt.retrieve_input_file_md5()\n        if isinstance(raw_md5, (bytes, bytearray)):\n            md5_hex = raw_md5.hex().lower()\n        else:\n            md5_hex = str(raw_md5 or "").strip().lower()\n        if md5_hex:\n            _atomically_write_text(os.path.join(out_dir, ".idalib_md5"), md5_hex)\n    except Exception:\n        pass\n    all_eas = list(idautils.Functions())\n    total_functions = len(all_eas)\n    selected_entries = []\n    if wanted:\n        all_entries = [(ea, ida_funcs.get_func_name(ea) or hex(ea), hex(ea)) for ea in all_eas]\n        seen_eas = set()\n        exact_targets = set()\n        for target in wanted:\n            t_low = target.lower()\n            t_ea = None\n            if t_low.startswith("0x"):\n                try:\n                    t_ea = int(target, 16)\n                except ValueError:\n                    t_ea = None\n            exact_hits = [item for item in all_entries if item[1] == target]\n            if not exact_hits:\n                exact_hits = [\n                    item for item in all_entries\n                    if item[2].lower() == t_low or (t_ea is not None and item[0] == t_ea)\n                ]\n            if exact_hits:\n                exact_targets.add(target)\n                for item in exact_hits:\n                    if item[0] not in seen_eas:\n                        seen_eas.add(item[0])\n                        selected_entries.append(item)\n        for target in wanted:\n            if target in exact_targets:\n                continue\n            t_low = target.lower()\n            ci_hits = [item for item in all_entries if item[1].lower() == t_low]\n            if len(ci_hits) == 1 and ci_hits[0][0] not in seen_eas:\n                seen_eas.add(ci_hits[0][0])\n                selected_entries.append(ci_hits[0])\n        if max_count >= 0:\n            selected_entries = selected_entries[:max_count]\n    else:\n        for ea in all_eas:\n            if max_count >= 0 and len(selected_entries) >= max_count:\n                break\n            selected_entries.append((ea, ida_funcs.get_func_name(ea) or hex(ea), hex(ea)))\n\n    reserved_stems = (\n        "con", "prn", "aux", "nul",\n        "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",\n        "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",\n    )\n    records = []\n    failed = 0\n    seen_slugs = set()\n    try:\n        for _existing in os.listdir(out_dir):\n            _low = _existing.lower()\n            if _low.endswith(".asm"):\n                seen_slugs.add(_low[:-4])\n            elif _low.endswith(".c"):\n                seen_slugs.add(_low[:-2])\n    except OSError:\n        pass\n    _verify_claim()\n    for ea, name, addr_hex in selected_entries:\n        max_stem = 120\n        cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "")).strip("._-")\n        if not cleaned or cleaned in (".", ".."):\n            cleaned = f"fn_{ea:x}"\n        if cleaned.split(".", 1)[0].lower() in reserved_stems:\n            cleaned = f"fn_{cleaned}"\n        if len(cleaned) > max_stem:\n            digest8 = hashlib.sha256(name.encode("utf-8", errors="replace")).hexdigest()[:8]\n            prefix = cleaned[:max_stem - 9].rstrip("._-") or "fn"\n            cleaned = f"{prefix}_{digest8}"\n        base_slug = cleaned\n\n        def _with_suffix(stem, suffix):\n            room = max(1, max_stem - len(suffix))\n            head = stem[:room].rstrip("._-") or "fn"\n            return f"{head}{suffix}"\n\n        slug = base_slug\n        if slug.lower() in seen_slugs:\n            slug = _with_suffix(base_slug, f"_{ea:x}")\n            suffix_idx = 1\n            while slug.lower() in seen_slugs:\n                slug = _with_suffix(base_slug, f"_{suffix_idx}")\n                suffix_idx += 1\n        seen_slugs.add(slug.lower())\n        c_file = f"{slug}.c"\n        asm_file = f"{slug}.asm"\n        c_ok = False\n        if has_hexrays:\n            try:\n                cfunc = ida_hexrays.decompile(ea)\n                if cfunc:\n                    _atomically_write_text(os.path.join(out_dir, c_file), str(cfunc) + "\\n")\n                    _record_attempt(c_file)\n                    c_ok = True\n            except Exception:\n                c_ok = False\n        asm_ok = False\n        if want_asm:\n            try:\n                lines = []\n                for item_ea in idautils.FuncItems(ea):\n                    dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")\n                    lines.append(f"{hex(item_ea)}: {dis}")\n                if lines:\n                    _atomically_write_text(os.path.join(out_dir, asm_file), "\\n".join(lines) + "\\n")\n                    _record_attempt(asm_file)\n                    asm_ok = True\n            except Exception:\n                asm_ok = False\n        if not c_ok or (want_asm and not asm_ok):\n            failed += 1\n        records.append({\n            "addr": addr_hex,\n            "name": name,\n            "slug": slug,\n            "file_c": c_file if c_ok else None,\n            "file_asm": asm_file if asm_ok else None,\n        })\n    _verify_claim()\n    _atomically_write_text(\n        os.path.join(out_dir, "index.jsonl"),\n        "".join(json.dumps(rec) + "\\n" for rec in records),\n    )\n    complete = (not wanted_lower) and (len(records) >= total_functions)\n    try:\n        _atomically_write_text(\n            os.path.join(out_dir, ".idalib_meta.json"),\n            json.dumps({"md5": md5_hex, "total_functions": total_functions, "complete": complete}),\n        )\n    except Exception:\n        pass\nfinally:\n    idapro.close_database(save=False)\n'
+_CORE_IDALIB_EXPORT_SCRIPT = '\nimport hashlib, json, os, re, sys\ntarget, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]\nclaim_token = sys.argv[6] if len(sys.argv) > 6 else ""\n\ndef _atomically_write_text(dest_path, content):\n    if os.path.islink(dest_path):\n        raise OSError(f"Refusing to overwrite symlink {dest_path}")\n    tmp_path = f"{dest_path}.tmp.{os.getpid()}"\n    try:\n        with open(tmp_path, "w", encoding="utf-8") as fh:\n            fh.write(content)\n        os.replace(tmp_path, dest_path)\n    except Exception:\n        try:\n            if os.path.lexists(tmp_path):\n                os.remove(tmp_path)\n        except OSError:\n            pass\n        raise\n\ndef _record_attempt(filename):\n    try:\n        with open(os.path.join(out_dir, ".ghydra_attempt"), "a", encoding="utf-8") as fh:\n            fh.write(filename + "\\n")\n    except OSError:\n        pass\n\ndef _verify_claim(record_worker=False):\n    if not claim_token:\n        return\n    marker_path = os.path.join(out_dir, ".streaming")\n    lock_path = os.path.join(out_dir, ".streaming.lock")\n    os.makedirs(out_dir, exist_ok=True)\n    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)\n    locked = False\n    try:\n        if os.name == "nt":\n            import msvcrt\n            if os.fstat(fd).st_size == 0:\n                os.write(fd, b"\\0")\n            os.lseek(fd, 0, os.SEEK_SET)\n            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)\n        else:\n            import fcntl\n            fcntl.flock(fd, fcntl.LOCK_EX)\n        locked = True\n        with open(marker_path, "r", encoding="utf-8") as mf:\n            raw = json.load(mf)\n        if not isinstance(raw, dict) or raw.get("token") != claim_token:\n            sys.stderr.write("CLAIM_LOST: streaming claim replaced\\n")\n            sys.exit(14)\n        if record_worker and raw.get("worker_pid") != os.getpid():\n            raw["worker_pid"] = os.getpid()\n            tmp_marker = marker_path + f".tmp.{os.getpid()}"\n            with open(tmp_marker, "w", encoding="utf-8") as mf:\n                json.dump(raw, mf)\n                mf.write("\\n")\n            os.replace(tmp_marker, marker_path)\n    except SystemExit:\n        raise\n    except Exception:\n        sys.stderr.write("CLAIM_LOST: unable to verify streaming claim\\n")\n        sys.exit(14)\n    finally:\n        if locked:\n            try:\n                if os.name == "nt":\n                    import msvcrt\n                    os.lseek(fd, 0, os.SEEK_SET)\n                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)\n                else:\n                    import fcntl\n                    fcntl.flock(fd, fcntl.LOCK_UN)\n            except OSError:\n                pass\n        try:\n            os.close(fd)\n        except OSError:\n            pass\n\n_verify_claim(record_worker=True)\nwanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]\nwanted_set = set(wanted)\nwanted_lower = {w.lower() for w in wanted}\nmax_count = int(max_fns)\nwant_asm = include_disasm == "1"\ntry:\n    import idapro\nexcept ImportError as exc:\n    sys.stderr.write("MISSING_IDAPRO: " + str(exc) + "\\n")\n    sys.exit(12)\n\nrc = idapro.open_database(target, run_auto_analysis=True)\nif rc:\n    sys.stderr.write(f"OPEN_FAILED ({rc}): {target}\\n")\n    sys.exit(13)\n\ntry:\n    import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt\n    idaapi.auto_wait()\n    has_hexrays = bool(ida_hexrays.init_hexrays_plugin())\n    if has_hexrays and hasattr(ida_hexrays, "set_decompiler_timeout"):\n        try:\n            per_fn_ms = int(os.environ.get("GHYDRA_IDA_DECOMPILE_TIMEOUT_MS", "30000"))\n            if per_fn_ms > 0:\n                ida_hexrays.set_decompiler_timeout(per_fn_ms)\n        except Exception:\n            pass\n    md5_hex = ""\n    ida_base_hex = ""\n    try:\n        ida_base_hex = hex(int(idaapi.get_imagebase()))\n    except Exception:\n        ida_base_hex = ""\n    try:\n        raw_md5 = ida_nalt.retrieve_input_file_md5()\n        if isinstance(raw_md5, (bytes, bytearray)):\n            md5_hex = raw_md5.hex().lower()\n        else:\n            md5_hex = str(raw_md5 or "").strip().lower()\n        if md5_hex:\n            _atomically_write_text(os.path.join(out_dir, ".idalib_md5"), md5_hex)\n    except Exception:\n        pass\n    all_eas = list(idautils.Functions())\n    total_functions = len(all_eas)\n    selected_entries = []\n    if wanted:\n        all_entries = [(ea, ida_funcs.get_func_name(ea) or hex(ea), hex(ea)) for ea in all_eas]\n        seen_eas = set()\n        exact_targets = set()\n        for target in wanted:\n            t_low = target.lower()\n            t_ea = None\n            if t_low.startswith("0x"):\n                try:\n                    t_ea = int(target, 16)\n                except ValueError:\n                    t_ea = None\n            exact_hits = [item for item in all_entries if item[1] == target]\n            if not exact_hits:\n                exact_hits = [\n                    item for item in all_entries\n                    if item[2].lower() == t_low or (t_ea is not None and item[0] == t_ea)\n                ]\n            if exact_hits:\n                exact_targets.add(target)\n                for item in exact_hits:\n                    if item[0] not in seen_eas:\n                        seen_eas.add(item[0])\n                        selected_entries.append(item)\n        for target in wanted:\n            if target in exact_targets:\n                continue\n            t_low = target.lower()\n            ci_hits = [item for item in all_entries if item[1].lower() == t_low]\n            if len(ci_hits) == 1 and ci_hits[0][0] not in seen_eas:\n                seen_eas.add(ci_hits[0][0])\n                selected_entries.append(ci_hits[0])\n        if max_count >= 0:\n            selected_entries = selected_entries[:max_count]\n    else:\n        for ea in all_eas:\n            if max_count >= 0 and len(selected_entries) >= max_count:\n                break\n            selected_entries.append((ea, ida_funcs.get_func_name(ea) or hex(ea), hex(ea)))\n\n    reserved_stems = (\n        "con", "prn", "aux", "nul",\n        "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",\n        "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",\n    )\n    records = []\n    failed = 0\n    seen_slugs = set()\n    try:\n        for _existing in os.listdir(out_dir):\n            _low = _existing.lower()\n            if _low.endswith(".asm"):\n                seen_slugs.add(_low[:-4])\n            elif _low.endswith(".c"):\n                seen_slugs.add(_low[:-2])\n    except OSError:\n        pass\n    _verify_claim()\n    for ea, name, addr_hex in selected_entries:\n        max_stem = 120\n        cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "")).strip("._-")\n        if not cleaned or cleaned in (".", ".."):\n            cleaned = f"fn_{ea:x}"\n        if cleaned.split(".", 1)[0].lower() in reserved_stems:\n            cleaned = f"fn_{cleaned}"\n        if len(cleaned) > max_stem:\n            digest8 = hashlib.sha256(name.encode("utf-8", errors="replace")).hexdigest()[:8]\n            prefix = cleaned[:max_stem - 9].rstrip("._-") or "fn"\n            cleaned = f"{prefix}_{digest8}"\n        base_slug = cleaned\n\n        def _with_suffix(stem, suffix):\n            room = max(1, max_stem - len(suffix))\n            head = stem[:room].rstrip("._-") or "fn"\n            return f"{head}{suffix}"\n\n        slug = base_slug\n        if slug.lower() in seen_slugs:\n            slug = _with_suffix(base_slug, f"_{ea:x}")\n            suffix_idx = 1\n            while slug.lower() in seen_slugs:\n                slug = _with_suffix(base_slug, f"_{suffix_idx}")\n                suffix_idx += 1\n        seen_slugs.add(slug.lower())\n        c_file = f"{slug}.c"\n        asm_file = f"{slug}.asm"\n        c_ok = False\n        if has_hexrays:\n            try:\n                cfunc = ida_hexrays.decompile(ea)\n                if cfunc:\n                    _record_attempt(c_file)\n                    _atomically_write_text(os.path.join(out_dir, c_file), str(cfunc) + "\\n")\n                    c_ok = True\n            except Exception:\n                c_ok = False\n        asm_ok = False\n        if want_asm:\n            try:\n                lines = []\n                for item_ea in idautils.FuncItems(ea):\n                    dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")\n                    lines.append(f"{hex(item_ea)}: {dis}")\n                if lines:\n                    _record_attempt(asm_file)\n                    _atomically_write_text(os.path.join(out_dir, asm_file), "\\n".join(lines) + "\\n")\n                    asm_ok = True\n            except Exception:\n                asm_ok = False\n        if not c_ok or (want_asm and not asm_ok):\n            failed += 1\n        records.append({\n            "addr": addr_hex,\n            "name": name,\n            "slug": slug,\n            "file_c": c_file if c_ok else None,\n            "file_asm": asm_file if asm_ok else None,\n        })\n    _verify_claim()\n    _atomically_write_text(\n        os.path.join(out_dir, "index.jsonl"),\n        "".join(json.dumps(rec) + "\\n" for rec in records),\n    )\n    complete = (not wanted_lower) and (len(records) >= total_functions)\n    try:\n        _atomically_write_text(\n            os.path.join(out_dir, ".idalib_meta.json"),\n            json.dumps({\n                "md5": md5_hex,\n                "image_base": ida_base_hex or None,\n                "total_functions": total_functions,\n                "complete": complete,\n            }),\n        )\n    except Exception:\n        pass\nfinally:\n    idapro.close_database(save=False)\n'
 
 def _core_ida_is_generic_name(name):
     """Return True if *name* is empty or an auto-generated placeholder name."""
@@ -2548,7 +2548,7 @@ def _core_ida_parse_ea_with_space(value):
         text = rest.strip()
     elif ':' in text:
         sp, rest = text.split(':', 1)
-        space = sp.strip() or None
+        space = sp.strip()
         text = rest.strip()
     if not text or text.startswith(('-', '+')) or '_' in text or any((c.isspace() for c in text)):
         return (space, None)
@@ -2570,6 +2570,13 @@ def _core_ida_parse_ea(value):
     if offset is None or offset < 0 or (not _core_ida_is_image_address_space(space)):
         return None
     return offset
+
+def _core_ida_is_valid_md5(value):
+    """Return lowercase 32-char non-zero hex MD5 digest if valid, else empty string."""
+    clean = str(value or '').strip().lower()
+    if len(clean) != 32 or not re.fullmatch('[0-9a-f]+', clean) or set(clean) == {'0'}:
+        return ''
+    return clean
 
 def _core_ida_normalize_binary_path(path):
     """Normalize Windows and POSIX executable paths consistently across platforms."""
@@ -2659,9 +2666,9 @@ def _core_ida_verify_binary_identity(ghidra_info, ida_metadata, ida_health=None)
         return {'ok': False, 'code': 'IDA_ERROR', 'message': 'Missing image base on Ghidra or IDA metadata; cannot correlate addresses.'}
     g_space, g_base = _core_ida_parse_ea_with_space(g_base_raw)
     i_space, i_base = _core_ida_parse_ea_with_space(i_base_raw)
-    if g_base is None or i_base is None or g_base < 0 or (i_base < 0) or (g_space is not None and ('::' in g_space or g_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)) or (i_space is not None and ('::' in i_space or i_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)):
+    if g_base is None or i_base is None or g_base < 0 or (i_base < 0) or (g_space is not None and (not g_space or '::' in g_space or g_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)) or (i_space is not None and (not i_space or '::' in i_space or i_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)):
         return {'ok': False, 'code': 'IDA_ERROR', 'message': 'Invalid image base on Ghidra or IDA metadata; cannot correlate addresses.'}
-    return {'ok': True, 'matched_by': matched_by, 'ghidra_base': g_base, 'ida_base': i_base}
+    return {'ok': True, 'matched_by': matched_by, 'ghidra_base': g_base, 'ida_base': i_base, 'ghidra_base_space': g_space, 'ida_base_space': i_space}
 
 def _core_ida_render_export_readme(source_binary, md5, backend, records, failed):
     """Render Markdown summary table for a completed IDA export bundle."""
@@ -2687,13 +2694,19 @@ def _core_ida_tally_ida_mutations(kind, payload, expected, *, truncated=False):
 
     def _unwrap(data):
         if isinstance(data, list):
-            return [i for i in data if isinstance(i, dict)]
+            return ([i for i in data if isinstance(i, dict)], False)
         if isinstance(data, dict):
+            nested_trunc = bool(data.get('truncated'))
             for key in ('result', 'data'):
                 val = data.get(key)
                 if isinstance(val, list):
-                    return [i for i in val if isinstance(i, dict)]
-        return []
+                    return ([i for i in val if isinstance(i, dict)], nested_trunc)
+                if isinstance(val, dict):
+                    val_trunc = nested_trunc or bool(val.get('truncated'))
+                    inner = val.get('data') if isinstance(val.get('data'), list) else val.get('result')
+                    if isinstance(inner, list):
+                        return ([i for i in inner if isinstance(i, dict)], val_trunc)
+        return ([], False)
     if kind == 'rename':
         data = payload if isinstance(payload, dict) else {}
         if 'func' not in data and 'summary' not in data and isinstance(data.get('result'), dict):
@@ -2738,8 +2751,8 @@ def _core_ida_tally_ida_mutations(kind, payload, expected, *, truncated=False):
                 applied = max(0, exp - failed)
             elif exp > 0 and applied + failed < exp:
                 failed += exp - (applied + failed)
-            if is_truncated and failed > item_fail:
-                outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {failed - item_fail} rename failure(s) or unverified item(s) omitted from preview'})
+            if failed > item_fail:
+                outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {failed - item_fail} rename failure(s) or unverified item(s) omitted from preview' if is_truncated else f'Mutation response omitted {failed - item_fail} rename failure(s) from item entries'})
             return (outcomes, applied, failed)
         if summary_ok is not None or summary_failed is not None:
             failed = summary_failed or 0
@@ -2747,12 +2760,12 @@ def _core_ida_tally_ida_mutations(kind, payload, expected, *, truncated=False):
                 applied = summary_ok
             else:
                 applied = 0 if is_truncated else max(0, exp - failed)
-            if is_truncated and applied + failed < exp:
+            if exp > 0 and applied + failed < exp:
                 failed += exp - (applied + failed)
             if exp > 0 and applied + failed > exp:
                 applied = max(0, exp - failed)
-            if is_truncated and failed > 0:
-                outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {failed} rename failure(s) or unverified item(s) omitted from preview'})
+            if failed > 0:
+                outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {failed} rename failure(s) or unverified item(s) omitted from preview' if is_truncated else f'Mutation summary reported {failed} rename failure(s) or unverified item(s)'})
             return (outcomes, applied, failed)
         explicit_empty_rename = isinstance(data.get('func'), list) and len(data.get('func') or []) == 0 or (isinstance(payload, list) and len(payload) == 0)
         if is_truncated or (explicit_empty_rename and exp > 0):
@@ -2760,7 +2773,8 @@ def _core_ida_tally_ida_mutations(kind, payload, expected, *, truncated=False):
                 outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {exp} rename outcome(s) unverified' if is_truncated else f'Mutation response returned an empty batch; {exp} rename outcome(s) unverified'})
             return (outcomes, 0, exp)
         return (outcomes, exp, 0)
-    entries = _unwrap(payload)
+    entries, nested_trunc = _unwrap(payload)
+    is_truncated = is_truncated or nested_trunc
     if entries:
         for entry in entries:
             outcomes.append(entry)
@@ -2773,7 +2787,8 @@ def _core_ida_tally_ida_mutations(kind, payload, expected, *, truncated=False):
             failed += unresolved
             outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {unresolved} {kind} outcome(s) unverified' if is_truncated else f'Mutation response incomplete; {unresolved} {kind} outcome(s) missing'})
         return (outcomes, applied, failed)
-    explicit_empty_list = isinstance(payload, list) or (isinstance(payload, dict) and (isinstance(payload.get('result'), list) or isinstance(payload.get('data'), list)))
+    raw_res_obj = payload.get('result') if isinstance(payload, dict) else None
+    explicit_empty_list = isinstance(payload, list) or (isinstance(payload, dict) and (isinstance(raw_res_obj, list) or isinstance(payload.get('data'), list) or (isinstance(raw_res_obj, dict) and (isinstance(raw_res_obj.get('data'), list) or isinstance(raw_res_obj.get('result'), list)))))
     if is_truncated or (explicit_empty_list and exp > 0):
         if exp > 0:
             outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {exp} {kind} outcome(s) unverified' if is_truncated else f'Mutation response returned an empty batch; {exp} {kind} outcome(s) unverified'})
@@ -2784,7 +2799,7 @@ def _core_ida_matched_pairs(ghidra_functions, ida_functions, ghidra_base, ida_ba
     """Pair Ghidra and IDA function records aligned by identical image-space RVA."""
     g_base_space, g_base = _core_ida_parse_ea_with_space(ghidra_base)
     i_base_space, i_base = _core_ida_parse_ea_with_space(ida_base)
-    if g_base is None or i_base is None or g_base < 0 or (i_base < 0) or (g_base_space is not None and ('::' in g_base_space or g_base_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)) or (i_base_space is not None and ('::' in i_base_space or i_base_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)):
+    if g_base is None or i_base is None or g_base < 0 or (i_base < 0) or (g_base_space is not None and (not g_base_space or '::' in g_base_space or g_base_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)) or (i_base_space is not None and (not i_base_space or '::' in i_base_space or i_base_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)):
         raise ValueError('Both ghidra_base and ida_base must be valid addresses.')
     g_by_rva: Dict[int, Dict[str, Any]] = {}
     g_dups: set = set()
@@ -2823,9 +2838,14 @@ def _core_ida_matched_pairs(ghidra_functions, ida_functions, ghidra_base, ida_ba
             i_dups.add(rva)
             continue
         i_by_rva[rva] = item
+
+    def _fmt_addr(ea_val, space_name):
+        if space_name and space_name.lower() != 'ram':
+            return f'{space_name}:{ea_val:x}'
+        return hex(ea_val)
     pairs: List[Dict[str, Any]] = []
     for rva in sorted(set(g_by_rva) & set(i_by_rva)):
-        pairs.append({'rva': rva, 'ghidra_addr': hex(g_base + rva), 'ida_addr': hex(i_base + rva), 'ghidra': g_by_rva[rva], 'ida': i_by_rva[rva]})
+        pairs.append({'rva': rva, 'ghidra_addr': _fmt_addr(g_base + rva, g_base_space), 'ida_addr': _fmt_addr(i_base + rva, i_base_space), 'ghidra': g_by_rva[rva], 'ida': i_by_rva[rva]})
     return pairs
 
 def _core_ida_extract_disasm_entry_comment(payload):
@@ -2834,10 +2854,14 @@ def _core_ida_extract_disasm_entry_comment(payload):
         return ''
     if 'comment' not in payload and 'asm' not in payload and ('lines' not in payload) and isinstance(payload.get('result'), dict):
         payload = payload['result']
+    asm_obj = payload.get('asm')
     top_cmt = str(payload.get('comment') or '').strip()
     if top_cmt:
         return top_cmt
-    asm_obj = payload.get('asm')
+    if isinstance(asm_obj, dict):
+        asm_cmt = str(asm_obj.get('comment') or '').strip()
+        if asm_cmt:
+            return asm_cmt
     if isinstance(asm_obj, dict) and asm_obj.get('lines') is not None:
         lines = asm_obj.get('lines')
     else:
@@ -2845,14 +2869,23 @@ def _core_ida_extract_disasm_entry_comment(payload):
     if isinstance(lines, list) and lines:
         first = lines[0]
         if isinstance(first, dict):
-            cmts = first.get('comments')
-            if isinstance(cmts, list):
-                joined = '\n'.join((str(c).strip() for c in cmts if str(c or '').strip()))
-                if joined:
-                    return joined
+            notes: List[str] = []
+            seen_notes = set()
             single = str(first.get('comment') or '').strip()
             if single:
-                return single
+                seen_notes.add(single)
+                notes.append(single)
+            cmts = first.get('comments')
+            if isinstance(cmts, str):
+                cmts = [cmts]
+            if isinstance(cmts, (list, tuple)):
+                for item in cmts:
+                    txt = str(item or '').strip()
+                    if txt and txt not in seen_notes:
+                        seen_notes.add(txt)
+                        notes.append(txt)
+            if notes:
+                return '\n'.join(notes)
         elif isinstance(first, str) and ';' in first:
             inline_cmt = first.split(';', 1)[1].strip()
             if inline_cmt:
@@ -2910,6 +2943,8 @@ def _core_ida_cursor_incomplete(payload, current_offset):
             except (TypeError, ValueError):
                 return True
             return False
+        if cursor.get('more') is True:
+            return True
     if payload.get('more') is True or asm_obj.get('more') is True:
         if _core_ida_next_disasm_offset(payload, current_offset) is None:
             return True
@@ -2947,6 +2982,8 @@ def _core_ida_disasm_comment_hydration_incomplete(payload):
     if isinstance(cursor, dict) and cursor.get('cancelled') is True:
         return True
     if payload.get('comment') is not None and str(payload.get('comment') or '').strip():
+        return False
+    if isinstance(asm_obj, dict) and asm_obj.get('comment') is not None and str(asm_obj.get('comment') or '').strip():
         return False
     if isinstance(asm_obj, dict) and asm_obj.get('lines') is not None:
         lines = asm_obj.get('lines')
@@ -2999,6 +3036,36 @@ def _core_ida_normalize_page_payload(payload, *, item_key='data'):
         elif key not in page or page.get(key) is None:
             page[key] = value
     return page
+
+def _core_ida_export_session_matches(state, *, idb_path='', image_base=None, allow_unrequested_base=False):
+    """Return True when a cached export belongs to the same IDB and image base.
+
+    Two IDBs over one input binary share that binary's MD5 but describe different
+    addresses. A bundle written before these fields existed has no recorded
+    identity, so it is refused whenever the caller can supply one instead of
+    being silently reused across databases.
+    """
+    if not isinstance(state, dict):
+        return False
+    want_idb = _core_ida_normalize_binary_path(idb_path)
+    want_space, want_ea = _core_ida_parse_ea_with_space(image_base)
+    rec_idb = _core_ida_normalize_binary_path(state.get('idb_path'))
+    rec_space, rec_ea = _core_ida_parse_ea_with_space(state.get('image_base'))
+    if want_idb or rec_idb:
+        if want_idb != rec_idb:
+            return False
+    want_has_base = want_ea is not None or want_space is not None
+    rec_has_base = rec_ea is not None or rec_space is not None
+    if not want_has_base and allow_unrequested_base:
+        return True
+    if want_has_base or rec_has_base:
+        if want_ea != rec_ea:
+            return False
+        want_sp_norm = '' if want_space is None or want_space.lower() == 'ram' else want_space.lower()
+        rec_sp_norm = '' if rec_space is None or rec_space.lower() == 'ram' else rec_space.lower()
+        if want_sp_norm != rec_sp_norm:
+            return False
+    return True
 
 def _core_ida_export_covers(state, functions, *, max_functions=None, include_disasm=False):
     """Return True if an existing complete export satisfies *functions*, *max_functions*, and *include_disasm*."""
@@ -3163,11 +3230,11 @@ def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base,
     """Build a non-mutating RVA-aligned rename, comment, and signature sync plan."""
     if direction not in _CORE_IDA_SYNC_DIRECTIONS:
         raise ValueError(f'Unsupported sync direction {direction!r}; expected one of {_CORE_IDA_SYNC_DIRECTIONS}.')
-    g_base = _core_ida_parse_ea(ghidra_base)
-    i_base = _core_ida_parse_ea(ida_base)
-    if g_base is None or i_base is None:
+    g_base_space, g_base = _core_ida_parse_ea_with_space(ghidra_base)
+    i_base_space, i_base = _core_ida_parse_ea_with_space(ida_base)
+    if g_base is None or i_base is None or g_base < 0 or (i_base < 0) or (g_base_space is not None and (not g_base_space or '::' in g_base_space or g_base_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)) or (i_base_space is not None and (not i_base_space or '::' in i_base_space or i_base_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)):
         raise ValueError('Both ghidra_base and ida_base must be valid addresses.')
-    pairs = _core_ida_matched_pairs(ghidra_functions, ida_functions, g_base, i_base)
+    pairs = _core_ida_matched_pairs(ghidra_functions, ida_functions, ghidra_base, ida_base)
     renames: List[Dict[str, Any]] = []
     comments: List[Dict[str, Any]] = []
     signatures: List[Dict[str, Any]] = []
@@ -3221,6 +3288,1046 @@ def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base,
                 conflicts.append({'kind': 'signature', 'rva': hex(rva), 'ghidra_addr': ghidra_addr, 'ida_addr': ida_addr, 'ghidra_signature': g_sig, 'ida_signature': i_sig})
     return {'direction': direction, 'ghidra_image_base': hex(g_base), 'ida_image_base': hex(i_base), 'delta': hex(g_base - i_base), 'matched_functions': len(pairs), 'renames': renames, 'comments': comments, 'signatures': signatures, 'conflicts': conflicts, 'summary': {'matched_functions': len(pairs), 'renames': len(renames), 'comments': len(comments), 'signatures': len(signatures), 'conflicts': len(conflicts)}}
 # <<< end generated from ghydra/core/ida_sync.py
+# >>> generated from ghydra/core/frida_trace.py (f0d5a6f2de70aca3) — edit the core, then run scripts/gen_core.py
+_CORE_FRIDA_MAX_CAPTURE_EVENTS = 5000
+
+_CORE_FRIDA_MAX_HOOKS = 64
+
+_CORE_FRIDA_MAX_DURATION_SEC = 120.0
+
+_CORE_FRIDA_MAX_ARG_PREVIEW = 256
+
+_CORE_FRIDA_MAX_DUMP_BYTES = 64 * 1024 * 1024
+
+_CORE_FRIDA_MAX_OBSERVED_STRINGS = 50
+
+_CORE_FRIDA_MAX_COMPARISON_DIFFS = 50
+
+_CORE_FRIDA_VALID_ARG_TYPES = ('ptr', 'int', 'uint', 'utf8', 'utf16', 'ansi', 'bytes')
+
+_CORE_FRIDA_CAPTURE_ID_RE = re.compile('^[A-Za-z0-9._-]{1,64}$')
+
+_CORE_FRIDA_HEX_EA_RE = re.compile('^(?:0[xX])?[0-9a-fA-F]+$')
+
+_CORE_FRIDA_NON_IMAGE_SPACES = frozenset({'external', 'stack', 'register', 'const', 'unique', 'hash', 'variable'})
+
+def _core_frida_validate_capture_id(capture_id):
+    """Validate and return a safe capture identifier usable as a filename stem."""
+    text = str(capture_id or '').strip()
+    if not text or text.startswith('.') or '..' in text or ('/' in text) or ('\\' in text) or (not _CORE_FRIDA_CAPTURE_ID_RE.match(text)):
+        raise ValueError(f"Invalid Frida capture ID {capture_id!r}; expected 1-64 characters of [A-Za-z0-9._-] without leading dot or '..'.")
+    return text
+
+def _core_frida_capture_digest(target, scenario=''):
+    """Stable 12-hex capture identifier prefix derived from target and scenario."""
+    key = f"{str(target or '').strip()}|{str(scenario or '').strip()}"
+    return hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]
+
+def _core_frida_parse_ea(value):
+    """Parse an integer, ``0x`` hex, or ``space:hex`` address into a non-negative int."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    text = str(value).strip()
+    if not text or '::' in text or '_' in text:
+        return None
+    if ':' in text:
+        space, rest = text.split(':', 1)
+        sp = space.strip()
+        if not sp or sp.lower() in _CORE_FRIDA_NON_IMAGE_SPACES:
+            return None
+        text = rest.strip()
+    if not text or not _CORE_FRIDA_HEX_EA_RE.match(text):
+        return None
+    try:
+        parsed = int(text, 16)
+    except ValueError:
+        return None
+    return parsed if parsed >= 0 else None
+
+def _core_frida_normalize_hook_specs(specs, *, static_image_base=None, runtime_module_base=None, module_name=''):
+    """Validate and normalize hook specifications into a uniform list of dicts."""
+    if specs is None:
+        raise ValueError('At least one Frida hook target is required.')
+    raw_items: Any = specs
+    if isinstance(specs, str):
+        text = specs.strip()
+        if not text:
+            raise ValueError('At least one Frida hook target is required.')
+        if text.startswith('[') or text.startswith('{'):
+            try:
+                raw_items = json.loads(text)
+            except ValueError as exc:
+                raise ValueError(f'Invalid hooks JSON: {exc}') from exc
+        else:
+            raw_items = [{'target': part.strip()} for part in text.split(',') if part.strip()]
+    if isinstance(raw_items, dict):
+        raw_items = [raw_items]
+    if not isinstance(raw_items, list) or not raw_items:
+        raise ValueError('hooks must be a non-empty list, dict, or JSON string.')
+    if len(raw_items) > _CORE_FRIDA_MAX_HOOKS:
+        raise ValueError(f'Too many Frida hooks ({len(raw_items)}); maximum is {_CORE_FRIDA_MAX_HOOKS}.')
+    s_base = _core_frida_parse_ea(static_image_base)
+    r_base = _core_frida_parse_ea(runtime_module_base)
+    if static_image_base not in (None, '') and s_base is None:
+        raise ValueError(f'Invalid static_image_base {static_image_base!r}.')
+    if runtime_module_base not in (None, '') and r_base is None:
+        raise ValueError(f'Invalid runtime_module_base {runtime_module_base!r}.')
+    normalized: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_items):
+        if isinstance(item, str):
+            entry: Dict[str, Any] = {'target': item.strip()}
+        elif isinstance(item, dict):
+            entry = dict(item)
+        else:
+            raise ValueError(f'Hook #{idx} must be a string or object.')
+        raw_target = entry.get('target')
+        if raw_target is None or isinstance(raw_target, bool):
+            raise ValueError(f"Hook #{idx} is missing a valid 'target'.")
+        target = str(raw_target).strip()
+        if not target:
+            raise ValueError(f"Hook #{idx} 'target' must not be empty.")
+        raw_arg_types = entry.get('arg_types')
+        arg_types: List[str] = []
+        if raw_arg_types is not None:
+            if not isinstance(raw_arg_types, list):
+                raise ValueError(f"Hook {target!r} 'arg_types' must be a list.")
+            for at in raw_arg_types:
+                at_norm = str(at or '').strip().lower()
+                if at_norm not in _CORE_FRIDA_VALID_ARG_TYPES:
+                    raise ValueError(f'Hook {target!r} unsupported arg type {at!r}; expected {_CORE_FRIDA_VALID_ARG_TYPES}.')
+                arg_types.append(at_norm)
+        raw_count = entry.get('arg_count')
+        if raw_count is not None:
+            if isinstance(raw_count, bool):
+                raise ValueError(f"Hook {target!r} 'arg_count' must be an integer.")
+            try:
+                arg_count = int(raw_count)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f'Hook {target!r} invalid arg_count {raw_count!r}.') from exc
+            if not 0 <= arg_count <= 8:
+                raise ValueError(f'Hook {target!r} arg_count {arg_count} out of range (0-8).')
+        else:
+            arg_count = len(arg_types) if arg_types else 2
+        if not arg_types:
+            arg_types = ['ptr'] * arg_count
+        elif len(arg_types) < arg_count:
+            arg_types = arg_types + ['ptr'] * (arg_count - len(arg_types))
+        else:
+            arg_types = arg_types[:arg_count]
+        kind = ''
+        symbol = ''
+        mod = str(entry.get('module') or module_name or '').strip()
+        rva: Optional[int] = None
+        static_addr: Optional[int] = None
+        runtime_addr: Optional[int] = None
+        lowered = target.lower()
+        mode_hint = str(entry.get('mode') or '').strip().lower()
+        if lowered.startswith('export:'):
+            kind = 'export'
+            symbol = target.split(':', 1)[1].strip()
+        elif lowered.startswith('symbol:'):
+            kind = 'symbol'
+            symbol = target.split(':', 1)[1].strip()
+        elif lowered.startswith('rva:'):
+            kind = 'rva'
+            parsed = _core_frida_parse_ea(target.split(':', 1)[1].strip())
+            if parsed is None:
+                raise ValueError(f'Invalid RVA target {target!r}.')
+            rva = parsed
+        elif '!' in target:
+            kind = 'module_export'
+            mod_part, sym_part = target.split('!', 1)
+            mod = mod_part.strip() or mod
+            symbol = sym_part.strip()
+        elif lowered.startswith('0x') or (':' in target and '::' not in target):
+            parsed = _core_frida_parse_ea(target)
+            if parsed is None:
+                raise ValueError(f'Invalid address target {target!r}.')
+            kind = 'address'
+            if mode_hint == 'rva':
+                kind = 'rva'
+                rva = parsed
+            elif mode_hint == 'static' or (s_base is not None and mode_hint != 'runtime' and (parsed >= s_base)):
+                static_addr = parsed
+                if s_base is not None and parsed >= s_base:
+                    rva = parsed - s_base
+            else:
+                runtime_addr = parsed
+                if r_base is not None and parsed >= r_base:
+                    rva = parsed - r_base
+        else:
+            kind = 'export'
+            symbol = target
+        if kind in ('export', 'symbol', 'module_export') and (not symbol):
+            raise ValueError(f'Hook {target!r} has empty symbol/export name.')
+        if rva is not None:
+            if static_addr is None and s_base is not None:
+                static_addr = s_base + rva
+            if runtime_addr is None and r_base is not None:
+                runtime_addr = r_base + rva
+        hook_id = str(entry.get('id') or f"h{idx}_{re.sub('[^A-Za-z0-9_]+', '_', target)[:32]}")
+        normalized.append({'id': hook_id, 'target': target, 'kind': kind, 'module': mod, 'symbol': symbol, 'rva': hex(rva) if rva is not None else None, 'static_addr': hex(static_addr) if static_addr is not None else None, 'runtime_addr': hex(runtime_addr) if runtime_addr is not None else None, 'arg_count': arg_count, 'arg_types': arg_types, 'read_return': bool(entry.get('read_return', True)), 'backtrace': bool(entry.get('backtrace', False))})
+    return normalized
+
+def _core_frida_build_capture_agent_js(hooks, *, stalker_module='', max_events=2000, max_arg_preview=_CORE_FRIDA_MAX_ARG_PREVIEW):
+    """Build a parameterized Frida JS instrumentation script without raw JS interpolation."""
+    cap_events = max(1, min(int(max_events), _CORE_FRIDA_MAX_CAPTURE_EVENTS))
+    cap_preview = max(16, min(int(max_arg_preview), 4096))
+    config = {'hooks': hooks, 'stalker_module': str(stalker_module or '').strip(), 'max_events': cap_events, 'max_arg_preview': cap_preview}
+    cfg_json = json.dumps(config, separators=(',', ':'))
+    return f"'use strict';\nvar CONFIG = {cfg_json};\nvar EVENT_COUNT = 0;\nvar TRUNCATED_SENT = false;\nvar COV_BLOCKS = {{}};\nvar MODULE_BASES = {{}};\nfunction resolveModuleBase(modName) {{\n  if (modName && MODULE_BASES[modName]) return MODULE_BASES[modName];\n  var mods = Process.enumerateModules();\n  var m = null;\n  if (modName) {{\n    m = Process.findModuleByName(modName);\n  }} else if (mods.length > 0) {{\n    m = mods[0];\n  }}\n  if (m) {{\n    if (modName) MODULE_BASES[modName] = m;\n    return m;\n  }}\n  return null;\n}}\nfunction readArgVal(valPtr, kind) {{\n  try {{\n    if (kind === 'int') return valPtr.toInt32();\n    if (kind === 'uint') return valPtr.toUInt32();\n    if (kind === 'utf8') return valPtr.isNull() ? null : String(valPtr.readUtf8String(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'utf16') return valPtr.isNull() ? null : String(valPtr.readUtf16String(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'ansi') return valPtr.isNull() ? null : String(valPtr.readAnsiString(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'bytes') {{\n      if (valPtr.isNull()) return null;\n      var buf = valPtr.readByteArray(Math.min(64, CONFIG.max_arg_preview));\n      if (!buf) return null;\n      var u8 = new Uint8Array(buf);\n      var hex = [];\n      for (var i = 0; i < u8.length; i++) hex.push(('0' + u8[i].toString(16)).slice(-2));\n      return hex.join('');\n    }}\n    return valPtr.toString();\n  }} catch (e) {{\n    return valPtr.toString();\n  }}\n}}\nfunction emitEvent(ev) {{\n  if (EVENT_COUNT >= CONFIG.max_events) {{\n    if (!TRUNCATED_SENT) {{ TRUNCATED_SENT = true; send({{type: 'truncated', max_events: CONFIG.max_events}}); }}\n    return;\n  }}\n  EVENT_COUNT += 1;\n  ev.seq = EVENT_COUNT;\n  send({{type: 'event', event: ev}});\n}}\nfunction findExport(modName, symName) {{\n  if (modName) {{\n    var m = Process.findModuleByName(modName);\n    if (m && typeof m.findExportByName === 'function') return m.findExportByName(symName);\n    if (typeof Module.findExportByName === 'function') return Module.findExportByName(modName, symName);\n    return null;\n  }}\n  if (typeof Module.findGlobalExportByName === 'function') return Module.findGlobalExportByName(symName);\n  if (typeof Module.findExportByName === 'function') return Module.findExportByName(null, symName);\n  return null;\n}}\nfunction resolveHookAddress(h) {{\n  if (h.runtime_addr) return ptr(h.runtime_addr);\n  if (h.rva) {{\n    var m = resolveModuleBase(h.module || '');\n    if (m) return m.base.add(ptr(h.rva));\n  }}\n  if (h.kind === 'module_export') return findExport(h.module || '', h.symbol);\n  if (h.kind === 'export') return findExport(h.module || '', h.symbol);\n  if (h.kind === 'symbol') {{\n    try {{ return DebugSymbol.fromName(h.symbol).address; }} catch (e) {{ return null; }}\n  }}\n  return null;\n}}\nCONFIG.hooks.forEach(function (h) {{\n  var addr = resolveHookAddress(h);\n  if (!addr || addr.isNull()) {{\n    send({{type: 'hook_error', hook_id: h.id, target: h.target, error: 'Could not resolve target address'}});\n    return;\n  }}\n  try {{\n    Interceptor.attach(addr, {{\n      onEnter: function (args) {{\n        var parsed = [];\n        for (var i = 0; i < h.arg_count; i++) parsed.push(readArgVal(args[i], h.arg_types[i] || 'ptr'));\n        var bt = null;\n        if (h.backtrace) {{\n          try {{ bt = Thread.backtrace(this.context, Backtracer.ACCURATE).slice(0, 8).map(function (p) {{ return p.toString(); }}); }} catch (e) {{ bt = null; }}\n        }}\n        this._ghydraCall = {{ts_ms: Date.now(), tid: Process.getCurrentThreadId(), hook_id: h.id, target: h.target, addr: addr.toString(), rva: h.rva, args: parsed, backtrace: bt}};\n        if (!h.read_return) {{\n          this._ghydraCall.phase = 'enter';\n          emitEvent(this._ghydraCall);\n        }}\n      }},\n      onLeave: function (retval) {{\n        if (!h.read_return || !this._ghydraCall) return;\n        this._ghydraCall.phase = 'complete';\n        this._ghydraCall.retval = retval ? retval.toString() : null;\n        emitEvent(this._ghydraCall);\n      }}\n    }});\n    send({{type: 'hook_ready', hook_id: h.id, target: h.target, addr: addr.toString()}});\n  }} catch (e) {{\n    send({{type: 'hook_error', hook_id: h.id, target: h.target, error: String(e)}});\n  }}\n}});\nif (CONFIG.stalker_module) {{\n  var sm = resolveModuleBase(CONFIG.stalker_module);\n  if (sm) {{\n    var baseAddr = sm.base;\n    var endAddr = baseAddr.add(sm.size);\n    Process.enumerateThreads().slice(0, 8).forEach(function (th) {{\n      try {{\n        Stalker.follow(th.id, {{\n          events: {{compile: true}},\n          onReceive: function (events) {{\n            Stalker.parse(events, {{annotate: false}}).forEach(function (ev) {{\n              var p = ptr(ev[0]);\n              if (p.compare(baseAddr) >= 0 && p.compare(endAddr) < 0) COV_BLOCKS[p.sub(baseAddr).toString()] = 1;\n            }});\n          }}\n        }});\n      }} catch (e) {{}}\n    }});\n  }}\n}}\nrpc.exports = {{ getCoverage: function () {{ return Object.keys(COV_BLOCKS); }} }};\n"
+
+def _core_frida_summarize_capture(capture):
+    """Build deterministic statistics for a captured Frida session."""
+    events = capture.get('events') if isinstance(capture.get('events'), list) else []
+    call_counts: Dict[str, int] = {}
+    threads = set()
+    observed_strings: List[str] = []
+    seen_strings = set()
+    min_ts: Optional[int] = None
+    max_ts: Optional[int] = None
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        tgt = str(ev.get('target') or ev.get('hook_id') or '?')
+        call_counts[tgt] = call_counts.get(tgt, 0) + 1
+        if ev.get('tid') is not None:
+            threads.add(ev['tid'])
+        ts = ev.get('ts_ms')
+        if isinstance(ts, (int, float)) and (not isinstance(ts, bool)):
+            ts_int = int(ts)
+            min_ts = ts_int if min_ts is None else min(min_ts, ts_int)
+            max_ts = ts_int if max_ts is None else max(max_ts, ts_int)
+        for arg in ev.get('args') or []:
+            if isinstance(arg, str) and arg and (not arg.startswith('0x')) and (len(observed_strings) < _CORE_FRIDA_MAX_OBSERVED_STRINGS):
+                clean = arg[:_CORE_FRIDA_MAX_ARG_PREVIEW]
+                if clean not in seen_strings:
+                    seen_strings.add(clean)
+                    observed_strings.append(clean)
+    cov = capture.get('coverage_rvas') if isinstance(capture.get('coverage_rvas'), list) else []
+    return {'event_count': len(events), 'truncated': bool(capture.get('truncated')), 'unique_hooks': len(call_counts), 'call_counts': call_counts, 'unique_threads': len(threads), 'coverage_block_count': len(set((str(x) for x in cov))), 'duration_ms': max_ts - min_ts if min_ts is not None and max_ts is not None else 0, 'observed_strings': observed_strings}
+
+def _core_frida_compare_process_captures(capture_a, capture_b):
+    """Compare two Frida process captures (hooks called, call counts, return values, coverage)."""
+    sum_a = _core_frida_summarize_capture(capture_a)
+    sum_b = _core_frida_summarize_capture(capture_b)
+    counts_a = sum_a['call_counts']
+    counts_b = sum_b['call_counts']
+    keys_a = set(counts_a)
+    keys_b = set(counts_b)
+    only_in_a = sorted(keys_a - keys_b)
+    only_in_b = sorted(keys_b - keys_a)
+    deltas = []
+    for k in sorted(keys_a | keys_b):
+        ca = counts_a.get(k, 0)
+        cb = counts_b.get(k, 0)
+        if ca != cb:
+            deltas.append({'target': k, 'count_a': ca, 'count_b': cb, 'delta': cb - ca})
+
+    def _ret_map(cap):
+        out: Dict[str, List[str]] = {}
+        for ev in cap.get('events') or []:
+            if not isinstance(ev, dict) or ev.get('retval') is None:
+                continue
+            tgt = str(ev.get('target') or ev.get('hook_id') or '?')
+            vals = out.setdefault(tgt, [])
+            rv = str(ev.get('retval'))
+            if rv not in vals and len(vals) < 10:
+                vals.append(rv)
+        return out
+    rets_a = _ret_map(capture_a)
+    rets_b = _ret_map(capture_b)
+    retval_diffs = []
+    for k in sorted(keys_a & keys_b):
+        va = rets_a.get(k, [])
+        vb = rets_b.get(k, [])
+        if va != vb and len(retval_diffs) < _CORE_FRIDA_MAX_COMPARISON_DIFFS:
+            retval_diffs.append({'target': k, 'retvals_a': va, 'retvals_b': vb})
+
+    def _arg_map(cap):
+        out: Dict[str, List[Any]] = {}
+        for ev in cap.get('events') or []:
+            if not isinstance(ev, dict):
+                continue
+            tgt = str(ev.get('target') or ev.get('hook_id') or '?')
+            vals = out.setdefault(tgt, [])
+            sample = list(ev.get('args') or [])
+            if sample and sample not in vals and (len(vals) < 5):
+                vals.append(sample)
+        return out
+    args_a = _arg_map(capture_a)
+    args_b = _arg_map(capture_b)
+    arg_diffs = []
+    for k in sorted(keys_a & keys_b):
+        aa = args_a.get(k, [])
+        ab = args_b.get(k, [])
+        if aa != ab and len(arg_diffs) < _CORE_FRIDA_MAX_COMPARISON_DIFFS:
+            arg_diffs.append({'target': k, 'samples_a': aa, 'samples_b': ab})
+    cov_a = set((str(x).lower() for x in capture_a.get('coverage_rvas') or []))
+    cov_b = set((str(x).lower() for x in capture_b.get('coverage_rvas') or []))
+    return {'capture_a': str(capture_a.get('id') or capture_a.get('target') or 'a'), 'capture_b': str(capture_b.get('id') or capture_b.get('target') or 'b'), 'summary_a': sum_a, 'summary_b': sum_b, 'only_in_a': only_in_a, 'only_in_b': only_in_b, 'call_count_deltas': deltas[:_CORE_FRIDA_MAX_COMPARISON_DIFFS], 'retval_diffs': retval_diffs, 'arg_diffs': arg_diffs, 'coverage_only_a': sorted(cov_a - cov_b)[:_CORE_FRIDA_MAX_COMPARISON_DIFFS], 'coverage_only_b': sorted(cov_b - cov_a)[:_CORE_FRIDA_MAX_COMPARISON_DIFFS]}
+
+def _core_frida_correlate_capture_with_static(capture, ghidra_image_base, ghidra_functions=None):
+    """Translate captured runtime hooks and Stalker blocks onto Ghidra static addresses."""
+    g_base = _core_frida_parse_ea(ghidra_image_base)
+    if g_base is None:
+        raise ValueError(f'Invalid ghidra_image_base {ghidra_image_base!r}.')
+    fn_ranges: List[tuple[int, int, str]] = []
+    fn_by_ea: Dict[int, str] = {}
+    for fn in ghidra_functions or []:
+        if not isinstance(fn, dict) or fn.get('isExternal') is True:
+            continue
+        ea = _core_frida_parse_ea(fn.get('address') if fn.get('address') is not None else fn.get('addr'))
+        if ea is None:
+            continue
+        name = str(fn.get('name') or hex(ea))
+        fn_by_ea[ea] = name
+        raw_sz = fn.get('size')
+        sz = _core_frida_parse_ea(raw_sz) if isinstance(raw_sz, str) else int(raw_sz) if isinstance(raw_sz, int) and (not isinstance(raw_sz, bool)) and (raw_sz > 0) else 0
+        if sz and sz > 0:
+            fn_ranges.append((ea, ea + sz, name))
+
+    def _lookup_fn(static_ea):
+        if static_ea in fn_by_ea:
+            return fn_by_ea[static_ea]
+        for start, end, nm in fn_ranges:
+            if start <= static_ea < end:
+                return nm
+        return ''
+    mod_base = _core_frida_parse_ea(capture.get('runtime_module_base'))
+    grouped: Dict[int, Dict[str, Any]] = {}
+    for ev in capture.get('events') or []:
+        if not isinstance(ev, dict):
+            continue
+        rva = _core_frida_parse_ea(ev.get('rva'))
+        if rva is None and mod_base is not None:
+            rt = _core_frida_parse_ea(ev.get('addr'))
+            if rt is not None and rt >= mod_base:
+                rva = rt - mod_base
+        if rva is None:
+            continue
+        static_ea = g_base + rva
+        slot = grouped.setdefault(static_ea, {'static_addr': hex(static_ea), 'rva': hex(rva), 'target': str(ev.get('target') or ''), 'function': _lookup_fn(static_ea), 'call_count': 0, 'sample_retvals': [], 'sample_args': []})
+        slot['call_count'] += 1
+        rv = ev.get('retval')
+        if rv is not None and str(rv) not in slot['sample_retvals'] and (len(slot['sample_retvals']) < 5):
+            slot['sample_retvals'].append(str(rv))
+        args = ev.get('args') or []
+        if args and len(slot['sample_args']) < 3 and (args not in slot['sample_args']):
+            slot['sample_args'].append(args)
+    ann_rows: List[Dict[str, Any]] = []
+    for static_ea in sorted(grouped):
+        slot = grouped[static_ea]
+        parts = [f"Frida observed {slot['call_count']}x"]
+        if slot['target']:
+            parts.append(f"hook={slot['target']}")
+        if slot['sample_args']:
+            parts.append(f"args={json.dumps(slot['sample_args'][0], default=str)[:120]}")
+        if slot['sample_retvals']:
+            parts.append(f"ret={','.join(slot['sample_retvals'][:3])}")
+        comment = ' | '.join(parts)
+        ann_rows.append({'static_addr': slot['static_addr'], 'rva': slot['rva'], 'function': slot['function'], 'call_count': slot['call_count'], 'comment': comment})
+    cov_static: List[str] = []
+    for raw_rva in capture.get('coverage_rvas') or []:
+        rva = _core_frida_parse_ea(raw_rva)
+        if rva is not None:
+            cov_static.append(hex(g_base + rva))
+    return {'capture_id': str(capture.get('id') or ''), 'ghidra_image_base': hex(g_base), 'runtime_module_base': hex(mod_base) if mod_base is not None else None, 'matched_annotations': len(ann_rows), 'annotations': ann_rows, 'coverage_block_count': len(set(cov_static)), 'coverage_static_addrs': sorted(set(cov_static))[:200]}
+# <<< end generated from ghydra/core/frida_trace.py
+# >>> generated from ghydra/core/emu_core.py (5d030ade34927389) — edit the core, then run scripts/gen_core.py
+_CORE_EMU_MAX_STEPS = 100000
+
+_CORE_EMU_MAX_TIMEOUT_SEC = 10.0
+
+_CORE_EMU_MAX_CODE_BYTES = 1048576
+
+_CORE_EMU_MAX_MEM_REGIONS = 32
+
+_CORE_EMU_MAX_ARG_BYTES = 1048576
+
+_CORE_EMU_MAX_TOTAL_MAPPED = 16 * 1024 * 1024
+
+_CORE_EMU_DEFAULT_STACK_ADDR = 2147418112
+
+_CORE_EMU_DEFAULT_STACK_SIZE = 65536
+
+_CORE_EMU_DEFAULT_HEAP_ADDR = 536870912
+
+_CORE_EMU_RETURN_SENTINEL = 2147479552
+
+_CORE_EMU_SUPPORTED_ARCHS = ('x86', 'x86_64', 'arm', 'arm_thumb', 'arm64', 'mips32', 'mips64', 'riscv32', 'riscv64')
+
+_CORE_EMU_HEX_EA_RE = re.compile('^(?:0[xX])?[0-9a-fA-F]+$')
+
+_CORE_EMU_NON_IMAGE_SPACES = frozenset({'external', 'stack', 'register', 'const', 'unique', 'hash', 'variable'})
+
+def _core_emu_parse_ea(value):
+    """Parse an integer, ``0x`` hex, or ``space:hex`` address into a non-negative int."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    text = str(value).strip()
+    if not text or '::' in text or '_' in text:
+        return None
+    if ':' in text:
+        space, rest = text.split(':', 1)
+        sp = space.strip()
+        if not sp or sp.lower() in _CORE_EMU_NON_IMAGE_SPACES:
+            return None
+        text = rest.strip()
+    if not text or not _CORE_EMU_HEX_EA_RE.match(text):
+        return None
+    try:
+        parsed = int(text, 16)
+    except ValueError:
+        return None
+    return parsed if parsed >= 0 else None
+
+def _core_emu_normalize_arch(raw_arch):
+    """Map short names or Ghidra language IDs (``x86:LE:64:default``) to arch metadata."""
+    text = str(raw_arch or '').strip()
+    if not text:
+        raise ValueError('Target architecture is required.')
+    lower = text.lower()
+    if ':' in text:
+        parts = [p.strip().lower() for p in text.split(':')]
+        fam = parts[0] if len(parts) > 0 else ''
+        endian = 'be' if len(parts) > 1 and parts[1] == 'be' else 'le'
+        bits_tok = parts[2] if len(parts) > 2 else ''
+        variant = parts[3] if len(parts) > 3 else ''
+        if fam in ('x86', 'x86_64'):
+            is64 = bits_tok == '64'
+            return {'arch': 'x86_64' if is64 else 'x86', 'bits': 64 if is64 else 32, 'endian': endian, 'ptr_size': 8 if is64 else 4}
+        if fam in ('aarch64', 'arm64'):
+            return {'arch': 'arm64', 'bits': 64, 'endian': endian, 'ptr_size': 8}
+        if fam == 'arm':
+            is_thumb = 'thumb' in lower
+            return {'arch': 'arm_thumb' if is_thumb else 'arm', 'bits': 32, 'endian': endian, 'ptr_size': 4}
+        if fam == 'mips':
+            is64 = bits_tok == '64'
+            return {'arch': 'mips64' if is64 else 'mips32', 'bits': 64 if is64 else 32, 'endian': endian, 'ptr_size': 8 if is64 else 4}
+        if fam in ('riscv', 'risc-v'):
+            is64 = bits_tok == '64'
+            return {'arch': 'riscv64' if is64 else 'riscv32', 'bits': 64 if is64 else 32, 'endian': endian, 'ptr_size': 8 if is64 else 4}
+        raise ValueError(f'Unsupported Ghidra language ID {raw_arch!r} for emulation.')
+    alias_map = {'x86': ('x86', 32, 'le'), 'i386': ('x86', 32, 'le'), 'x86_32': ('x86', 32, 'le'), 'x86_64': ('x86_64', 64, 'le'), 'x64': ('x86_64', 64, 'le'), 'amd64': ('x86_64', 64, 'le'), 'arm': ('arm', 32, 'le'), 'arm32': ('arm', 32, 'le'), 'arm_thumb': ('arm_thumb', 32, 'le'), 'thumb': ('arm_thumb', 32, 'le'), 'arm64': ('arm64', 64, 'le'), 'aarch64': ('arm64', 64, 'le'), 'mips': ('mips32', 32, 'be'), 'mips32': ('mips32', 32, 'be'), 'mipsbe': ('mips32', 32, 'be'), 'mipsel': ('mips32', 32, 'le'), 'mips64': ('mips64', 64, 'be'), 'mips64el': ('mips64', 64, 'le'), 'riscv32': ('riscv32', 32, 'le'), 'riscv64': ('riscv64', 64, 'le')}
+    if lower in alias_map:
+        canon, bits, endian = alias_map[lower]
+        return {'arch': canon, 'bits': bits, 'endian': endian, 'ptr_size': bits // 8}
+    raise ValueError(f'Unsupported emulation architecture {raw_arch!r}; expected one of {_CORE_EMU_SUPPORTED_ARCHS}.')
+
+def _core_emu_calling_convention_for(arch, os_hint=''):
+    """Return register-argument & ABI conventions for *arch* and optional *os_hint*."""
+    norm = _core_emu_normalize_arch(arch)
+    canon = norm['arch']
+    os_low = str(os_hint or '').strip().lower()
+    if canon == 'x86_64':
+        is_win = 'win' in os_low or 'pe' in os_low
+        if is_win:
+            arg_regs = ['rcx', 'rdx', 'r8', 'r9']
+        else:
+            arg_regs = ['rdi', 'rsi', 'rdx', 'rcx', 'r8', 'r9']
+        return {'arg_regs': arg_regs, 'ret_reg': 'rax', 'sp_reg': 'rsp', 'pc_reg': 'rip', 'lr_reg': '', 'stack_args': True, 'shadow_space': 32 if is_win else 0}
+    if canon == 'x86':
+        return {'arg_regs': [], 'ret_reg': 'eax', 'sp_reg': 'esp', 'pc_reg': 'eip', 'lr_reg': '', 'stack_args': True}
+    if canon == 'arm64':
+        return {'arg_regs': ['x0', 'x1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7'], 'ret_reg': 'x0', 'sp_reg': 'sp', 'pc_reg': 'pc', 'lr_reg': 'x30', 'stack_args': True}
+    if canon in ('arm', 'arm_thumb'):
+        return {'arg_regs': ['r0', 'r1', 'r2', 'r3'], 'ret_reg': 'r0', 'sp_reg': 'sp', 'pc_reg': 'pc', 'lr_reg': 'lr', 'stack_args': True}
+    if canon in ('mips32', 'mips64'):
+        return {'arg_regs': ['a0', 'a1', 'a2', 'a3'], 'ret_reg': 'v0', 'sp_reg': 'sp', 'pc_reg': 'pc', 'lr_reg': 'ra', 'stack_args': True}
+    return {'arg_regs': ['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'], 'ret_reg': 'a0', 'sp_reg': 'sp', 'pc_reg': 'pc', 'lr_reg': 'ra', 'stack_args': False}
+
+def _core_emu_stack_arg_offset(slot, cc, arch, ptr_size):
+    """Byte offset from the stack pointer for the *slot*-th spilled argument.
+
+    A link-register ABI keeps the return address in ``lr``/``ra``, so the first
+    spilled argument sits at ``sp`` itself. A stack-return-address ABI (x86/x64)
+    has already pushed the sentinel there, so the arguments start one pointer on.
+    """
+    link_register = bool((cc or {}).get('lr_reg')) and str(arch or '') in ('arm', 'arm_thumb', 'arm64', 'mips32', 'mips64', 'riscv32', 'riscv64')
+    base = 0 if link_register else ptr_size + int((cc or {}).get('shadow_space') or 0)
+    return base + max(0, int(slot)) * ptr_size
+
+def _core_emu_infer_os_hint(program_info, function_info=None):
+    """Derive an OS/ABI hint (for example ``'windows'``) from Ghidra metadata."""
+    pinfo = program_info if isinstance(program_info, dict) else {}
+    finfo = function_info if isinstance(function_info, dict) else {}
+    tokens: List[str] = []
+    for src, keys in ((pinfo, ('executableFormat', 'format', 'compiler', 'compilerSpec', 'compilerSpecId', 'language', 'languageId')), (finfo, ('callingConvention',))):
+        for key in keys:
+            val = src.get(key)
+            if isinstance(val, str) and val.strip():
+                tokens.append(val.strip().lower())
+    joined = ' '.join(tokens)
+    if any((marker in joined for marker in ('portable executable', '(pe)', 'windows', 'win64', 'win32', 'visual studio', ':windows', '__fastcall', '__stdcall', '__thiscall', '__vectorcall', 'msabi'))):
+        return 'windows'
+    if any((word == 'pe' for word in joined.replace('/', ' ').replace(':', ' ').split())):
+        return 'windows'
+    return ''
+
+def _core_emu_decode_hex_blob(raw_hex, *, field='code_hex', allow_empty=False):
+    if isinstance(raw_hex, bool) or raw_hex is None:
+        if allow_empty:
+            return b''
+        raise ValueError(f'{field} is required.')
+    cleaned = re.sub('\\s+', '', str(raw_hex))
+    if cleaned.lower().startswith('0x'):
+        cleaned = cleaned[2:]
+    if not cleaned:
+        if allow_empty:
+            return b''
+        raise ValueError(f'{field} must not be empty.')
+    try:
+        return bytes.fromhex(cleaned)
+    except ValueError as exc:
+        raise ValueError(f'Invalid hex bytes in {field}: {exc}') from exc
+
+def _core_emu_validate_request(code_hex, arch, base_addr, *, end_addr=None, regs=None, mem_writes=None, args=None, max_steps=10000, timeout_sec=5.0, os_hint=''):
+    """Validate and normalize an emulation request into deterministic execution inputs."""
+    import json
+    arch_info = _core_emu_normalize_arch(arch)
+    code_bytes = _core_emu_decode_hex_blob(code_hex, field='code_hex')
+    if len(code_bytes) > _CORE_EMU_MAX_CODE_BYTES:
+        raise ValueError(f'Code slice too large ({len(code_bytes)} bytes; max {_CORE_EMU_MAX_CODE_BYTES}).')
+    base_ea = _core_emu_parse_ea(base_addr)
+    if base_ea is None:
+        raise ValueError(f'Invalid base_addr {base_addr!r}.')
+    end_ea = None
+    if end_addr not in (None, ''):
+        end_ea = _core_emu_parse_ea(end_addr)
+        if end_ea is None:
+            raise ValueError(f'Invalid end_addr {end_addr!r}.')
+    if isinstance(max_steps, bool):
+        raise ValueError(f'Invalid max_steps {max_steps!r}.')
+    try:
+        steps_int = int(max_steps)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f'Invalid max_steps {max_steps!r}: {exc}') from exc
+    if steps_int <= 0 or steps_int > _CORE_EMU_MAX_STEPS:
+        raise ValueError(f'max_steps {steps_int} out of range (1..{_CORE_EMU_MAX_STEPS}).')
+    if isinstance(timeout_sec, bool):
+        raise ValueError(f'Invalid timeout_sec {timeout_sec!r}.')
+    try:
+        t_float = float(timeout_sec)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f'Invalid timeout_sec {timeout_sec!r}: {exc}') from exc
+    if not math.isfinite(t_float) or t_float <= 0 or t_float > _CORE_EMU_MAX_TIMEOUT_SEC:
+        raise ValueError(f'timeout_sec {timeout_sec!r} out of range (0..{_CORE_EMU_MAX_TIMEOUT_SEC}].')
+    parsed_regs: Dict[str, int] = {}
+    raw_regs = regs
+    if isinstance(raw_regs, str) and raw_regs.strip():
+        try:
+            raw_regs = json.loads(raw_regs)
+        except ValueError as exc:
+            raise ValueError(f'Invalid regs JSON: {exc}') from exc
+    if raw_regs not in (None, ''):
+        if not isinstance(raw_regs, dict):
+            raise ValueError('regs must be a JSON object mapping register names to integer/hex values.')
+        for k, v in raw_regs.items():
+            r_name = str(k or '').strip().lower()
+            if not r_name:
+                continue
+            val = _core_emu_parse_ea(v)
+            if val is None:
+                raise ValueError(f'Invalid register value {v!r} for {r_name!r}.')
+            parsed_regs[r_name] = val
+    parsed_writes: List[Dict[str, Any]] = []
+    raw_writes = mem_writes
+    if isinstance(raw_writes, str) and raw_writes.strip():
+        try:
+            raw_writes = json.loads(raw_writes)
+        except ValueError as exc:
+            raise ValueError(f'Invalid mem_writes JSON: {exc}') from exc
+    if raw_writes not in (None, ''):
+        if not isinstance(raw_writes, list):
+            raise ValueError('mem_writes must be a JSON list of {address, data_hex/text/size}.')
+        if len(raw_writes) > _CORE_EMU_MAX_MEM_REGIONS:
+            raise ValueError(f'Too many memory regions ({len(raw_writes)}; max {_CORE_EMU_MAX_MEM_REGIONS}).')
+        for idx, region in enumerate(raw_writes):
+            if not isinstance(region, dict):
+                raise ValueError(f'Memory region #{idx} must be an object.')
+            r_addr = _core_emu_parse_ea(region.get('address') if region.get('address') is not None else region.get('addr'))
+            if r_addr is None:
+                raise ValueError(f'Memory region #{idx} missing valid address.')
+            if region.get('data_hex') not in (None, ''):
+                blob = _core_emu_decode_hex_blob(region.get('data_hex'), field=f'mem_writes[{idx}].data_hex', allow_empty=True)
+            elif region.get('text') is not None:
+                blob = str(region.get('text')).encode('utf-8') + b'\x00'
+            elif region.get('size') is not None:
+                if isinstance(region['size'], bool) or int(region['size']) <= 0 or int(region['size']) > _CORE_EMU_MAX_CODE_BYTES:
+                    raise ValueError(f"Memory region #{idx} invalid size {region['size']!r}.")
+                blob = b'\x00' * int(region['size'])
+            else:
+                raise ValueError(f'Memory region #{idx} requires data_hex, text, or size.')
+            parsed_writes.append({'address': r_addr, 'bytes': blob})
+    parsed_args: List[Any] = []
+    raw_args = args
+    if isinstance(raw_args, str) and raw_args.strip():
+        try:
+            raw_args = json.loads(raw_args)
+        except ValueError as exc:
+            raise ValueError(f'Invalid args JSON: {exc}') from exc
+    if raw_args not in (None, ''):
+        if not isinstance(raw_args, list):
+            raise ValueError('args must be a JSON list of ints, strings, or buffer specs.')
+        if len(raw_args) > 12:
+            raise ValueError('Too many function arguments (max 12).')
+        parsed_args = list(raw_args)
+    estimated_mapped = len(code_bytes) + sum((len(region['bytes']) for region in parsed_writes))
+    for idx, arg in enumerate(parsed_args):
+        if isinstance(arg, dict):
+            out_len = arg.get('out_len')
+            if out_len is not None and (not isinstance(out_len, bool)):
+                try:
+                    out_len_val = int(out_len)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f'args[{idx}].out_len is not an integer: {out_len!r}.') from exc
+                if out_len_val < 1 or out_len_val > _CORE_EMU_MAX_ARG_BYTES:
+                    raise ValueError(f'args[{idx}].out_len {out_len_val} exceeds the emulator argument bound (1..{_CORE_EMU_MAX_ARG_BYTES}).')
+            raw_blob = arg.get('bytes') if arg.get('bytes') is not None else arg.get('data_hex')
+            if isinstance(raw_blob, str):
+                blob_len = len(raw_blob.strip()) // 2
+                if blob_len > _CORE_EMU_MAX_ARG_BYTES:
+                    raise ValueError(f'args[{idx}] bytes exceed the emulator argument bound ({_CORE_EMU_MAX_ARG_BYTES} bytes).')
+                estimated_mapped += max(blob_len, 256)
+            elif isinstance(raw_blob, (bytes, bytearray)):
+                if len(raw_blob) > _CORE_EMU_MAX_ARG_BYTES:
+                    raise ValueError(f'args[{idx}] bytes exceed the emulator argument bound ({_CORE_EMU_MAX_ARG_BYTES} bytes).')
+                estimated_mapped += max(len(raw_blob), 256)
+            text_val = arg.get('text')
+            if isinstance(text_val, str):
+                if len(text_val.encode('utf-8')) > _CORE_EMU_MAX_ARG_BYTES:
+                    raise ValueError(f'args[{idx}] text exceeds the emulator argument bound ({_CORE_EMU_MAX_ARG_BYTES} bytes).')
+                estimated_mapped += max(len(text_val.encode('utf-8')) + 1, 256)
+            estimated_mapped += max(4096, -(-max(1, int(out_len or 0)) // 4096) * 4096)
+        elif isinstance(arg, str):
+            text_len = len(arg.encode('utf-8')) + 1
+            if text_len > _CORE_EMU_MAX_ARG_BYTES:
+                raise ValueError(f'args[{idx}] text exceeds the emulator argument bound ({_CORE_EMU_MAX_ARG_BYTES} bytes).')
+            estimated_mapped += max(text_len, 256)
+    if estimated_mapped > _CORE_EMU_MAX_TOTAL_MAPPED:
+        raise ValueError(f'Request needs {estimated_mapped} mapped bytes, which exceeds the emulator mapped-byte budget ({_CORE_EMU_MAX_TOTAL_MAPPED}).')
+    return {'arch': arch_info, 'cc': _core_emu_calling_convention_for(arch_info['arch'], os_hint=os_hint), 'code_bytes': code_bytes, 'base_addr': base_ea, 'end_addr': end_ea, 'regs': parsed_regs, 'mem_writes': parsed_writes, 'args': parsed_args, 'max_steps': steps_int, 'timeout_sec': t_float}
+
+def _core_emu_extract_readable_strings(memory_dumps, *, min_len=4, max_strings=100):
+    """Scan dirty or output buffers for printable ASCII and UTF-16LE strings."""
+    floor = max(2, int(min_len))
+    cap = max(1, int(max_strings))
+    results: List[Dict[str, Any]] = []
+    seen = set()
+    for base_label, raw_buf in (memory_dumps or {}).items():
+        if not isinstance(raw_buf, (bytes, bytearray)) or not raw_buf:
+            continue
+        buf = bytes(raw_buf)
+        base_ea = _core_emu_parse_ea(base_label) or 0
+        ascii_used = set()
+        start = None
+        for idx, b in enumerate(buf):
+            if 32 <= b <= 126:
+                if start is None:
+                    start = idx
+            else:
+                if start is not None and idx - start >= floor:
+                    text = buf[start:idx].decode('ascii', errors='ignore')
+                    addr_hex = hex(base_ea + start)
+                    key = (addr_hex, text)
+                    ascii_used.update(range(start, idx))
+                    if key not in seen:
+                        seen.add(key)
+                        results.append({'address': addr_hex, 'encoding': 'ascii', 'text': text})
+                        if len(results) >= cap:
+                            return results
+                start = None
+        if start is not None and len(buf) - start >= floor:
+            text = buf[start:].decode('ascii', errors='ignore')
+            addr_hex = hex(base_ea + start)
+            key = (addr_hex, text)
+            ascii_used.update(range(start, len(buf)))
+            if key not in seen:
+                seen.add(key)
+                results.append({'address': addr_hex, 'encoding': 'ascii', 'text': text})
+                if len(results) >= cap:
+                    return results
+        for align in (0, 1):
+            u_start = None
+            pos = align
+            while pos + 1 < len(buf):
+                lo, hi = (buf[pos], buf[pos + 1])
+                if pos not in ascii_used and 32 <= lo <= 126 and (hi == 0):
+                    if u_start is None:
+                        u_start = pos
+                else:
+                    if u_start is not None and (pos - u_start) // 2 >= floor:
+                        text = buf[u_start:pos].decode('utf-16-le', errors='ignore')
+                        addr_hex = hex(base_ea + u_start)
+                        key = (addr_hex, text)
+                        if key not in seen:
+                            seen.add(key)
+                            results.append({'address': addr_hex, 'encoding': 'utf16le', 'text': text})
+                            if len(results) >= cap:
+                                return results
+                    u_start = None
+                pos += 2
+            if u_start is not None and (pos - u_start) // 2 >= floor:
+                text = buf[u_start:pos].decode('utf-16-le', errors='ignore')
+                addr_hex = hex(base_ea + u_start)
+                key = (addr_hex, text)
+                if key not in seen:
+                    seen.add(key)
+                    results.append({'address': addr_hex, 'encoding': 'utf16le', 'text': text})
+                    if len(results) >= cap:
+                        return results
+    return results
+
+def _core_emu_summarize_result(result):
+    """Produce a compact overview dict for formatting and Ghidra comment generation."""
+    return {'arch': result.get('arch'), 'stop_reason': result.get('stop_reason'), 'steps': result.get('steps', 0), 'return_value': result.get('return_value'), 'decoded_string_count': len(result.get('decoded_strings') or []), 'dirty_region_count': len(result.get('dirty_regions') or []), 'indirect_target_count': len(result.get('indirect_targets') or [])}
+# <<< end generated from ghydra/core/emu_core.py
+
+
+# >>> generated from ghydra/core/deep_triage.py (0433d482d3b2c239) — edit the core, then run scripts/gen_core.py
+_CORE_TRIAGE_MAX_ITEMS = 500
+
+_CORE_TRIAGE_MAX_EXTRACT_FILES = 2000
+
+_CORE_TRIAGE_DEFAULT_TIMEOUT = 120.0
+
+_CORE_TRIAGE_MAX_TIMEOUT = 600.0
+
+_CORE_TRIAGE_UNSAFE_DRIVE_RE = re.compile('^[A-Za-z]:')
+
+_CORE_TRIAGE_ELF_MACHINE_MAP = {3: 'x86', 40: 'arm', 62: 'x86_64', 183: 'aarch64', 8: 'mips', 20: 'ppc', 21: 'ppc64', 243: 'riscv'}
+
+_CORE_TRIAGE_PE_MACHINE_MAP = {332: ('x86', 32), 34404: ('x86_64', 64), 448: ('arm', 32), 452: ('arm', 32), 43620: ('aarch64', 64)}
+
+_CORE_TRIAGE_MACHO_CPU_MAP = {7: 'x86', 16777223: 'x86_64', 12: 'arm', 16777228: 'aarch64', 18: 'ppc'}
+
+def _core_triage_extract_digest(artifact_path):
+    """Return a short deterministic hex digest identifying an artifact path."""
+    return hashlib.sha256(str(artifact_path).encode('utf-8')).hexdigest()[:16]
+
+def _core_triage_is_safe_rel(rel):
+    """Return True when *rel* is a safe relative archive entry path."""
+    if not isinstance(rel, str):
+        return False
+    text = rel.strip()
+    if not text or '\x00' in text:
+        return False
+    if text.startswith('/') or text.startswith('\\'):
+        return False
+    if _CORE_TRIAGE_UNSAFE_DRIVE_RE.match(text):
+        return False
+    normalized = text.replace('\\', '/')
+    parts = [part for part in normalized.split('/') if part and part != '.']
+    if not parts:
+        return False
+    return '..' not in parts
+
+def _core_triage_u16(data, offset, endian='little'):
+    return int.from_bytes(data[offset:offset + 2], endian)
+
+def _core_triage_u32(data, offset, endian='little'):
+    return int.from_bytes(data[offset:offset + 4], endian)
+
+def _core_triage_u64(data, offset, endian='little'):
+    return int.from_bytes(data[offset:offset + 8], endian)
+
+def _core_triage_sniff_format(head_bytes):
+    """Identify coarse binary or firmware format from leading magic bytes."""
+    if not isinstance(head_bytes, (bytes, bytearray)) or len(head_bytes) < 4:
+        return 'unknown'
+    data = bytes(head_bytes)
+    if data.startswith(b'\x7fELF'):
+        return 'elf'
+    if data.startswith(b'MZ'):
+        return 'pe'
+    magic32 = _core_triage_u32(data, 0, 'little')
+    if magic32 in (4277009102, 4277009103, 3472551422, 3489328638, 3405691582, 3199925962):
+        return 'mach-o'
+    if data.startswith(b'dex\n'):
+        return 'dex'
+    if data.startswith(b'PK\x03\x04'):
+        return 'zip'
+    if data.startswith(b'hsqs') or data.startswith(b'sqsh'):
+        return 'squashfs'
+    if data.startswith(b'Compressed ROMFS'):
+        return 'cramfs'
+    if _core_triage_u32(data, 0, 'big') == 654645590:
+        return 'uimage'
+    return 'unknown'
+
+def _core_triage_parse_elf(data):
+    if len(data) < 52:
+        return {'format': 'elf', 'notes': ['truncated ELF header']}
+    ei_class = data[4]
+    ei_data = data[5]
+    bits = 64 if ei_class == 2 else 32 if ei_class == 1 else 0
+    endian = 'little' if ei_data == 1 else 'big' if ei_data == 2 else 'unknown'
+    if endian not in ('little', 'big'):
+        return {'format': 'elf', 'bits': bits, 'endian': endian, 'notes': ['unknown ELF endianness']}
+    e_type = _core_triage_u16(data, 16, endian)
+    e_machine = _core_triage_u16(data, 18, endian)
+    type_map = {1: 'ET_REL', 2: 'ET_EXEC', 3: 'ET_DYN', 4: 'ET_CORE'}
+    entry = 0
+    if bits == 64 and len(data) >= 64:
+        entry = _core_triage_u64(data, 24, endian)
+    elif bits == 32 and len(data) >= 52:
+        entry = _core_triage_u32(data, 24, endian)
+    return {'format': 'elf', 'arch': _CORE_TRIAGE_ELF_MACHINE_MAP.get(e_machine, f'machine_{e_machine}'), 'bits': bits, 'endian': endian, 'type': type_map.get(e_type, f'type_{e_type}'), 'entry_point': hex(entry), 'image_base': '0x0'}
+
+def _core_triage_parse_pe(data):
+    if len(data) < 64:
+        return {'format': 'pe', 'notes': ['truncated DOS header']}
+    e_lfanew = _core_triage_u32(data, 60, 'little')
+    if e_lfanew + 24 > len(data) or data[e_lfanew:e_lfanew + 4] != b'PE\x00\x00':
+        return {'format': 'pe', 'notes': ['missing or out-of-window PE signature']}
+    coff_off = e_lfanew + 4
+    machine = _core_triage_u16(data, coff_off, 'little')
+    num_sections = _core_triage_u16(data, coff_off + 2, 'little')
+    opt_size = _core_triage_u16(data, coff_off + 16, 'little')
+    characteristics = _core_triage_u16(data, coff_off + 18, 'little')
+    arch, bits = _CORE_TRIAGE_PE_MACHINE_MAP.get(machine, (f'machine_0x{machine:x}', 0))
+    opt_off = coff_off + 20
+    entry_rva = 0
+    image_base = 0
+    is_dll = bool(characteristics & 8192)
+    dll_chars = 0
+    if opt_size >= 24 and opt_off + 24 <= len(data):
+        magic = _core_triage_u16(data, opt_off, 'little')
+        entry_rva = _core_triage_u32(data, opt_off + 16, 'little')
+        if magic == 523 and opt_off + 72 <= len(data):
+            bits = 64
+            image_base = _core_triage_u64(data, opt_off + 24, 'little')
+            dll_chars = _core_triage_u16(data, opt_off + 70, 'little')
+        elif magic == 267 and opt_off + 72 <= len(data):
+            bits = 32
+            image_base = _core_triage_u32(data, opt_off + 28, 'little')
+            dll_chars = _core_triage_u16(data, opt_off + 70, 'little')
+    sections: List[Dict[str, Any]] = []
+    sec_off = opt_off + opt_size
+    for idx in range(min(num_sections, 64)):
+        cur = sec_off + idx * 40
+        if cur + 40 > len(data):
+            break
+        raw_name = data[cur:cur + 8].split(b'\x00', 1)[0].decode('ascii', errors='replace')
+        vsize = _core_triage_u32(data, cur + 8, 'little')
+        va = _core_triage_u32(data, cur + 12, 'little')
+        rsize = _core_triage_u32(data, cur + 16, 'little')
+        schars = _core_triage_u32(data, cur + 36, 'little')
+        sections.append({'name': raw_name, 'virtual_address': hex(image_base + va), 'virtual_size': vsize, 'raw_size': rsize, 'readable': bool(schars & 1073741824), 'writable': bool(schars & 2147483648), 'executable': bool(schars & 536870912)})
+    return {'format': 'pe', 'arch': arch, 'bits': bits, 'endian': 'little', 'type': 'DLL' if is_dll else 'EXE', 'entry_point': hex(image_base + entry_rva) if entry_rva else '0x0', 'image_base': hex(image_base), 'mitigations': {'aslr': bool(dll_chars & 64), 'nx': bool(dll_chars & 256), 'cfg': bool(dll_chars & 16384)}, 'sections': sections}
+
+def _core_triage_parse_macho(data):
+    if len(data) < 28:
+        return {'format': 'mach-o', 'notes': ['truncated Mach-O header']}
+    magic_le = _core_triage_u32(data, 0, 'little')
+    if magic_le in (4277009102, 4277009103):
+        endian = 'little'
+        bits = 64 if magic_le == 4277009103 else 32
+    elif magic_le in (3472551422, 3489328638):
+        endian = 'big'
+        bits = 64 if magic_le == 3489328638 else 32
+    else:
+        return {'format': 'mach-o', 'type': 'FAT_UNIVERSAL', 'endian': 'big'}
+    cputype = _core_triage_u32(data, 4, endian)
+    filetype = _core_triage_u32(data, 12, endian)
+    return {'format': 'mach-o', 'arch': _CORE_TRIAGE_MACHO_CPU_MAP.get(cputype, f'cpu_{cputype}'), 'bits': bits, 'endian': endian, 'type': f'filetype_{filetype}'}
+
+def _core_triage_parse_basic_header(head_bytes, file_size=0):
+    """Parse basic ELF, PE, Mach-O, or DEX header metadata from *head_bytes*."""
+    fmt = _core_triage_sniff_format(head_bytes)
+    result: Dict[str, Any]
+    if fmt == 'elf':
+        result = _core_triage_parse_elf(head_bytes)
+    elif fmt == 'pe':
+        result = _core_triage_parse_pe(head_bytes)
+    elif fmt == 'mach-o':
+        result = _core_triage_parse_macho(head_bytes)
+    elif fmt == 'dex':
+        result = {'format': 'dex', 'arch': 'dalvik', 'bits': 32, 'endian': 'little'}
+    else:
+        result = {'format': fmt}
+    if file_size > 0:
+        result['file_size'] = int(file_size)
+    return result
+
+def _core_triage_normalize_layout(raw):
+    """Normalize a binary layout payload from LIEF or built-in fallback parsers."""
+    src = dict(raw or {})
+    sections = list(src.get('sections') or [])[:_CORE_TRIAGE_MAX_ITEMS]
+    libraries = [str(item) for item in (src.get('libraries') or [])[:_CORE_TRIAGE_MAX_ITEMS]]
+    rpaths = [str(item) for item in (src.get('rpaths') or [])[:_CORE_TRIAGE_MAX_ITEMS]]
+    mitigations = dict(src.get('mitigations') or {})
+    return {'format': str(src.get('format') or 'unknown'), 'arch': str(src.get('arch') or 'unknown'), 'bits': int(src.get('bits') or 0), 'endian': str(src.get('endian') or 'unknown'), 'type': str(src.get('type') or ''), 'entry_point': str(src.get('entry_point') or '0x0'), 'image_base': str(src.get('image_base') or '0x0'), 'mitigations': mitigations, 'sections': sections, 'sections_count': int(src.get('sections_count') if src.get('sections_count') is not None else len(sections)), 'libraries': libraries, 'libraries_count': int(src.get('libraries_count') if src.get('libraries_count') is not None else len(libraries)), 'rpaths': rpaths, 'imports_count': int(src.get('imports_count') or 0), 'exports_count': int(src.get('exports_count') or 0), 'signature': src.get('signature'), 'overlay': src.get('overlay'), 'notes': [str(item) for item in src.get('notes') or []]}
+
+def _core_triage_capa_match_count(rule_obj):
+    matches = rule_obj.get('matches')
+    if isinstance(matches, list):
+        return len(matches)
+    if isinstance(matches, dict):
+        return len(matches)
+    return 0
+
+def _core_triage_capa_addresses(rule_obj, limit=16):
+    out: List[str] = []
+    matches = rule_obj.get('matches')
+    items = matches if isinstance(matches, list) else list(matches.keys()) if isinstance(matches, dict) else []
+    for entry in items:
+        addr = None
+        if isinstance(entry, (list, tuple)) and entry:
+            first = entry[0]
+            if isinstance(first, dict):
+                addr = first.get('value')
+            else:
+                addr = first
+        elif isinstance(entry, dict):
+            loc = entry.get('location')
+            if isinstance(loc, dict):
+                addr = loc.get('value')
+            elif entry.get('value') is not None:
+                addr = entry.get('value')
+        else:
+            addr = entry
+        if isinstance(addr, int):
+            out.append(hex(addr))
+        elif isinstance(addr, str) and addr.strip():
+            out.append(addr.strip())
+        if len(out) >= limit:
+            break
+    return out
+
+def _core_triage_normalize_capa(raw, *, max_items=200):
+    """Normalize Mandiant capa JSON output into bounded capabilities and ATT&CK summary."""
+    cap = min(max(1, int(max_items)), _CORE_TRIAGE_MAX_ITEMS)
+    payload = raw if isinstance(raw, dict) else {}
+    meta = payload.get('meta') if isinstance(payload.get('meta'), dict) else {}
+    rules_map = payload.get('rules') if isinstance(payload.get('rules'), dict) else {}
+    tactic_counts: Dict[str, int] = {}
+    namespace_counts: Dict[str, int] = {}
+    items: List[Dict[str, Any]] = []
+    for rule_name, rule_obj in rules_map.items():
+        if not isinstance(rule_obj, dict):
+            continue
+        rmeta = rule_obj.get('meta') if isinstance(rule_obj.get('meta'), dict) else {}
+        ns = str(rmeta.get('namespace') or 'uncategorized')
+        namespace_counts[ns] = namespace_counts.get(ns, 0) + 1
+        attck_entries: List[Dict[str, str]] = []
+        raw_attck = rmeta.get('attack') or rmeta.get('att&ck') or []
+        if isinstance(raw_attck, list):
+            for entry in raw_attck:
+                if isinstance(entry, dict):
+                    tactic = str(entry.get('tactic') or '')
+                    technique = str(entry.get('technique') or '')
+                    rid = str(entry.get('id') or '')
+                    if tactic:
+                        tactic_counts[tactic] = tactic_counts.get(tactic, 0) + 1
+                    attck_entries.append({'id': rid, 'tactic': tactic, 'technique': technique})
+        mbc_entries: List[str] = []
+        raw_mbc = rmeta.get('mbc') or []
+        if isinstance(raw_mbc, list):
+            for entry in raw_mbc:
+                if isinstance(entry, dict):
+                    parts = [str(entry.get(k) or '') for k in ('objective', 'behavior', 'method') if entry.get(k)]
+                    if parts:
+                        mbc_entries.append('::'.join(parts))
+        if len(items) < cap:
+            items.append({'name': str(rmeta.get('name') or rule_name), 'namespace': ns, 'matches': _core_triage_capa_match_count(rule_obj), 'addresses': _core_triage_capa_addresses(rule_obj), 'attack': attck_entries, 'mbc': mbc_entries})
+    items.sort(key=lambda item: (-item['matches'], item['namespace'], item['name']))
+    sample_info = meta.get('sample') if isinstance(meta.get('sample'), dict) else {}
+    return {'rules_total': len(rules_map), 'returned': len(items), 'truncated': len(rules_map) > len(items), 'attck_tactics': tactic_counts, 'namespaces': namespace_counts, 'sample': {'md5': sample_info.get('md5'), 'sha256': sample_info.get('sha256')}, 'capabilities': items}
+
+def _core_triage_collect_floss_bucket(entries, cap):
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    if cap <= 0 or not isinstance(entries, list):
+        return out
+    for item in entries:
+        if isinstance(item, dict):
+            text = str(item.get('string') or '')
+            addr = item.get('address') or item.get('decoding_routine') or item.get('function')
+            encoding = str(item.get('encoding') or '')
+        elif isinstance(item, str):
+            text = item
+            addr = None
+            encoding = ''
+        else:
+            continue
+        if not text:
+            continue
+        key = (text, str(addr or ''))
+        if key in seen:
+            continue
+        seen.add(key)
+        entry: Dict[str, Any] = {'string': text}
+        if addr is not None:
+            entry['address'] = hex(addr) if isinstance(addr, int) else str(addr)
+        if encoding:
+            entry['encoding'] = encoding
+        out.append(entry)
+        if len(out) >= cap:
+            break
+    return out
+
+def _core_triage_normalize_floss(raw, *, max_strings=500):
+    """Normalize FLARE FLOSS JSON output prioritizing decoded, stack, and tight strings."""
+    cap = min(max(1, int(max_strings)), _CORE_TRIAGE_MAX_ITEMS)
+    payload = raw if isinstance(raw, dict) else {}
+    strings_obj = payload.get('strings') if isinstance(payload.get('strings'), dict) else payload
+    raw_decoded = strings_obj.get('decoded_strings') or []
+    raw_stack = strings_obj.get('stack_strings') or []
+    raw_tight = strings_obj.get('tight_strings') or []
+    raw_static = strings_obj.get('static_strings') or []
+    remaining = cap
+    decoded = _core_triage_collect_floss_bucket(raw_decoded, remaining)
+    remaining = max(0, remaining - len(decoded))
+    stack = _core_triage_collect_floss_bucket(raw_stack, remaining)
+    remaining = max(0, remaining - len(stack))
+    tight = _core_triage_collect_floss_bucket(raw_tight, remaining)
+    remaining = max(0, remaining - len(tight))
+    static = _core_triage_collect_floss_bucket(raw_static, remaining)
+    counts = {'decoded': len(raw_decoded) if isinstance(raw_decoded, list) else 0, 'stack': len(raw_stack) if isinstance(raw_stack, list) else 0, 'tight': len(raw_tight) if isinstance(raw_tight, list) else 0, 'static': len(raw_static) if isinstance(raw_static, list) else 0}
+    return {'counts': counts, 'total': sum(counts.values()), 'returned': len(decoded) + len(stack) + len(tight) + len(static), 'decoded': decoded, 'stack': stack, 'tight': tight, 'static': static}
+
+def _core_triage_classify_tree(entries, *, max_files=2000):
+    """Summarize an extracted archive directory tree and flag unsafe entries and executables."""
+    cap = min(max(1, int(max_files)), _CORE_TRIAGE_MAX_EXTRACT_FILES)
+    total_files = 0
+    total_bytes = 0
+    unsafe_entries: List[str] = []
+    symlinks: List[str] = []
+    by_format: Dict[str, int] = {}
+    executables: List[Dict[str, Any]] = []
+    archives: List[Dict[str, Any]] = []
+    files: List[Dict[str, Any]] = []
+    for item in entries or []:
+        if not isinstance(item, dict):
+            continue
+        rel = str(item.get('path') or '')
+        if item.get('is_symlink'):
+            symlinks.append(rel)
+            continue
+        if not _core_triage_is_safe_rel(rel):
+            unsafe_entries.append(rel)
+            continue
+        size = int(item.get('size') or 0)
+        head = item.get('head')
+        fmt = str(item.get('format') or (_core_triage_sniff_format(head) if isinstance(head, (bytes, bytearray)) else 'unknown'))
+        total_files += 1
+        total_bytes += max(0, size)
+        by_format[fmt] = by_format.get(fmt, 0) + 1
+        record = {'path': rel, 'size': size, 'format': fmt}
+        if fmt in ('elf', 'pe', 'mach-o', 'dex') and len(executables) < _CORE_TRIAGE_MAX_ITEMS:
+            executables.append(record)
+        elif fmt in ('zip', 'squashfs', 'cramfs', 'uimage') and len(archives) < _CORE_TRIAGE_MAX_ITEMS:
+            archives.append(record)
+        if len(files) < cap:
+            files.append(record)
+    return {'total_files': total_files, 'total_bytes': total_bytes, 'truncated': total_files > len(files), 'unsafe_entries': unsafe_entries, 'symlinks_skipped': symlinks, 'by_format': by_format, 'executables': executables, 'archives': archives, 'files': files}
+# <<< end generated from ghydra/core/deep_triage.py
 
 
 def safe_get(port: int, endpoint: str, params: dict | None = None) -> dict:
@@ -5004,6 +6111,7 @@ def format_ida_result(response: dict, **kwargs) -> str:
         if not isinstance(cursor, dict) and isinstance(asm_root.get("cursor"), dict):
             cursor = asm_root.get("cursor")
         cancelled = isinstance(cursor, dict) and bool(cursor.get("cancelled"))
+        more = isinstance(cursor, dict) and cursor.get("more") is True
         cur_offset = _safe_int(kwargs.get("offset"), 0)
         if isinstance(cursor, dict) and cursor.get("done") is True:
             nxt = None
@@ -5019,7 +6127,9 @@ def format_ida_result(response: dict, **kwargs) -> str:
                         nxt = parsed_nxt
                 except (TypeError, ValueError):
                     nxt = None
-        incomplete = isinstance(cursor, dict) and cursor.get("done") is False and nxt is None and not cancelled
+        done_false = isinstance(cursor, dict) and cursor.get("done") is False
+        done_true = isinstance(cursor, dict) and cursor.get("done") is True
+        incomplete = (done_false or (more and not done_true)) and nxt is None and not cancelled
         return nxt, cancelled, incomplete
 
     def _next_call(tool_name: str, **call_args: Any) -> str:
@@ -5157,6 +6267,8 @@ def format_ida_result(response: dict, **kwargs) -> str:
                     break
             if results.get("truncated"):
                 lines.append("  [truncated; mutation output limit reached]")
+        if result.get("truncated") or summary.get("ghidra_truncated") or summary.get("ida_truncated"):
+            lines.append("  [truncated; function listing capped by max_functions or server limit]")
         for op in (result.get("renames") or [])[:20]:
             if isinstance(op, dict):
                 lines.append(
@@ -5485,6 +6597,188 @@ def format_sessions(response: dict, **kwargs) -> str:
         if session.get("binary"):
             lines.append(f"      {session.get('binary')}")
     return "\n".join(lines)
+
+
+def format_frida_result(response: dict, **kwargs) -> str:
+    """Format a Frida dynamic instrumentation response."""
+    if not response.get("success", False):
+        return format_error(response)
+    result = response.get("result", response)
+    if not isinstance(result, dict):
+        return str(result)
+    if "config" in result and "backend" in result:
+        cfg = result.get("config") or {}
+        bk = result.get("backend") or {}
+        return (
+            f"Frida status: enabled={cfg.get('enabled')} device={cfg.get('device', 'local')} "
+            f"available={bk.get('available')} ({bk.get('detail', '')})"
+        )
+    if "processes" in result and isinstance(result.get("processes"), list):
+        procs = result["processes"]
+        lines = [f"Frida processes on {result.get('device', 'local')} ({result.get('count', len(procs))}):"]
+        for p in procs[:50]:
+            if isinstance(p, dict):
+                lines.append(f"  {p.get('pid', '?'):>7}  {p.get('name', '?')}")
+        if result.get("truncated"):
+            lines.append("  [truncated]")
+        return "\n".join(lines)
+    if "modules" in result and isinstance(result.get("modules"), list):
+        mods = result["modules"]
+        lines = [f"Frida modules in {result.get('target', '?')} ({result.get('count', len(mods))}):"]
+        for m in mods[:50]:
+            if isinstance(m, dict):
+                lines.append(f"  {m.get('base', '?')}  {m.get('name', '?')}  size={m.get('size', '?')}  {m.get('path', '')}")
+        if result.get("truncated"):
+            lines.append("  [truncated]")
+        return "\n".join(lines)
+    if "captures" in result and isinstance(result.get("captures"), list):
+        items = result["captures"]
+        if not items:
+            return "No saved Frida captures found."
+        lines = [f"Saved Frida captures ({len(items)}):"]
+        for c in items:
+            if isinstance(c, dict):
+                lines.append(
+                    f"  {c.get('id', '?')}: target={c.get('target', '?')} events={c.get('event_count', 0)} "
+                    f"hooks={c.get('unique_hooks', 0)} cov={c.get('coverage_block_count', 0)}"
+                )
+        return "\n".join(lines)
+    if "events" in result and isinstance(result.get("summary"), dict):
+        sm = result["summary"]
+        lines = [
+            f"Frida capture {result.get('id', '?')} ({result.get('target', '?')}):",
+            f"  Events: {sm.get('event_count', 0)}  Unique hooks: {sm.get('unique_hooks', 0)}  "
+            f"Coverage blocks: {sm.get('coverage_block_count', 0)}  Truncated: {bool(result.get('truncated'))}",
+        ]
+        if result.get("path"):
+            lines.append(f"  Saved: {result['path']}")
+        return "\n".join(lines)
+    if "only_in_a" in result and "only_in_b" in result:
+        return "\n".join([
+            f"Frida capture diff: {result.get('capture_a', '?')} vs {result.get('capture_b', '?')}",
+            f"  Only in A: {result.get('only_in_a')}",
+            f"  Only in B: {result.get('only_in_b')}",
+            f"  Count deltas: {len(result.get('call_count_deltas') or [])}  Retval diffs: {len(result.get('retval_diffs') or [])}",
+        ])
+    if "annotations" in result and "ghidra_image_base" in result:
+        anns = result.get("annotations") or []
+        lines = [
+            f"Frida -> Ghidra correlation ({result.get('capture_id', '?')}, base={result.get('ghidra_image_base')}):",
+            f"  Matched annotations: {result.get('matched_annotations', len(anns))}  "
+            f"Applied comments: {result.get('applied_comments', 0)}  Coverage blocks: {result.get('coverage_block_count', 0)}",
+        ]
+        for ann in anns[:20]:
+            if isinstance(ann, dict):
+                lines.append(f"  {ann.get('static_addr')} ({ann.get('function') or '-'}): {ann.get('comment', '')}")
+        return "\n".join(lines)
+    if "sha256" in result and "actual_size" in result:
+        return (
+            f"Frida memory dump: {result.get('address', '?')} ({result.get('actual_size', 0)} bytes, "
+            f"sha256={str(result.get('sha256', ''))[:16]}...) -> {result.get('path', '?')}"
+        )
+    if "messages" in result:
+        return f"Frida script ran on {result.get('target', '?')}: {result.get('message_count', 0)} message(s), {len(result.get('errors') or [])} error(s)."
+    return json.dumps(result, indent=2, default=str)
+
+
+def format_emu_result(response: dict, **kwargs) -> str:
+    """Format a micro-emulator sandbox response."""
+    if not response.get("success", False):
+        return format_error(response)
+    result = response.get("result", response)
+    if not isinstance(result, dict):
+        return str(result)
+    if "config" in result and "backend" in result:
+        cfg = result.get("config") or {}
+        bk = result.get("backend") or {}
+        return (
+            f"Emulator status: enabled={cfg.get('enabled')} max_steps={cfg.get('max_steps')} "
+            f"available={bk.get('available')} ({bk.get('detail', '')})"
+        )
+    lines = [
+        f"Emulation ({result.get('arch', '?')}): stop={result.get('stop_reason', '?')} "
+        f"steps={result.get('steps', 0)} {result.get('return_reg', 'ret')}={result.get('return_value')}"
+    ]
+    if result.get("function"):
+        lines.append(f"  Function: {result['function']}  comment_applied={bool(result.get('comment_applied'))}")
+    for s in (result.get("decoded_strings") or [])[:20]:
+        if isinstance(s, dict):
+            lines.append(f"  [{s.get('encoding', 'ascii')}] {s.get('address', '?')}: {s.get('text', '')}")
+    for dr in (result.get("dirty_regions") or [])[:10]:
+        if isinstance(dr, dict):
+            lines.append(f"  dirty {dr.get('address', '?')} ({dr.get('size', 0)}B): {dr.get('hex_preview', '')}")
+    if result.get("fault"):
+        lines.append(f"  Fault: {result['fault']}")
+    return "\n".join(lines)
+
+
+def format_triage_result(response: dict, **kwargs) -> str:
+    """Render deep binary triage, capa, FLOSS, and extraction tool output."""
+    if not response.get("success", False):
+        return format_error(response)
+    result = response.get("result", response)
+    if not isinstance(result, dict):
+        return str(result)
+    if "builtin_header_parser" in result:
+        lines = ["Deep Triage Backends:"]
+        lines.append(f"  builtin headers: {'yes' if result.get('builtin_header_parser') else 'no'}")
+        for name in ("lief", "capa", "floss", "unblob", "binwalk"):
+            info = result.get(name) or {}
+            avail = bool(info.get("available")) if isinstance(info, dict) else bool(info)
+            detail = ""
+            if isinstance(info, dict):
+                if info.get("version"):
+                    detail = f" (v{info['version']})"
+                elif info.get("cli"):
+                    detail = f" ({info['cli']})"
+            lines.append(f"  {name}: {'available' if avail else 'missing'}{detail}")
+        return "\n".join(lines)
+    if "mitigations" in result and "entry_point" in result:
+        mit = result.get("mitigations") or {}
+        mit_str = ", ".join(f"{k}={v}" for k, v in mit.items()) if isinstance(mit, dict) else ""
+        lines = [
+            f"Layout ({result.get('backend', 'builtin')}): "
+            f"{result.get('format', '?')} {result.get('arch', '?')} "
+            f"{result.get('bits', 0)}-bit {result.get('endian', '')}",
+            f"  Entry: {result.get('entry_point', '0x0')}  Base: {result.get('image_base', '0x0')}",
+            f"  Sections: {result.get('sections_count', 0)}  Libraries: {result.get('libraries_count', 0)}  "
+            f"Imports: {result.get('imports_count', 0)}  Exports: {result.get('exports_count', 0)}",
+        ]
+        if mit_str:
+            lines.append(f"  Mitigations: {mit_str}")
+        return "\n".join(lines)
+    if "capabilities" in result:
+        lines = [
+            f"capa: {result.get('rules_total', 0)} capabilities (returned={result.get('returned', 0)})",
+        ]
+        for cap in (result.get("capabilities") or [])[:15]:
+            lines.append(
+                f"  - [{cap.get('namespace', '')}] {cap.get('name', '')} (matches={cap.get('matches', 0)})"
+            )
+        return "\n".join(lines)
+    if "counts" in result and ("decoded" in result or "stack" in result):
+        counts = result.get("counts") or {}
+        lines = [
+            f"FLOSS: total={result.get('total', 0)} "
+            f"(decoded={counts.get('decoded', 0)}, stack={counts.get('stack', 0)}, "
+            f"tight={counts.get('tight', 0)}, static={counts.get('static', 0)})",
+        ]
+        for bucket in ("decoded", "stack", "tight"):
+            for item in (result.get(bucket) or [])[:10]:
+                lines.append(f"  [{bucket}] {item.get('string', '')}")
+        return "\n".join(lines)
+    if "executables" in result and "total_files" in result:
+        lines = [
+            f"Extracted ({result.get('backend', '?')}): {result.get('total_files', 0)} files "
+            f"({result.get('total_bytes', 0)} bytes) -> {result.get('output_dir', '')}",
+            f"  Executables: {len(result.get('executables') or [])}  "
+            f"Symlinks skipped: {len(result.get('symlinks_skipped') or [])}  "
+            f"Unsafe skipped: {len(result.get('unsafe_entries') or [])}",
+        ]
+        for exe in (result.get("executables") or [])[:10]:
+            lines.append(f"  - [{exe.get('format', '')}] {exe.get('path', '')}")
+        return "\n".join(lines)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
 
 
 def format_tool_groups(response: dict, **kwargs) -> str:
@@ -6508,6 +7802,24 @@ FORMATTERS = {
     "ida_export_start": format_ida_result,
     "ida_export_status": format_ida_result,
     "ida_export_read": format_ida_result,
+    "frida_status": format_frida_result,
+    "frida_processes": format_frida_result,
+    "frida_modules": format_frida_result,
+    "frida_capture": format_frida_result,
+    "frida_captures": format_frida_result,
+    "frida_compare": format_frida_result,
+    "frida_correlate": format_frida_result,
+    "frida_dump_memory": format_frida_result,
+    "frida_script": format_frida_result,
+    "emu_status": format_emu_result,
+    "emu_run": format_emu_result,
+    "emu_function": format_emu_result,
+    "emu_trace_values": format_emu_result,
+    "triage_status": format_triage_result,
+    "triage_layout": format_triage_result,
+    "triage_capa": format_triage_result,
+    "triage_floss": format_triage_result,
+    "triage_extract": format_triage_result,
     "inspect_address": format_address_context,
     "inspect_target": format_triage,
     "headless_start": format_headless,
@@ -12117,6 +13429,80 @@ _IDA_FATAL_TRANSPORT_CODES = frozenset({
 
 IdaArguments = Annotated[str, BeforeValidator(_x64dbg_arguments_text)]
 
+_IDA_ORIG_REQUESTS_POST = requests.post
+_IDA_ORIG_REQUESTS_GET = requests.get
+_IDA_NO_ENV_LOCAL = threading.local()
+
+
+def _ida_no_env_session() -> requests.Session:
+    """Thread-local requests Session ignoring proxy/netrc env vars for loopback calls."""
+    sess = getattr(_IDA_NO_ENV_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        sess.trust_env = False
+        _IDA_NO_ENV_LOCAL.session = sess
+    return sess
+
+
+def _ida_norm_addr(raw: Any) -> str:
+    """Normalize string or non-negative integer IDA address fields."""
+    if raw is None or isinstance(raw, bool):
+        return ""
+    if isinstance(raw, int):
+        return hex(raw) if raw >= 0 else ""
+    return str(raw).strip()
+
+
+def _ida_format_spaced_addr(ea: int, base_space: Optional[str]) -> str:
+    if base_space and base_space.lower() != "ram":
+        return f"{base_space}:{ea:x}"
+    return hex(ea)
+
+
+def _ida_safe_lexical_export_entry(dest: str, rel: Any) -> Optional[str]:
+    """Return a path lexically confined under *dest* (with existing parents resolved inside *dest*)."""
+    rel_str = str(rel or "").strip()
+    if (
+        not rel_str
+        or os.path.isabs(rel_str)
+        or rel_str.startswith(("/", "\\"))
+        or (len(rel_str) >= 2 and rel_str[1] == ":" and rel_str[0].isalpha())
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in rel_str)
+    ):
+        return None
+    norm_parts = [p for p in rel_str.replace("\\", "/").split("/") if p]
+    if not norm_parts or any(p in (".", "..") for p in norm_parts):
+        return None
+    try:
+        root_real = os.path.realpath(dest)
+        parent = os.path.join(dest, *norm_parts[:-1]) if len(norm_parts) > 1 else dest
+        parent_real = os.path.realpath(parent)
+        if parent_real != root_real and not parent_real.startswith(root_real + os.sep):
+            return None
+    except OSError:
+        return None
+    return os.path.join(dest, *norm_parts)
+
+
+def _ida_is_contained_export_file(dest: str, rel: Any) -> bool:
+    """True when *rel* names a regular, non-symlink file strictly inside *dest*."""
+    cand = _ida_safe_lexical_export_entry(dest, rel)
+    if cand is None or os.path.islink(cand):
+        return False
+    root_real = os.path.realpath(dest)
+    cur = dest
+    for part in str(rel).strip().replace("\\", "/").split("/"):
+        if not part:
+            continue
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            return False
+    try:
+        target_real = os.path.realpath(cand)
+    except OSError:
+        return False
+    return target_real.startswith(root_real + os.sep) and os.path.isfile(target_real)
+
 
 class _IdaFailure(Exception):
     """Typed failure inside the standalone IDA bridge client."""
@@ -12242,11 +13628,14 @@ def _ida_raw_port_for_validation(section: Optional[dict] = None):
         except (TypeError, ValueError):
             return 0
 
+    has_cfg_raw = isinstance(cfg_raw, bool) or (
+        cfg_raw not in (None, "") and not (isinstance(cfg_raw, int) and cfg_raw == 0)
+    )
     if _to_int(cfg_raw):
         return cfg_raw
     if _to_int(env_raw):
         return env_raw.strip() if isinstance(env_raw, str) else env_raw
-    if cfg_raw not in (None, ""):
+    if has_cfg_raw:
         return cfg_raw
     if env_raw is not None and str(env_raw).strip() != "":
         return env_raw.strip() if isinstance(env_raw, str) else env_raw
@@ -12278,7 +13667,9 @@ def _ida_settings() -> dict:
     else:
         enabled = False
 
-    host = str(section.get("host") or os.environ.get("GHYDRA_IDA_HOST") or _IDA_DEFAULT_HOST)
+    cfg_host = str(section.get("host") or "").strip()
+    env_host = str(os.environ.get("GHYDRA_IDA_HOST") or "").strip()
+    host = cfg_host or env_host or _IDA_DEFAULT_HOST
     cfg_raw_port = section.get("port")
     if isinstance(cfg_raw_port, bool):
         cfg_port = 0
@@ -12294,9 +13685,13 @@ def _ida_settings() -> dict:
         env_port = 0
     port = cfg_port if cfg_port else env_port
     cfg_url = str(section.get("url") or "").strip()
+    has_cfg_port = isinstance(cfg_raw_port, bool) or (
+        cfg_raw_port not in (None, "")
+        and not (isinstance(cfg_raw_port, int) and cfg_raw_port == 0)
+    )
     has_cfg_endpoint = (
-        bool(str(section.get("host") or "").strip())
-        or cfg_raw_port not in (None, "", 0)
+        bool(cfg_host)
+        or has_cfg_port
         or bool(cfg_url)
     )
     env_url = "" if has_cfg_endpoint else str(os.environ.get("GHYDRA_IDA_URL") or "").strip()
@@ -12326,6 +13721,11 @@ def _ida_instances_dir() -> str:
     override = os.environ.get("GHYDRA_IDA_INSTANCES_DIR", "").strip()
     if override:
         return os.path.expanduser(override)
+    idausr = os.environ.get("IDAUSR", "")
+    if idausr:
+        first_usr = next((part.strip() for part in idausr.split(os.pathsep) if part.strip()), "")
+        if first_usr:
+            return os.path.join(os.path.expanduser(first_usr), "mcp", "instances")
     if os.name == "nt":
         appdata = os.environ.get("APPDATA") or os.path.join(os.path.expanduser("~"), "AppData", "Roaming")
         return os.path.join(appdata, "Hex-Rays", "IDA Pro", "mcp", "instances")
@@ -12383,15 +13783,21 @@ def _ida_post(endpoint: str, method: str, params: Optional[dict] = None,
         ep_host = urlparse(endpoint).hostname
     except ValueError:
         ep_host = ""
-    if _ida_is_loopback(ep_host):
+    ep_is_loopback = _ida_is_loopback(ep_host)
+    if ep_is_loopback:
         # "all" must be cleared too: requests otherwise merges ALL_PROXY /
         # all_proxy from the environment and sends the RPC body to it.
         req_kwargs["proxies"] = {"http": None, "https": None, "all": None}
+    post_fn = (
+        _ida_no_env_session().post
+        if ep_is_loopback and requests.post is _IDA_ORIG_REQUESTS_POST
+        else requests.post
+    )
 
     attempts = 2
     for attempt in range(attempts):
         try:
-            response = requests.post(endpoint, **req_kwargs)
+            response = post_fn(endpoint, **req_kwargs)
         except requests.exceptions.Timeout as exc:
             if attempt + 1 < attempts and read_only:
                 continue
@@ -12424,9 +13830,10 @@ def _ida_post(endpoint: str, method: str, params: Optional[dict] = None,
             raise _IdaFailure(f"Invalid JSON from IDA MCP: {exc}", "IDA_ERROR") from None
         if not isinstance(payload, dict):
             raise _IdaFailure("Unexpected non-object JSON-RPC response from IDA MCP.", "IDA_ERROR")
-        if "id" in payload and payload.get("id") != req_id:
+        resp_id = payload.get("id")
+        if "id" in payload and (isinstance(resp_id, bool) or resp_id != req_id):
             raise _IdaFailure(
-                f"IDA MCP JSON-RPC response id mismatch (expected {req_id!r}, got {payload.get('id')!r}).",
+                f"IDA MCP JSON-RPC response id mismatch (expected {req_id!r}, got {resp_id!r}).",
                 "IDA_ERROR",
             )
         rpc_error = payload.get("error")
@@ -12494,7 +13901,7 @@ def _ida_schema_for(endpoint: str, tool_name: str, args: dict) -> Optional[dict]
             if t_name in _IDA_UNSAFE_TOOLS or t_name in _IDA_MUTATING_TOOLS:
                 ro_mapping[t_name] = False
             else:
-                ro_mapping[t_name] = bool(annotations["readOnlyHint"])
+                ro_mapping[t_name] = annotations["readOnlyHint"] is True
     if mapping or ro_mapping:
         with _IDA_SCHEMAS_LOCK:
             if len(_IDA_SCHEMAS) > 64:
@@ -12580,27 +13987,37 @@ def _ida_call_tool(endpoint: str, tool_name: str, args: Optional[dict] = None,
         unquoted_path = raw_path
         has_backslash = "\\" in raw_path
         has_dotdot = ".." in raw_path.split("/")
+        has_ctrl = any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_path)
         for _ in range(3):
             nxt_unq = unquote(unquoted_path)
             if "\\" in nxt_unq:
                 has_backslash = True
             if ".." in nxt_unq.split("/"):
                 has_dotdot = True
+            if any(ord(c) < 0x20 or ord(c) == 0x7F for c in nxt_unq):
+                has_ctrl = True
             if nxt_unq == unquoted_path:
                 break
             unquoted_path = nxt_unq
         if (
             has_backslash
             or has_dotdot
+            or has_ctrl
             or "%" in unquoted_path
             or not posixpath.normpath(unquoted_path).startswith("/output/")
         ):
             raise _IdaFailure("Unexpected overflow download path.", "IDA_TRUNCATED")
         try:
             dl_kwargs: Dict[str, Any] = {"timeout": _IDA_READ_TIMEOUT, "allow_redirects": False}
-            if not allow_remote:
+            dl_is_loopback = _ida_is_loopback(t_parsed.hostname)
+            if not allow_remote or dl_is_loopback:
                 dl_kwargs["proxies"] = {"http": None, "https": None, "all": None}
-            resp = requests.get(target, **dl_kwargs)
+            get_fn = (
+                _ida_no_env_session().get
+                if dl_is_loopback and requests.get is _IDA_ORIG_REQUESTS_GET
+                else requests.get
+            )
+            resp = get_fn(target, **dl_kwargs)
             if 300 <= resp.status_code < 400:
                 raise _IdaFailure("Refusing redirect on IDA overflow download.", "IDA_TRUNCATED")
             resp.raise_for_status()
@@ -12688,14 +14105,16 @@ def _ida_discover_instances(*, allow_remote: bool = False) -> list:
             continue
         try:
             endpoint = _ida_validate_url(_core_ida_format_endpoint_url(host, port), allow_remote=allow_remote)
-            health = _ida_call_tool(endpoint, "server_health", {}, allow_remote=allow_remote, timeout=1.5).get("data") or {}
+            health = _ida_call_tool(endpoint, "server_health", {}, allow_remote=allow_remote, timeout=1.5).get("data")
         except (ValueError, _IdaFailure):
+            continue
+        if not isinstance(health, dict):
             continue
         found.append({
             "host": host, "port": port, "endpoint": endpoint,
             "health": health, "binary": raw.get("binary", ""),
             "pid": pid_int,
-            "backend": raw.get("backend") or (health.get("backend") if isinstance(health, dict) else None) or "gui",
+            "backend": raw.get("backend") or health.get("backend") or "gui",
         })
     return found
 
@@ -12711,17 +14130,7 @@ def _ida_select_endpoint(ida_port: int | None = None, ida_url: str = "",
     allow_remote = bool(settings["allow_remote"])
     allow_unsafe = bool(settings["allow_unsafe"])
     explicit_url = (ida_url or "").strip()
-    if ida_port is not None:
-        if isinstance(ida_port, bool):
-            raise _IdaFailure(f"Invalid IDA port {ida_port!r}.", "IDA_ERROR")
-        try:
-            explicit_port = int(ida_port) if ida_port not in ("", 0) else 0
-        except (TypeError, ValueError) as exc:
-            raise _IdaFailure(f"Invalid IDA port {ida_port!r}.", "IDA_ERROR") from exc
-        if explicit_port and not (1 <= explicit_port <= 65535):
-            raise _IdaFailure(f"Invalid IDA port {explicit_port}; expected 1-65535.", "IDA_ERROR")
-    else:
-        explicit_port = 0
+    explicit_port = _ida_validate_raw_port(ida_port) if ida_port is not None else 0
     cfg_url = (settings["url"] or "").strip()
     cfg_port = int(settings["port"] or 0)
     if explicit_url:
@@ -12757,7 +14166,7 @@ def _ida_select_endpoint(ida_port: int | None = None, ida_url: str = "",
     if not instances:
         raise _IdaFailure("No running ida-pro-mcp instances found; pass ida_port or ida_url.", "IDA_MISSING")
     if len(instances) > 1:
-        want_md5 = str(md5 or "").strip().lower()
+        want_md5 = _core_ida_is_valid_md5(md5)
         want_path = _core_ida_normalize_binary_path(binary_path) if binary_path else ""
         for inst in instances:
             if inst.get("metadata") is None and (inst.get("health") or {}).get("status") != "busy":
@@ -12768,14 +14177,14 @@ def _ida_select_endpoint(ida_port: int | None = None, ida_url: str = "",
         if want_md5:
             md5_matches = [
                 inst for inst in instances
-                if str((inst.get("metadata") or {}).get("md5") or "").strip().lower() == want_md5
+                if _core_ida_is_valid_md5((inst.get("metadata") or {}).get("md5")) == want_md5
             ]
             if len(md5_matches) == 1:
                 return _ida_validate_url(md5_matches[0]["endpoint"], allow_remote=allow_remote, allow_unsafe=allow_unsafe), settings
             if len(md5_matches) > 1:
                 ports = ", ".join(str(i["port"]) for i in md5_matches)
                 raise _IdaFailure(f"Multiple IDA instances match MD5 {want_md5} ({ports}); pass ida_port.", "IDA_AMBIGUOUS_INSTANCE")
-            if any((inst.get("metadata") or {}).get("md5") for inst in instances):
+            if any(_core_ida_is_valid_md5((inst.get("metadata") or {}).get("md5")) for inst in instances):
                 raise _IdaFailure(f"No open IDA instance matches MD5 {want_md5}.", "IDA_NOT_SAME_BINARY")
         if want_path:
             path_matches = []
@@ -12807,8 +14216,9 @@ def _ida_resolve_target(endpoint: str, target: str, settings: dict) -> str:
     explicit_addr = lowered.startswith("0x") or (":" in text and "::" not in text)
     if explicit_addr:
         parsed_ea = _core_ida_parse_ea(text)
-        if parsed_ea is not None:
-            return hex(parsed_ea)
+        if parsed_ea is None:
+            raise _IdaFailure(f"Invalid IDA address {target!r}.", "IDA_ERROR")
+        return hex(parsed_ea)
     bare_hex = any(c.isdigit() for c in text) and bool(re.fullmatch(r"[0-9a-fA-F]+", text))
 
     def _fallback_bare_hex() -> Optional[str]:
@@ -12958,7 +14368,10 @@ def ida_survey(detail_level: str = "standard", fetch_full: bool = False,
             allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
             fetch_full=fetch_full, timeout=120.0,
         )
-        return {"success": True, "result": _ida_attach_overflow(res.get("data") or {}, res)}
+        s_data = res.get("data") or {}
+        if isinstance(s_data, dict) and "metadata" not in s_data and "statistics" not in s_data and isinstance(s_data.get("result"), dict):
+            s_data = s_data["result"]
+        return {"success": True, "result": _ida_attach_overflow(s_data, res)}
     except _IdaFailure as exc:
         return _ida_error(str(exc), code=exc.code)
 
@@ -13026,7 +14439,10 @@ def ida_decompile(target: str, include_addresses: bool = True,
             allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
             fetch_full=fetch_full,
         )
-        return {"success": True, "result": _ida_attach_overflow(res.get("data") or {}, res, always_truncated=True)}
+        d_data = res.get("data") or {}
+        if isinstance(d_data, dict) and "code" not in d_data and isinstance(d_data.get("result"), dict):
+            d_data = d_data["result"]
+        return {"success": True, "result": _ida_attach_overflow(d_data, res, always_truncated=True)}
     except _IdaFailure as exc:
         return _ida_error(str(exc), code=exc.code)
 
@@ -13057,7 +14473,10 @@ def ida_disasm(target: str, max_instructions: int = 200, offset: int = 0,
             allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
             fetch_full=fetch_full,
         )
-        return {"success": True, "result": _ida_attach_overflow(res.get("data") or {}, res)}
+        asm_data = res.get("data") or {}
+        if isinstance(asm_data, dict) and "lines" not in asm_data and "asm" not in asm_data and isinstance(asm_data.get("result"), dict):
+            asm_data = asm_data["result"]
+        return {"success": True, "result": _ida_attach_overflow(asm_data, res)}
     except _IdaFailure as exc:
         return _ida_error(str(exc), code=exc.code)
 
@@ -13174,30 +14593,34 @@ def ida_correlate(ida_addr: str = "", ghidra_addr: str = "",
         ver = _ida_correlate_binary(ghidra_info, meta, health if isinstance(health, dict) else {})
         g_base = int(ver["ghidra_base"])
         i_base = int(ver["ida_base"])
+        g_space = ver.get("ghidra_base_space")
+        i_space = ver.get("ida_base_space")
         out: Dict[str, Any] = {
             "ghidra_program": ghidra_info.get("name") or os.path.basename(str(ghidra_info.get("executablePath") or ghidra_info.get("path") or "")) or "?",
             "ida_module": meta.get("module") or (health.get("module") if isinstance(health, dict) else "") or "?",
             "matched_by": str(ver["matched_by"]),
-            "ghidra_image_base": hex(g_base),
-            "ida_image_base": hex(i_base),
+            "ghidra_image_base": _ida_format_spaced_addr(g_base, g_space),
+            "ida_image_base": _ida_format_spaced_addr(i_base, i_space),
+            "ghidra_base_space": g_space,
+            "ida_base_space": i_space,
             "delta": hex(g_base - i_base),
         }
         if ida_addr:
             sp, ea = _core_ida_parse_ea_with_space(ida_addr)
-            if ea is None or ea < 0 or not _core_ida_is_image_address_space(sp):
+            if ea is None or ea < 0 or not _core_ida_is_image_address_space(sp, i_space):
                 return _ida_error(f"Invalid or non-image IDA address {ida_addr!r}.", code="IDA_ERROR")
             rva = ea - i_base
             if rva < 0 or (g_base + rva) < 0:
-                return _ida_error(f"IDA address {ida_addr!r} falls below image base {hex(i_base)}.", code="IDA_ERROR")
-            out["translated_ghidra_address"] = hex(g_base + rva)
+                return _ida_error(f"IDA address {ida_addr!r} falls below image base {_ida_format_spaced_addr(i_base, i_space)}.", code="IDA_ERROR")
+            out["translated_ghidra_address"] = _ida_format_spaced_addr(g_base + rva, g_space)
         if ghidra_addr:
             sp, ea = _core_ida_parse_ea_with_space(ghidra_addr)
-            if ea is None or ea < 0 or not _core_ida_is_image_address_space(sp):
+            if ea is None or ea < 0 or not _core_ida_is_image_address_space(sp, g_space):
                 return _ida_error(f"Invalid or non-image Ghidra address {ghidra_addr!r}.", code="IDA_ERROR")
             rva = ea - g_base
             if rva < 0 or (i_base + rva) < 0:
-                return _ida_error(f"Ghidra address {ghidra_addr!r} falls below image base {hex(g_base)}.", code="IDA_ERROR")
-            out["translated_ida_address"] = hex(i_base + rva)
+                return _ida_error(f"Ghidra address {ghidra_addr!r} falls below image base {_ida_format_spaced_addr(g_base, g_space)}.", code="IDA_ERROR")
+            out["translated_ida_address"] = _ida_format_spaced_addr(i_base + rva, i_space)
         return {"success": True, "result": out}
     except _IdaFailure as exc:
         return _ida_error(str(exc), code=exc.code)
@@ -13245,7 +14668,7 @@ def _ida_collect_ghidra_functions(ghidra_port: int, max_functions: int) -> tuple
             has_more = (
                 has_next_link
                 or (total_reported is not None and len(collected) < total_reported)
-                or (page_limit > 0 and len(page_items) >= page_limit and len(page_items) > 0)
+                or (total_reported is None and page_limit > 0 and len(page_items) >= page_limit)
             )
             break
         if not page_items or added == 0:
@@ -13258,6 +14681,8 @@ def _ida_collect_ghidra_functions(ghidra_port: int, max_functions: int) -> tuple
         if not has_next_link and (total_reported is None or offset >= total_reported) and len(page_items) < page_limit:
             has_more = False
             break
+    else:
+        has_more = True
 
     return collected[:limit], total_reported, bool(has_more)
 
@@ -13291,6 +14716,7 @@ def _ida_collect_ida_sync_functions(endpoint: str, settings: dict, max_functions
                 "IDA_TRUNCATED",
             )
         ida_cursor = ida_page.get("cursor")
+        cursor_done = isinstance(ida_cursor, dict) and ida_cursor.get("done") is True
         nxt = _core_ida_next_disasm_offset(ida_page, offset)
         if (
             (isinstance(ida_cursor, dict) and ida_cursor.get("cancelled") is True)
@@ -13307,7 +14733,8 @@ def _ida_collect_ida_sync_functions(endpoint: str, settings: dict, max_functions
         added = 0
         for item in page_items:
             raw_addr = item.get("addr") if item.get("addr") is not None else item.get("address")
-            key = (str(raw_addr).strip().lower() if raw_addr not in (None, "") else "") or str(item.get("name") or "")
+            norm_addr = _ida_norm_addr(raw_addr)
+            key = norm_addr.lower() or str(item.get("name") or "")
             if key and key in seen_keys:
                 continue
             if key:
@@ -13328,11 +14755,13 @@ def _ida_collect_ida_sync_functions(endpoint: str, settings: dict, max_functions
                 )
             offset = nxt
             continue
-        if total_reported is not None and offset + len(page_items) < total_reported and page_items and added > 0:
+        if not cursor_done and total_reported is not None and offset + len(page_items) < total_reported and page_items and added > 0:
             offset += len(page_items)
             continue
-        has_more = total_reported is not None and len(collected) < total_reported
+        has_more = (not cursor_done) and total_reported is not None and len(collected) < total_reported
         break
+    else:
+        has_more = True
 
     return collected[:limit], total_reported, bool(has_more)
 
@@ -13394,11 +14823,13 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
             allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
         ).get("data") or {}
         meta = _ida_read_metadata(endpoint)
-        g_base, i_base = _ida_verify_binary(ghidra_info, meta, health if isinstance(health, dict) else {})
+        ver = _ida_correlate_binary(ghidra_info, meta, health if isinstance(health, dict) else {})
+        g_base_arg = _ida_format_spaced_addr(int(ver["ghidra_base"]), ver.get("ghidra_base_space"))
+        i_base_arg = _ida_format_spaced_addr(int(ver["ida_base"]), ver.get("ida_base_space"))
 
         ghidra_funcs, ghidra_total, ghidra_truncated = _ida_collect_ghidra_functions(ghidra_port, max_fns)
         ida_funcs, ida_total, ida_truncated = _ida_collect_ida_sync_functions(endpoint, settings, max_fns)
-        pairs = _core_ida_matched_pairs(ghidra_funcs, ida_funcs, g_base, i_base)
+        pairs = _core_ida_matched_pairs(ghidra_funcs, ida_funcs, g_base_arg, i_base_arg)
         if pairs and (include_comments or include_signatures):
             for pair in pairs:
                 g_fn = pair.get("ghidra")
@@ -13449,8 +14880,9 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                 if fn.get("signature") or fn.get("prototype") or fn.get("type"):
                     continue
                 raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
-                if raw_addr not in (None, ""):
-                    need_addrs.append(str(raw_addr))
+                norm_addr = _ida_norm_addr(raw_addr)
+                if norm_addr:
+                    need_addrs.append(norm_addr)
             by_name = {}
             by_addr = {}
             resolved_addrs = set()
@@ -13497,7 +14929,8 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                     if not isinstance(entry, dict):
                         continue
                     if entry.get("error") or entry.get("truncated"):
-                        e_addr = str(entry.get("addr") if entry.get("addr") is not None else "").strip()
+                        raw_e = entry.get("addr") if entry.get("addr") is not None else entry.get("address")
+                        e_addr = _ida_norm_addr(raw_e)
                         if e_addr:
                             failed_addrs.add(e_addr.lower())
                             ea = _core_ida_parse_ea(e_addr)
@@ -13509,7 +14942,7 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                     has_proto_key = any(k in entry for k in ("prototype", "signature", "type"))
                     proto = str(entry.get("prototype") or entry.get("signature") or entry.get("type") or "").strip()
                     e_addr_raw = entry.get("addr") if entry.get("addr") is not None else entry.get("address")
-                    e_addr_str = str(e_addr_raw).strip() if e_addr_raw not in (None, "") else ""
+                    e_addr_str = _ida_norm_addr(e_addr_raw)
                     e_name_str = str(entry.get("name") or "")
                     if has_proto_key:
                         if e_addr_str:
@@ -13532,7 +14965,7 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                 if not isinstance(fn, dict) or (fn.get("signature") or fn.get("prototype") or fn.get("type")):
                     continue
                 raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
-                addr_key = str(raw_addr).strip().lower() if raw_addr not in (None, "") else ""
+                addr_key = _ida_norm_addr(raw_addr).lower()
                 name_key = str(fn.get("name") or "")
                 addr_ea = _core_ida_parse_ea(addr_key) if addr_key else None
                 unique_name = bool(name_key) and name_counts.get(name_key) == 1
@@ -13566,7 +14999,7 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                 i_fn = pair.get("ida")
                 if not isinstance(i_fn, dict) or i_fn.get("comment") is not None:
                     continue
-                target_ea = str(pair.get("ida_addr") or i_fn.get("addr") or "")
+                target_ea = str(pair.get("ida_addr") or _ida_norm_addr(i_fn.get("addr") if i_fn.get("addr") is not None else i_fn.get("address")) or "")
                 if not target_ea:
                     continue
                 try:
@@ -13575,7 +15008,12 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                         {"addr": target_ea, "max_instructions": 1, "offset": 0},
                         allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
                     )
-                except (_IdaFailure, OSError):
+                except _IdaFailure as exc:
+                    if exc.code in _IDA_FATAL_TRANSPORT_CODES:
+                        raise
+                    i_fn["_comment_unknown"] = True
+                    continue
+                except OSError:
                     i_fn["_comment_unknown"] = True
                     continue
                 if (
@@ -13589,7 +15027,7 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                 if cmt:
                     i_fn["comment"] = cmt
         plan = _core_ida_plan_sync(
-            direction, ghidra_funcs, ida_funcs, g_base, i_base,
+            direction, ghidra_funcs, ida_funcs, g_base_arg, i_base_arg,
             include_comments=bool(include_comments),
             include_signatures=bool(include_signatures),
             overwrite_named=bool(overwrite_named),
@@ -13644,7 +15082,8 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                         failed += len(ops_chunk)
                         continue
                     r_data = r_res.get("data")
-                    r_trunc = bool(r_res.get("truncated")) or (isinstance(r_data, dict) and bool(r_data.get("truncated")))
+                    r_inner = r_data.get("result") if isinstance(r_data, dict) and isinstance(r_data.get("result"), dict) else {}
+                    r_trunc = bool(r_res.get("truncated")) or (isinstance(r_data, dict) and bool(r_data.get("truncated"))) or bool(r_inner.get("truncated"))
                     mutation_truncated = mutation_truncated or r_trunc
                     r_out, r_ok, r_fail = _core_ida_tally_ida_mutations("rename", r_data, len(ops_chunk), truncated=r_trunc)
                     rename_outcomes.extend(r_out)
@@ -13666,7 +15105,8 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                         failed += len(ops_chunk)
                         continue
                     c_data = c_res.get("data")
-                    c_trunc = bool(c_res.get("truncated")) or (isinstance(c_data, dict) and bool(c_data.get("truncated")))
+                    c_inner = c_data.get("result") if isinstance(c_data, dict) and isinstance(c_data.get("result"), dict) else {}
+                    c_trunc = bool(c_res.get("truncated")) or (isinstance(c_data, dict) and bool(c_data.get("truncated"))) or bool(c_inner.get("truncated"))
                     mutation_truncated = mutation_truncated or c_trunc
                     c_out, c_ok, c_fail = _core_ida_tally_ida_mutations("comment", c_data, len(ops_chunk), truncated=c_trunc)
                     comment_outcomes.extend(c_out)
@@ -13688,7 +15128,8 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                         failed += len(ops_chunk)
                         continue
                     s_data = s_res.get("data")
-                    s_trunc = bool(s_res.get("truncated")) or (isinstance(s_data, dict) and bool(s_data.get("truncated")))
+                    s_inner = s_data.get("result") if isinstance(s_data, dict) and isinstance(s_data.get("result"), dict) else {}
+                    s_trunc = bool(s_res.get("truncated")) or (isinstance(s_data, dict) and bool(s_data.get("truncated"))) or bool(s_inner.get("truncated"))
                     mutation_truncated = mutation_truncated or s_trunc
                     s_out, s_ok, s_fail = _core_ida_tally_ida_mutations("signature", s_data, len(ops_chunk), truncated=s_trunc)
                     signature_outcomes.extend(s_out)
@@ -13831,16 +15272,32 @@ def _ida_atomic_write_text(dest: str, filename: str, content: str) -> None:
         raise
 
 
-def _ida_export_digest(binary_path: str, *, md5: str = "") -> str:
-    clean_md5 = str(md5 or "").strip().lower()
-    if clean_md5 and set(clean_md5) != {"0"}:
-        return hashlib.sha256(clean_md5.encode("utf-8")).hexdigest()[:12]
+def _ida_export_digest(binary_path: str, *, md5: str = "",
+                       idb_path: str = "", image_base: Any = None) -> str:
+    clean_md5 = _core_ida_is_valid_md5(md5)
+    norm_idb = _core_ida_normalize_binary_path(idb_path) if idb_path else ""
+    b_space, b_ea = (
+        _core_ida_parse_ea_with_space(image_base)
+        if image_base not in (None, "")
+        else (None, None)
+    )
+    has_scope = bool(norm_idb) or (b_ea is not None) or (b_space is not None)
+    scope_sp = "" if (b_space is None or b_space.lower() == "ram") else b_space.lower()
+    scope_ea = "" if b_ea is None else hex(b_ea)
+    if clean_md5:
+        key_text = f"{clean_md5}|{norm_idb}|{scope_sp}|{scope_ea}" if has_scope else clean_md5
+        return hashlib.sha256(key_text.encode("utf-8")).hexdigest()[:12]
     path = os.path.abspath(os.path.expanduser(str(binary_path or "")))
     try:
         mtime = os.path.getmtime(path)
     except OSError:
         mtime = 0.0
-    return hashlib.sha256(f"{path}|{mtime}".encode("utf-8")).hexdigest()[:12]
+    key_text = (
+        f"{path}|{mtime}|{norm_idb}|{scope_sp}|{scope_ea}"
+        if has_scope
+        else f"{path}|{mtime}"
+    )
+    return hashlib.sha256(key_text.encode("utf-8")).hexdigest()[:12]
 
 
 def _ida_safe_slug(name: str, addr: str = "") -> str:
@@ -13906,14 +15363,14 @@ def _ida_export_state(directory: str) -> Optional[dict]:
         isinstance(r, dict)
         and bool(r.get("file_asm"))
         and not bool(r.get("asm_truncated"))
-        and os.path.isfile(os.path.join(directory, str(r["file_asm"])))
+        and _ida_is_contained_export_file(directory, r.get("file_asm"))
         for r in records
     )
     all_c_written = bool(records) and all(
         isinstance(r, dict)
         and bool(r.get("file_c"))
         and not bool(r.get("c_truncated"))
-        and os.path.isfile(os.path.join(directory, str(r["file_c"])))
+        and _ida_is_contained_export_file(directory, r.get("file_c"))
         for r in records
     )
     include_disasm = (
@@ -13933,6 +15390,8 @@ def _ida_export_state(directory: str) -> Optional[dict]:
         "mtime": meta.get("mtime"),
         "size": meta.get("size"),
         "md5": meta.get("md5") or "",
+        "idb_path": meta.get("idb_path") or "",
+        "image_base": meta.get("image_base"),
         "backend": meta.get("backend") or "mcp",
         "functions": len(records),
         "failed": int(meta.get("failed") or 0),
@@ -13948,12 +15407,8 @@ def _ida_export_state(directory: str) -> Optional[dict]:
 
 
 def _ida_export_matches(state: dict, binary: str, *, md5: str = "") -> bool:
-    req_md5 = str(md5 or "").strip().lower()
-    rec_md5 = str(state.get("md5") or "").strip().lower()
-    if req_md5 and set(req_md5) == {"0"}:
-        req_md5 = ""
-    if rec_md5 and set(rec_md5) == {"0"}:
-        rec_md5 = ""
+    req_md5 = _core_ida_is_valid_md5(md5)
+    rec_md5 = _core_ida_is_valid_md5(state.get("md5"))
     if req_md5 and rec_md5:
         return req_md5 == rec_md5
     if req_md5 and not rec_md5 and state.get("mtime") is None:
@@ -14052,7 +15507,7 @@ def _ida_format_disasm_lines(payload: Any) -> list:
         label = str(entry.get("label") or "").strip()
         if label:
             out.append(f"{label}:")
-        ea = str(entry.get("addr") or "").strip()
+        ea = _ida_norm_addr(entry.get("addr"))
         if ea and not ea.lower().startswith("0x") and all(c in "0123456789abcdefABCDEF" for c in ea):
             ea = "0x" + ea
         insn = str(entry.get("instruction") or entry.get("text") or "").strip()
@@ -14121,7 +15576,7 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
 
     def _fn_key(fn: dict) -> str:
         raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
-        addr = str(raw_addr).strip().lower() if raw_addr not in (None, "") else ""
+        addr = _ida_norm_addr(raw_addr).lower()
         return addr or str(fn.get("name") or "").strip().lower()
 
     def _matches(fn: dict) -> bool:
@@ -14129,7 +15584,7 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
             return True
         name = str(fn.get("name") or "").strip()
         raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
-        addr = str(raw_addr).strip() if raw_addr not in (None, "") else ""
+        addr = _ida_norm_addr(raw_addr)
         if (
             name in wanted_set
             or name.lower() in wanted_lower
@@ -14168,6 +15623,7 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
                 "IDA_TRUNCATED",
             )
         fn_cursor = fn_page.get("cursor")
+        cursor_done = isinstance(fn_cursor, dict) and fn_cursor.get("done") is True
         if isinstance(fn_cursor, dict) and fn_cursor.get("cancelled") is True:
             raise _IdaFailure(
                 "IDA list_funcs returned an incomplete or cancelled cursor.",
@@ -14195,7 +15651,7 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
             selected.append(fn)
             name = str(fn.get("name") or "").strip()
             raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
-            addr = str(raw_addr).strip() if raw_addr not in (None, "") else ""
+            addr = _ida_norm_addr(raw_addr)
             fn_ea = _core_ida_parse_ea(addr) if addr else None
             if name:
                 matched_targets.add(name.lower())
@@ -14224,7 +15680,7 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
                 "IDA_TRUNCATED",
             )
         if nxt_int is None:
-            if total_functions is not None and fn_items and (offset + len(fn_items)) < total_functions:
+            if not cursor_done and total_functions is not None and fn_items and (offset + len(fn_items)) < total_functions:
                 offset += len(fn_items)
                 continue
             has_more = False
@@ -14399,23 +15855,31 @@ def _ida_claim_export_marker(dest: str, job_id: str = "") -> tuple[str, str]:
             try:
                 fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
             except FileExistsError:
+                dangling_link = os.path.islink(marker) and not os.path.exists(marker)
+                if dangling_link:
+                    try:
+                        os.unlink(marker)
+                    except OSError:
+                        pass
+                    continue
                 owner_pid = None
                 worker_pid = None
                 empty_stale = False
-                try:
-                    with open(marker, "r", encoding="utf-8") as handle:
-                        raw_text = handle.read()
-                    if not raw_text.strip():
-                        empty_stale = True
-                    else:
-                        raw = json.loads(raw_text)
-                        if isinstance(raw, dict):
-                            if isinstance(raw.get("pid"), int) and not isinstance(raw.get("pid"), bool):
-                                owner_pid = int(raw["pid"])
-                            if isinstance(raw.get("worker_pid"), int) and not isinstance(raw.get("worker_pid"), bool):
-                                worker_pid = int(raw["worker_pid"])
-                except (OSError, ValueError):
-                    pass
+                if not os.path.islink(marker):
+                    try:
+                        with open(marker, "r", encoding="utf-8") as handle:
+                            raw_text = handle.read()
+                        if not raw_text.strip():
+                            empty_stale = True
+                        else:
+                            raw = json.loads(raw_text)
+                            if isinstance(raw, dict):
+                                if isinstance(raw.get("pid"), int) and not isinstance(raw.get("pid"), bool):
+                                    owner_pid = int(raw["pid"])
+                                if isinstance(raw.get("worker_pid"), int) and not isinstance(raw.get("worker_pid"), bool):
+                                    worker_pid = int(raw["worker_pid"])
+                    except (OSError, ValueError):
+                        pass
                 owner_dead = owner_pid is not None and owner_pid != os.getpid() and not _ida_pid_alive(owner_pid)
                 worker_alive = worker_pid is not None and (worker_pid == os.getpid() or _ida_pid_alive(worker_pid))
                 if (empty_stale and os.path.exists(marker)) or (owner_dead and not worker_alive):
@@ -14425,10 +15889,21 @@ def _ida_claim_export_marker(dest: str, job_id: str = "") -> tuple[str, str]:
                         pass
                     continue
                 raise _IdaFailure(f"An IDA export is already in progress for {dest}.", "IDA_BUSY") from None
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps({
+            payload_bytes = (
+                json.dumps({
                     "pid": os.getpid(), "token": token, "job_id": job_id, "started_at": time.time(),
-                }) + "\n")
+                }) + "\n"
+            ).encode("utf-8")
+            try:
+                view = memoryview(payload_bytes)
+                written = 0
+                while written < len(payload_bytes):
+                    n_written = os.write(fd, view[written:])
+                    if n_written <= 0:
+                        raise OSError("short write on .streaming marker")
+                    written += n_written
+            finally:
+                os.close(fd)
             return marker, token
     raise _IdaFailure(f"An IDA export is already in progress for {dest}.", "IDA_BUSY")
 
@@ -14543,14 +16018,16 @@ def _ida_invalidate_export_bundle(dest: str, *, attempt_files=()) -> None:
                 rels.append(str(rel))
     rels.extend(str(rel) for rel in attempt_files if rel)
     for rel in rels:
-        raw_path = os.path.join(dest, rel)
-        if os.path.islink(raw_path):
+        safe_cand = _ida_safe_lexical_export_entry(dest, rel)
+        if safe_cand is None:
+            continue
+        if os.path.islink(safe_cand):
             try:
-                os.unlink(raw_path)
+                os.unlink(safe_cand)
             except OSError:
                 pass
             continue
-        candidate = os.path.realpath(os.path.join(root_real, rel))
+        candidate = os.path.realpath(safe_cand)
         if candidate.startswith(root_real + os.sep) and os.path.isfile(candidate):
             try:
                 os.remove(candidate)
@@ -14587,12 +16064,12 @@ def _ida_guard_unowned_export_dir(dest: str, *, force: bool = False) -> None:
     """
     if force or not os.path.isdir(dest) or _ida_export_dir_owned(dest):
         return
-    if os.path.exists(os.path.join(dest, ".streaming")) or os.path.exists(os.path.join(dest, ".streaming.lock")):
+    if os.path.lexists(os.path.join(dest, ".streaming")):
         return
     try:
         stray = sorted(
             entry for entry in os.listdir(dest)
-            if (entry.lower().endswith((".c", ".asm")) or entry == "README.md")
+            if (entry.lower().endswith((".c", ".asm")) or entry.lower() == "readme.md")
             and (os.path.isfile(os.path.join(dest, entry)) or os.path.islink(os.path.join(dest, entry)))
         )
     except OSError:
@@ -14611,8 +16088,17 @@ def _ida_preserve_unowned_readme(dest: str) -> None:
     """Move an unowned user ``README.md`` aside before the bundle publishes its own."""
     if not os.path.isdir(dest) or _ida_export_dir_owned(dest):
         return
-    readme = os.path.join(dest, "README.md")
-    if not (os.path.isfile(readme) or os.path.islink(readme)):
+    readme = None
+    try:
+        for entry in sorted(os.listdir(dest)):
+            if entry.lower() == "readme.md":
+                cand = os.path.join(dest, entry)
+                if os.path.isfile(cand) or os.path.islink(cand):
+                    readme = cand
+                    break
+    except OSError:
+        return
+    if readme is None:
         return
     target = os.path.join(dest, "README.md.user")
     counter = 2
@@ -14640,7 +16126,8 @@ def _ida_read_attempt_manifest(dest: str) -> list:
 
 def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary: str,
                         md5: str, wanted: list, max_functions: int,
-                        include_disasm: bool, *, marker_claimed: bool = False) -> tuple[int, int]:
+                        include_disasm: bool, *, marker_claimed: bool = False,
+                        idb_identity: str = "", image_base: Any = None) -> tuple[int, int]:
     selected, total_functions, complete = _ida_collect_mcp_export_functions(
         endpoint, settings, wanted, max_functions
     )
@@ -14651,9 +16138,10 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
     seen_slugs = set()
     batch_map: Dict[str, dict] = {}
     batch_addrs = [
-        str(fn.get("addr") if fn.get("addr") is not None else fn.get("address"))
+        addr_str
         for fn in selected
-        if (fn.get("addr") if fn.get("addr") is not None else fn.get("address")) not in (None, "")
+        for addr_str in (_ida_norm_addr(fn.get("addr") if fn.get("addr") is not None else fn.get("address")),)
+        if addr_str
     ]
     try:
         _ida_preserve_unowned_readme(dest)
@@ -14705,7 +16193,9 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                     or _core_ida_next_disasm_offset(asm_entry, 0) is not None
                 ):
                     continue
-                e_str = str(raw_e_addr).strip()
+                e_str = _ida_norm_addr(raw_e_addr)
+                if not e_str:
+                    continue
                 batch_map[e_str.lower()] = entry
                 e_ea = _core_ida_parse_ea(e_str)
                 if e_ea is not None:
@@ -14713,7 +16203,7 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
 
         for fn in selected:
             raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
-            addr = str(raw_addr).strip() if raw_addr not in (None, "") else ""
+            addr = _ida_norm_addr(raw_addr)
             name = str(fn.get("name") or addr)
             slug = _core_ida_allocate_unique_slug(name, addr, seen_slugs)
             fn_failed = False
@@ -14869,13 +16359,13 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
         actual_disasm = bool(include_disasm) and bool(records) and all(
             bool(r.get("file_asm"))
             and not bool(r.get("asm_truncated"))
-            and os.path.isfile(os.path.join(dest, str(r["file_asm"])))
+            and _ida_is_contained_export_file(dest, r.get("file_asm"))
             for r in records
         )
         actual_c = bool(records) and all(
             bool(r.get("file_c"))
             and not bool(r.get("c_truncated"))
-            and os.path.isfile(os.path.join(dest, str(r["file_c"])))
+            and _ida_is_contained_export_file(dest, r.get("file_c"))
             for r in records
         )
         _ida_atomic_write_text(dest, "index.jsonl", "".join(json.dumps(rec) + "\n" for rec in records))
@@ -14884,6 +16374,8 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
         meta_doc = {
             "binary": os.path.abspath(str(source_binary or "")),
             "md5": md5,
+            "idb_path": idb_identity,
+            "image_base": image_base,
             "backend": "mcp",
             "created": time.time(),
             "failed": failed,
@@ -14911,7 +16403,10 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
 
 def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: int,
                            include_disasm: bool, *, marker_claimed: bool = False,
-                           claim_token: str = "") -> tuple[int, int]:
+                           claim_token: str = "", idb_identity: str = "") -> tuple[int, int]:
+    if isinstance(max_functions, bool):
+        raise _IdaFailure(f"Invalid max_functions {max_functions!r}.", "IDA_ERROR")
+    limit_n = int(max_functions)
     if marker_claimed:
         marker = os.path.join(dest, ".streaming")
     else:
@@ -14924,7 +16419,7 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
             proc = _ida_run_idalib_subprocess(
                 [
                     py_exe, "-c", _CORE_IDALIB_EXPORT_SCRIPT,
-                    target, dest, json.dumps(wanted), str(int(max_functions)),
+                    target, dest, json.dumps(wanted), str(limit_n),
                     "1" if include_disasm else "0", claim_token,
                 ],
                 dest,
@@ -14963,25 +16458,29 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
         actual_disasm = bool(include_disasm) and bool(records) and all(
             bool(r.get("file_asm"))
             and not bool(r.get("asm_truncated"))
-            and os.path.isfile(os.path.join(dest, str(r["file_asm"])))
+            and _ida_is_contained_export_file(dest, r.get("file_asm"))
             for r in records
         )
         actual_c = bool(records) and all(
             bool(r.get("file_c"))
             and not bool(r.get("c_truncated"))
-            and os.path.isfile(os.path.join(dest, str(r["file_c"])))
+            and _ida_is_contained_export_file(dest, r.get("file_c"))
             for r in records
         )
         md5 = ""
+        image_base = None
         total_functions = None
-        complete = (not wanted) and (len(records) < int(max_functions))
+        complete = (not wanted) and (limit_n < 0 or len(records) < limit_n)
         meta_file = os.path.join(dest, ".idalib_meta.json")
         try:
             if os.path.isfile(meta_file):
                 with open(meta_file, "r", encoding="utf-8") as mf:
                     meta_extra = json.load(mf)
                 if isinstance(meta_extra, dict):
-                    md5 = str(meta_extra.get("md5") or "").strip().lower()
+                    md5 = _core_ida_is_valid_md5(meta_extra.get("md5"))
+                    raw_base = meta_extra.get("image_base")
+                    if raw_base not in (None, ""):
+                        image_base = str(raw_base).strip()
                     if meta_extra.get("total_functions") is not None:
                         total_functions = int(meta_extra["total_functions"])
                     if "complete" in meta_extra:
@@ -14994,7 +16493,7 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
             if os.path.isfile(md5_file):
                 if not md5:
                     with open(md5_file, "r", encoding="utf-8") as mf:
-                        md5 = mf.read().strip().lower()
+                        md5 = _core_ida_is_valid_md5(mf.read())
                 os.remove(md5_file)
         except OSError:
             pass
@@ -15003,11 +16502,13 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
         meta_doc = {
             "binary": os.path.abspath(str(target)),
             "md5": md5,
+            "idb_path": idb_identity,
+            "image_base": image_base,
             "backend": "idalib",
             "created": time.time(),
             "failed": failed,
             "filtered": bool(wanted),
-            "max_functions": int(max_functions),
+            "max_functions": limit_n,
             "total_functions": total_functions,
             "complete": complete,
             "c_complete": actual_c,
@@ -15064,6 +16565,14 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
         mode = str(backend or "mcp").strip().lower()
         if mode not in ("mcp", "idalib"):
             return _ida_error(f"Unsupported backend {backend!r}; expected 'mcp' or 'idalib'.", code="IDA_ERROR")
+        if isinstance(max_functions, bool):
+            return _ida_error(f"Invalid max_functions {max_functions!r}; expected positive integer.", code="IDA_ERROR")
+        try:
+            max_fn_int = int(max_functions)
+        except (TypeError, ValueError) as exc:
+            return _ida_error(f"Invalid max_functions {max_functions!r}: {exc}", code="IDA_ERROR")
+        if max_fn_int <= 0:
+            return _ida_error(f"Invalid max_functions {max_fn_int}; expected > 0.", code="IDA_ERROR")
         wanted = [p.strip() for p in str(functions or "").split(",") if p.strip()]
         settings = _ida_settings()
         if not settings["enabled"]:
@@ -15081,11 +16590,13 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
                 return _ida_error(f"Target binary or IDB file does not exist for idalib: {idb_path!r}.", code="IDA_NOT_FOUND")
             source_binary = target
             md5 = ""
-            digest = _ida_export_digest(source_binary)
+            idb_identity = target
+            image_base = None
+            digest = _ida_export_digest(source_binary, idb_path=idb_identity)
             dest = os.path.join(_ida_export_root(), digest)
             runner = lambda tok: _ida_run_idalib_export(
-                target, dest, wanted, max_functions, include_disasm,
-                marker_claimed=True, claim_token=tok,
+                target, dest, wanted, max_fn_int, include_disasm,
+                marker_claimed=True, claim_token=tok, idb_identity=idb_identity,
             )
         else:
             endpoint, settings = _ida_select_endpoint(ida_port, ida_url)
@@ -15100,12 +16611,23 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
                 or (health.get("idb_path") if isinstance(health, dict) else "")
                 or "ida"
             )
-            md5 = str(meta.get("md5") or "").strip().lower()
-            digest = _ida_export_digest(source_binary, md5=md5)
+            md5 = _core_ida_is_valid_md5(meta.get("md5"))
+            idb_identity = str(
+                (health.get("idb_path") if isinstance(health, dict) else "")
+                or meta.get("idb_path")
+                or meta.get("path")
+                or source_binary
+                or ""
+            )
+            image_base = meta.get("base")
+            if image_base in (None, "") and isinstance(health, dict):
+                image_base = health.get("imagebase")
+            digest = _ida_export_digest(source_binary, md5=md5, idb_path=idb_identity, image_base=image_base)
             dest = os.path.join(_ida_export_root(), digest)
             runner = lambda _tok: _ida_run_mcp_export(
                 endpoint, settings, dest, source_binary, md5,
-                wanted, max_functions, include_disasm, marker_claimed=True,
+                wanted, max_fn_int, include_disasm, marker_claimed=True,
+                idb_identity=idb_identity, image_base=image_base,
             )
 
         _ida_guard_unowned_export_dir(dest, force=force)
@@ -15130,12 +16652,19 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
 
             state = None if force else _ida_export_state(dest)
             provenance_ok = bool(state and _ida_export_matches(state, source_binary, md5=md5))
+            session_ok = bool(
+                state
+                and _core_ida_export_session_matches(
+                    state, idb_path=idb_identity, image_base=image_base
+                )
+            )
             covers = bool(
                 provenance_ok
+                and session_ok
                 and _core_ida_export_covers(
                     state,
                     wanted,
-                    max_functions=max_functions,
+                    max_functions=max_fn_int,
                     include_disasm=include_disasm,
                 )
             )
@@ -15178,12 +16707,14 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
         def _worker():
             try:
                 count, failed = runner(claim_token)
+                _ida_release_export_marker(marker, claim_token)
                 with _IDA_JOBS_LOCK:
                     job["status"] = "done"
                     job["functions"] = count
                     job["failed"] = failed
                     job["finished_at"] = time.time()
             except Exception as exc:  # noqa: BLE001
+                _ida_release_export_marker(marker, claim_token)
                 with _IDA_JOBS_LOCK:
                     job["status"] = "failed"
                     job["error"] = str(exc)
@@ -15375,6 +16906,1856 @@ def ida_export_c_resource(digest: str, function: str) -> str:
 def ida_export_asm_resource(digest: str, function: str) -> str:
     """Read disassembly for one exported IDA function."""
     return _ida_resource_function(digest, function, "asm")
+
+
+# ================= Frida Dynamic Instrumentation =================
+
+FridaHooksArg = Annotated[str, BeforeValidator(_x64dbg_arguments_text)]
+_FRIDA_DEFAULT_DEVICE = "local"
+
+
+class _FridaFailure(Exception):
+    """Typed failure inside the standalone bridge Frida driver."""
+
+    def __init__(self, message: str, code: str = "FRIDA_ERROR") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _frida_error(message: str, code: str = "FRIDA_ERROR") -> dict:
+    return {"success": False, "error": {"code": code, "message": message}}
+
+
+def _frida_config_section() -> dict:
+    try:
+        with open(KUNA_CONFIG_FILE, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError):
+        raw = {}
+    return raw.get("frida") if isinstance(raw, dict) and isinstance(raw.get("frida"), dict) else {}
+
+
+def _frida_settings() -> dict:
+    cfg = _frida_config_section()
+    if "enabled" in cfg and cfg["enabled"] is not None:
+        enabled = _kuna_truthy(cfg["enabled"])
+    elif os.environ.get("GHYDRA_FRIDA") is not None:
+        enabled = _kuna_truthy(os.environ.get("GHYDRA_FRIDA"))
+    else:
+        enabled = False
+
+    device = str(cfg.get("device") or os.environ.get("GHYDRA_FRIDA_DEVICE") or _FRIDA_DEFAULT_DEVICE).strip() or _FRIDA_DEFAULT_DEVICE
+    allow_remote = (
+        _kuna_truthy(cfg["allow_remote"])
+        if cfg.get("allow_remote") is not None
+        else _kuna_truthy(os.environ.get("GHYDRA_FRIDA_ALLOW_REMOTE", ""))
+    )
+    allow_usb = (
+        _kuna_truthy(cfg["allow_usb"])
+        if cfg.get("allow_usb") is not None
+        else _kuna_truthy(os.environ.get("GHYDRA_FRIDA_ALLOW_USB", ""))
+    )
+    allow_custom_script = (
+        _kuna_truthy(cfg["allow_custom_script"])
+        if cfg.get("allow_custom_script") is not None
+        else _kuna_truthy(os.environ.get("GHYDRA_FRIDA_ALLOW_CUSTOM_SCRIPT", ""))
+    )
+    return {
+        "enabled": enabled,
+        "device": device,
+        "allow_remote": allow_remote,
+        "allow_usb": allow_usb,
+        "allow_custom_script": allow_custom_script,
+    }
+
+
+def _frida_check_available() -> dict:
+    import importlib
+    try:
+        mod = importlib.import_module("frida")
+        ver = str(getattr(mod, "__version__", "unknown"))
+        return {"available": True, "version": ver, "detail": f"frida {ver}"}
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "available": False,
+            "version": None,
+            "detail": f"frida Python package unavailable ({exc}); install with `pip install frida`",
+        }
+
+
+def _frida_import():
+    import importlib
+    try:
+        return importlib.import_module("frida")
+    except Exception as exc:  # noqa: BLE001
+        raise _FridaFailure(
+            f"Frida Python bindings are not installed ({exc}); install with `pip install frida`.",
+            "FRIDA_MISSING",
+        ) from exc
+
+
+def _frida_state_root() -> str:
+    override = os.environ.get("GHYDRA_STATE_DIR", "").strip()
+    return os.path.abspath(os.path.expanduser(override)) if override else os.path.join(os.path.expanduser("~"), ".ghydra")
+
+
+def _frida_captures_dir() -> str:
+    return os.path.join(_frida_state_root(), "frida", "captures")
+
+
+def _frida_dumps_dir() -> str:
+    return os.path.join(_frida_state_root(), "frida", "dumps")
+
+
+def _frida_safe_capture_path(capture_id: str) -> str:
+    try:
+        clean_id = _core_frida_validate_capture_id(capture_id)
+    except ValueError as exc:
+        raise _FridaFailure(str(exc), "FRIDA_ERROR") from exc
+    root = _frida_captures_dir()
+    os.makedirs(root, exist_ok=True)
+    cand = os.path.join(root, f"{clean_id}.json")
+    if os.path.islink(cand):
+        raise _FridaFailure(f"Refusing symlink capture path {cand}.", "FRIDA_ERROR")
+    root_real = os.path.realpath(root)
+    cand_real = os.path.realpath(cand)
+    if not cand_real.startswith(root_real + os.sep):
+        raise _FridaFailure(f"Capture path {cand} escapes capture root.", "FRIDA_ERROR")
+    return cand
+
+
+def _frida_atomic_write_bytes(path: str, data: bytes) -> None:
+    import tempfile
+    parent = os.path.dirname(path)
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", dir=parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _frida_get_device(settings: dict, device_override: str = "") -> tuple[Any, str]:
+    if not settings.get("enabled"):
+        raise _FridaFailure(
+            'Frida integration is disabled. Set GHYDRA_FRIDA=1 or {"frida": {"enabled": true}} in ~/.ghydra/config.json.',
+            "FRIDA_DISABLED",
+        )
+    spec = str(device_override or settings.get("device") or _FRIDA_DEFAULT_DEVICE).strip() or _FRIDA_DEFAULT_DEVICE
+    lowered = spec.lower()
+    if lowered == "usb" and not settings.get("allow_usb"):
+        raise _FridaFailure(
+            "Refusing USB Frida device without allow_usb=True (GHYDRA_FRIDA_ALLOW_USB=1).",
+            "FRIDA_REMOTE_REFUSED",
+        )
+    if ":" in spec and lowered not in ("local", "usb"):
+        host_part = spec.rsplit(":", 1)[0].strip()
+        if not _ida_is_loopback(host_part) and not settings.get("allow_remote"):
+            raise _FridaFailure(
+                f"Refusing remote Frida device {spec!r} without allow_remote=True (GHYDRA_FRIDA_ALLOW_REMOTE=1).",
+                "FRIDA_REMOTE_REFUSED",
+            )
+    elif lowered not in ("local", "usb") and not lowered.startswith("socket:"):
+        if not settings.get("allow_remote"):
+            raise _FridaFailure(
+                f"Refusing non-local Frida device {spec!r} without allow_remote=True.",
+                "FRIDA_REMOTE_REFUSED",
+            )
+    frida_mod = _frida_import()
+    try:
+        if lowered == "local":
+            return frida_mod.get_local_device(), spec
+        if lowered == "usb":
+            return frida_mod.get_usb_device(timeout=5), spec
+        if ":" in spec:
+            return frida_mod.get_device_manager().add_remote_device(spec), spec
+        return frida_mod.get_device(spec, timeout=5), spec
+    except _FridaFailure:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise _FridaFailure(f"Failed to acquire Frida device {spec!r}: {exc}", "FRIDA_MISSING") from exc
+
+
+def _frida_target_arg(target: str) -> Any:
+    text = str(target or "").strip()
+    if not text:
+        raise _FridaFailure("Process target (name, executable path, or PID) is required.", "FRIDA_ERROR")
+    return int(text) if text.isdigit() else text
+
+
+def _frida_load_capture(capture_id: str) -> dict:
+    path = _frida_safe_capture_path(capture_id)
+    if not os.path.isfile(path):
+        raise _FridaFailure(f"Frida capture {capture_id!r} not found.", "FRIDA_NOT_FOUND")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise _FridaFailure(f"Failed to read Frida capture {capture_id!r}: {exc}", "FRIDA_ERROR") from exc
+    if not isinstance(data, dict):
+        raise _FridaFailure(f"Malformed Frida capture {capture_id!r}.", "FRIDA_ERROR")
+    data.setdefault("id", capture_id)
+    return data
+
+
+@mcp.tool()
+@text_output
+def frida_status() -> dict:
+    """Check Frida configuration and optional ``frida`` Python binding availability.
+
+    Returns:
+        dict: Resolved Frida settings and backend readiness details
+    """
+    return {"success": True, "result": {"config": _frida_settings(), "backend": _frida_check_available()}}
+
+
+@mcp.tool()
+@text_output
+def frida_processes(filter_pattern: str = "", device: str = "") -> dict:
+    """Enumerate running processes on a Frida device (opt-in required).
+
+    Args:
+        filter_pattern: Optional substring or PID filter
+        device: Frida device spec ('local', 'usb', or 'host:port')
+
+    Returns:
+        dict: Process list (pid, name) visible to Frida
+    """
+    try:
+        dev, dev_name = _frida_get_device(_frida_settings(), device)
+        raw_procs = dev.enumerate_processes()
+        filt = str(filter_pattern or "").strip().lower()
+        items = []
+        for p in raw_procs:
+            pid = p.get("pid") if isinstance(p, dict) else getattr(p, "pid", None)
+            name = str(p.get("name", "") if isinstance(p, dict) else getattr(p, "name", ""))
+            if filt and filt not in name.lower() and filt != str(pid):
+                continue
+            items.append({"pid": pid, "name": name})
+        return {"success": True, "result": {"device": dev_name, "count": len(items), "processes": items[:500], "truncated": len(items) > 500}}
+    except _FridaFailure as exc:
+        return _frida_error(str(exc), code=exc.code)
+    except Exception as exc:  # noqa: BLE001
+        return _frida_error(f"Failed to enumerate Frida processes: {exc}", code="FRIDA_ERROR")
+
+
+@mcp.tool()
+@text_output
+def frida_modules(target: str, filter_pattern: str = "", device: str = "") -> dict:
+    """List loaded modules and ASLR runtime base addresses for a target process.
+
+    Args:
+        target: Running process PID or process name
+        filter_pattern: Optional substring filter on module name or path
+        device: Frida device spec (default: configured device or 'local')
+
+    Returns:
+        dict: Loaded module list with runtime base addresses, sizes, and paths
+    """
+    session = None
+    script = None
+    try:
+        dev, dev_name = _frida_get_device(_frida_settings(), device)
+        session = dev.attach(_frida_target_arg(target))
+        script = session.create_script(
+            "'use strict'; rpc.exports = { mods: function () { return Process.enumerateModules().map(function (m) { return {name: m.name, base: m.base.toString(), size: m.size, path: m.path}; }); } };"
+        )
+        script.load()
+        raw_mods = script.exports_sync.mods()
+        filt = str(filter_pattern or "").strip().lower()
+        mods = [
+            m for m in (raw_mods or [])
+            if isinstance(m, dict) and (not filt or filt in str(m.get("name") or "").lower() or filt in str(m.get("path") or "").lower())
+        ]
+        return {"success": True, "result": {"device": dev_name, "target": str(target), "count": len(mods), "modules": mods[:500], "truncated": len(mods) > 500}}
+    except _FridaFailure as exc:
+        return _frida_error(str(exc), code=exc.code)
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc)
+        code = "FRIDA_NOT_FOUND" if "unable to find" in msg.lower() or "not found" in msg.lower() else "FRIDA_ERROR"
+        return _frida_error(f"Failed to list Frida modules for {target!r}: {msg}", code=code)
+    finally:
+        for obj, meth in ((script, "unload"), (session, "detach")):
+            if obj is not None:
+                try:
+                    getattr(obj, meth)()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+@mcp.tool()
+@text_output
+def frida_capture(
+    target: str,
+    hooks_json: FridaHooksArg,
+    duration_sec: float = 3.0,
+    spawn: bool = False,
+    scenario: str = "",
+    stalker_module: str = "",
+    max_events: int = 2000,
+    capture_id: str = "",
+    module_name: str = "",
+    static_image_base: str = "",
+    runtime_module_base: str = "",
+    device: str = "",
+) -> dict:
+    """Capture dynamic function calls and optional Stalker coverage into a scenario ledger.
+
+    Args:
+        target: Running PID/process name, or executable path when spawn=True
+        hooks_json: JSON hook list or comma-separated targets (e.g. 'export:strcmp,rva:0x1000')
+        duration_sec: Capture duration window in seconds (default: 3.0, max: 120.0)
+        spawn: Spawn and resume target executable instead of attaching (default: False)
+        scenario: Optional human label for the scenario
+        stalker_module: Optional module name for Stalker basic-block coverage collection
+        max_events: Maximum events to retain before truncating (default: 2000)
+        capture_id: Optional explicit capture ID (default: generated)
+        module_name: Default module name for relative/export hooks
+        static_image_base: Optional static image base (e.g. '0x140000000') for RVA mapping
+        runtime_module_base: Optional runtime ASLR base for RVA mapping
+        device: Frida device spec
+
+    Returns:
+        dict: Persisted capture metadata, summary counts, events, and coverage RVAs
+    """
+    session = None
+    script = None
+    spawned_pid = None
+    try:
+        settings = _frida_settings()
+        dev, dev_name = _frida_get_device(settings, device)
+        if isinstance(duration_sec, bool) or not math.isfinite(float(duration_sec)) or float(duration_sec) <= 0:
+            raise _FridaFailure(f"Invalid duration_sec {duration_sec!r}; expected finite > 0.", "FRIDA_ERROR")
+        dur = min(float(duration_sec), _CORE_FRIDA_MAX_DURATION_SEC)
+        if isinstance(max_events, bool) or int(max_events) <= 0:
+            raise _FridaFailure(f"Invalid max_events {max_events!r}; expected > 0.", "FRIDA_ERROR")
+        cap_events = min(int(max_events), _CORE_FRIDA_MAX_CAPTURE_EVENTS)
+
+        try:
+            norm_hooks = _core_frida_normalize_hook_specs(
+                hooks_json,
+                static_image_base=static_image_base or None,
+                runtime_module_base=runtime_module_base or None,
+                module_name=module_name,
+            )
+            cid = _core_frida_validate_capture_id(capture_id) if capture_id else f"cap-{_core_frida_capture_digest(str(target), scenario)}-{uuid.uuid4().hex[:6]}"
+        except ValueError as exc:
+            raise _FridaFailure(str(exc), "FRIDA_ERROR") from exc
+
+        agent_js = _core_frida_build_capture_agent_js(norm_hooks, stalker_module=stalker_module, max_events=cap_events)
+        events = []
+        hook_errors = []
+        ready_hooks = []
+        coverage_rvas = []
+        truncated = False
+        ev_lock = Lock()
+        done_ev = threading.Event()
+
+        def _on_message(msg: dict, _data: Any) -> None:
+            nonlocal truncated
+            if not isinstance(msg, dict):
+                return
+            if msg.get("type") == "error":
+                with ev_lock:
+                    hook_errors.append({"error": str(msg.get("description") or msg)})
+                return
+            if msg.get("type") != "send":
+                return
+            payload = msg.get("payload")
+            if not isinstance(payload, dict):
+                return
+            kind = payload.get("type")
+            with ev_lock:
+                if kind == "event" and isinstance(payload.get("event"), dict):
+                    if len(events) < cap_events:
+                        events.append(payload["event"])
+                    if len(events) >= cap_events:
+                        truncated = True
+                        done_ev.set()
+                elif kind == "truncated":
+                    truncated = True
+                    done_ev.set()
+                elif kind == "hook_ready":
+                    ready_hooks.append(payload)
+                elif kind == "hook_error":
+                    hook_errors.append(payload)
+
+        if spawn:
+            tgt_text = str(target or "").strip()
+            if not tgt_text:
+                raise _FridaFailure("Executable path/identifier is required with spawn=True.", "FRIDA_ERROR")
+            spawned_pid = dev.spawn([tgt_text])
+            session = dev.attach(spawned_pid)
+        else:
+            session = dev.attach(_frida_target_arg(target))
+        script = session.create_script(agent_js)
+        script.on("message", _on_message)
+        script.load()
+        if spawned_pid is not None:
+            dev.resume(spawned_pid)
+        done_ev.wait(timeout=dur)
+        if stalker_module and script is not None:
+            try:
+                exports = getattr(script, "exports_sync", None)
+                if exports is not None and hasattr(exports, "get_coverage"):
+                    coverage_rvas = list(exports.get_coverage() or [])
+                elif exports is not None and hasattr(exports, "getCoverage"):
+                    coverage_rvas = list(exports.getCoverage() or [])
+            except Exception:  # noqa: BLE001
+                coverage_rvas = []
+
+        rt_ea = _core_frida_parse_ea(runtime_module_base)
+        st_ea = _core_frida_parse_ea(static_image_base)
+        doc = {
+            "id": cid,
+            "target": str(target),
+            "scenario": str(scenario or ""),
+            "device": dev_name,
+            "spawn": bool(spawn),
+            "runtime_module_base": hex(rt_ea) if rt_ea is not None else None,
+            "static_image_base": hex(st_ea) if st_ea is not None else None,
+            "hooks": norm_hooks,
+            "ready_hooks": ready_hooks,
+            "hook_errors": hook_errors,
+            "events": events,
+            "coverage_rvas": coverage_rvas,
+            "truncated": truncated,
+            "created_at": time.time(),
+        }
+        doc["summary"] = _core_frida_summarize_capture(doc)
+        out_path = _frida_safe_capture_path(cid)
+        _frida_atomic_write_bytes(out_path, json.dumps(doc, indent=2, default=str).encode("utf-8"))
+        doc["path"] = out_path
+        return {"success": True, "result": doc}
+    except _FridaFailure as exc:
+        return _frida_error(str(exc), code=exc.code)
+    except Exception as exc:  # noqa: BLE001
+        return _frida_error(f"Frida capture failed for {target!r}: {exc}", code="FRIDA_ERROR")
+    finally:
+        for obj, meth in ((script, "unload"), (session, "detach")):
+            if obj is not None:
+                try:
+                    getattr(obj, meth)()
+                except Exception:  # noqa: BLE001
+                    pass
+        if spawned_pid is not None:
+            try:
+                dev.kill(spawned_pid)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+@mcp.tool()
+@text_output
+def frida_captures() -> dict:
+    """List saved Frida scenario captures under ~/.ghydra/frida/captures/.
+
+    Returns:
+        dict: Saved capture summaries and count
+    """
+    try:
+        root = _frida_captures_dir()
+        items = []
+        if os.path.isdir(root):
+            root_real = os.path.realpath(root)
+            for name in sorted(os.listdir(root)):
+                if not name.lower().endswith(".json"):
+                    continue
+                cand = os.path.join(root, name)
+                if os.path.islink(cand) or not os.path.isfile(cand):
+                    continue
+                if not os.path.realpath(cand).startswith(root_real + os.sep):
+                    continue
+                try:
+                    with open(cand, "r", encoding="utf-8") as handle:
+                        doc = json.load(handle)
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(doc, dict):
+                    continue
+                sm = doc.get("summary") if isinstance(doc.get("summary"), dict) else _core_frida_summarize_capture(doc)
+                items.append({
+                    "id": doc.get("id") or os.path.splitext(name)[0],
+                    "target": doc.get("target") or "",
+                    "scenario": doc.get("scenario") or "",
+                    "event_count": sm.get("event_count", 0),
+                    "unique_hooks": sm.get("unique_hooks", 0),
+                    "coverage_block_count": sm.get("coverage_block_count", 0),
+                    "truncated": bool(doc.get("truncated")),
+                    "created_at": doc.get("created_at"),
+                    "path": cand,
+                })
+        return {"success": True, "result": {"captures": items, "count": len(items)}}
+    except Exception as exc:  # noqa: BLE001
+        return _frida_error(f"Failed to list Frida captures: {exc}", code="FRIDA_ERROR")
+
+
+@mcp.tool()
+@text_output
+def frida_compare(capture_a: str, capture_b: str) -> dict:
+    """Compare two saved Frida captures (hook coverage, call counts, return values, arguments).
+
+    Args:
+        capture_a: Baseline capture ID
+        capture_b: Target capture ID to compare against baseline
+
+    Returns:
+        dict: Behavioral diff highlighting unique hooks, count deltas, retval/arg diffs, and coverage delta
+    """
+    try:
+        doc_a = _frida_load_capture(capture_a)
+        doc_b = _frida_load_capture(capture_b)
+        return {"success": True, "result": _core_frida_compare_process_captures(doc_a, doc_b)}
+    except _FridaFailure as exc:
+        return _frida_error(str(exc), code=exc.code)
+
+
+@mcp.tool()
+@text_output
+def frida_correlate(capture_id: str, apply_comments: bool = False, port: int | None = None) -> dict:
+    """Correlate a saved Frida capture with the active Ghidra program and optionally write comments.
+
+    Args:
+        capture_id: Saved Frida capture ID
+        apply_comments: Write observed runtime call summaries as comments in Ghidra (default: False)
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: Static RVA mappings, matched Ghidra functions, comment annotations, and apply tally
+    """
+    try:
+        cap = _frida_load_capture(capture_id)
+        ghidra_port = _get_instance_port(port)
+        prog_resp = safe_get(ghidra_port, "program")
+        if not isinstance(prog_resp, dict) or prog_resp.get("success") is False or prog_resp.get("error"):
+            raise _FridaFailure("Failed to query active Ghidra /program metadata.", "FRIDA_ERROR")
+        info = prog_resp.get("result") if isinstance(prog_resp.get("result"), dict) else prog_resp
+        g_base = info.get("imageBase") or info.get("image_base")
+        if g_base in (None, ""):
+            raise _FridaFailure("Active Ghidra program did not report an imageBase.", "FRIDA_ERROR")
+
+        fn_resp = safe_get(ghidra_port, "functions", {"limit": 1000})
+        fn_list = fn_resp.get("result") if isinstance(fn_resp, dict) and isinstance(fn_resp.get("result"), list) else []
+        try:
+            corr = _core_frida_correlate_capture_with_static(cap, g_base, fn_list)
+        except ValueError as exc:
+            raise _FridaFailure(str(exc), "FRIDA_ERROR") from exc
+
+        applied = 0
+        failed = 0
+        if apply_comments:
+            for ann in corr["annotations"]:
+                res = safe_patch(ghidra_port, f"functions/{quote(str(ann['static_addr']), safe='')}", {"comment": ann["comment"]})
+                if isinstance(res, dict) and res.get("success", True) is not False and not res.get("error"):
+                    applied += 1
+                else:
+                    failed += 1
+        corr["applied_comments"] = applied
+        corr["failed_comments"] = failed
+        return {"success": True, "result": corr}
+    except _FridaFailure as exc:
+        return _frida_error(str(exc), code=exc.code)
+
+
+@mcp.tool()
+@text_output
+def frida_dump_memory(
+    target: str,
+    address: str,
+    size: int,
+    output_path: str = "",
+    device: str = "",
+) -> dict:
+    """Dump raw runtime bytes from a live process via Frida into a binary file.
+
+    Args:
+        target: Running PID or process name
+        address: Runtime hex address to read
+        size: Byte count to dump (1..67108864)
+        output_path: Optional output path (default: ~/.ghydra/frida/dumps/<file>.bin)
+        device: Frida device spec
+
+    Returns:
+        dict: Output file path, actual byte count, and SHA-256 digest
+    """
+    session = None
+    script = None
+    try:
+        dev, dev_name = _frida_get_device(_frida_settings(), device)
+        ea = _core_frida_parse_ea(address)
+        if ea is None:
+            raise _FridaFailure(f"Invalid memory dump address {address!r}.", "FRIDA_ERROR")
+        if isinstance(size, bool):
+            raise _FridaFailure(f"Invalid memory dump size {size!r}.", "FRIDA_ERROR")
+        try:
+            nbytes = int(size)
+        except (TypeError, ValueError) as exc:
+            raise _FridaFailure(f"Invalid memory dump size {size!r}: {exc}", "FRIDA_ERROR") from exc
+        if nbytes <= 0 or nbytes > _CORE_FRIDA_MAX_DUMP_BYTES:
+            raise _FridaFailure(f"Memory dump size {nbytes} out of range.", "FRIDA_ERROR")
+
+        session = dev.attach(_frida_target_arg(target))
+        script = session.create_script(
+            "'use strict'; rpc.exports = { dump: function (a, n) { return ptr(a).readByteArray(n); } };"
+        )
+        script.load()
+        raw_bytes = bytes(script.exports_sync.dump(hex(ea), nbytes) or b"")
+        if output_path:
+            dest = os.path.abspath(os.path.expanduser(str(output_path)))
+            if os.path.islink(dest):
+                raise _FridaFailure(f"Refusing symlink dump output path {dest}.", "FRIDA_ERROR")
+        else:
+            dest = os.path.join(_frida_dumps_dir(), f"dump_{hex(ea)}_{uuid.uuid4().hex[:8]}.bin")
+        _frida_atomic_write_bytes(dest, raw_bytes)
+        return {
+            "success": True,
+            "result": {
+                "device": dev_name,
+                "target": str(target),
+                "address": hex(ea),
+                "requested_size": nbytes,
+                "actual_size": len(raw_bytes),
+                "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+                "path": dest,
+            },
+        }
+    except _FridaFailure as exc:
+        return _frida_error(str(exc), code=exc.code)
+    except Exception as exc:  # noqa: BLE001
+        return _frida_error(f"Frida memory dump failed: {exc}", code="FRIDA_ERROR")
+    finally:
+        for obj, meth in ((script, "unload"), (session, "detach")):
+            if obj is not None:
+                try:
+                    getattr(obj, meth)()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+@mcp.tool()
+@text_output
+def frida_script(
+    target: str,
+    script_source: str,
+    duration_sec: float = 2.0,
+    spawn: bool = False,
+    device: str = "",
+) -> dict:
+    """Execute an analyst-supplied Frida JS script (requires allow_custom_script opt-in).
+
+    Args:
+        target: Running PID/process name, or executable path when spawn=True
+        script_source: Frida JavaScript source code to evaluate
+        duration_sec: Execution window in seconds (default: 2.0)
+        spawn: Spawn target executable instead of attaching
+        device: Frida device spec
+
+    Returns:
+        dict: Captured send() payloads and any script errors
+    """
+    session = None
+    script = None
+    spawned_pid = None
+    try:
+        settings = _frida_settings()
+        if not settings.get("enabled"):
+            raise _FridaFailure(
+                'Frida integration is disabled. Set GHYDRA_FRIDA=1 or {"frida": {"enabled": true}} in ~/.ghydra/config.json.',
+                "FRIDA_DISABLED",
+            )
+        if not settings.get("allow_custom_script"):
+            raise _FridaFailure(
+                "Refusing arbitrary Frida script without allow_custom_script=True (GHYDRA_FRIDA_ALLOW_CUSTOM_SCRIPT=1).",
+                "FRIDA_SCRIPT_REFUSED",
+            )
+        code_text = str(script_source or "").strip()
+        if not code_text:
+            raise _FridaFailure("script_source must not be empty.", "FRIDA_ERROR")
+        if isinstance(duration_sec, bool) or not math.isfinite(float(duration_sec)) or float(duration_sec) <= 0:
+            raise _FridaFailure(f"Invalid duration_sec {duration_sec!r}.", "FRIDA_ERROR")
+        dur = min(float(duration_sec), _CORE_FRIDA_MAX_DURATION_SEC)
+        dev, dev_name = _frida_get_device(settings, device)
+
+        messages = []
+        errors = []
+
+        def _on_msg(msg: dict, _data: Any) -> None:
+            if not isinstance(msg, dict):
+                return
+            if msg.get("type") == "error":
+                errors.append(str(msg.get("description") or msg))
+            elif len(messages) < _CORE_FRIDA_MAX_CAPTURE_EVENTS:
+                messages.append(msg.get("payload") if msg.get("type") == "send" else msg)
+
+        if spawn:
+            spawned_pid = dev.spawn([str(target)])
+            session = dev.attach(spawned_pid)
+        else:
+            session = dev.attach(_frida_target_arg(target))
+        script = session.create_script(code_text)
+        script.on("message", _on_msg)
+        script.load()
+        if spawned_pid is not None:
+            dev.resume(spawned_pid)
+        time.sleep(dur)
+        return {"success": True, "result": {"device": dev_name, "target": str(target), "message_count": len(messages), "messages": messages, "errors": errors}}
+    except _FridaFailure as exc:
+        return _frida_error(str(exc), code=exc.code)
+    except Exception as exc:  # noqa: BLE001
+        return _frida_error(f"Custom Frida script failed: {exc}", code="FRIDA_ERROR")
+    finally:
+        for obj, meth in ((script, "unload"), (session, "detach")):
+            if obj is not None:
+                try:
+                    getattr(obj, meth)()
+                except Exception:  # noqa: BLE001
+                    pass
+        if spawned_pid is not None:
+            try:
+                dev.kill(spawned_pid)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+# ================= CPU Micro-Emulator Sandbox =================
+
+EmuJsonArg = Annotated[str, BeforeValidator(_x64dbg_arguments_text)]
+
+
+class _EmuFailure(Exception):
+    """Typed failure inside the standalone bridge micro-emulator."""
+
+    def __init__(self, message: str, code: str = "EMU_ERROR") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _emu_error(message: str, code: str = "EMU_ERROR") -> dict:
+    return {"success": False, "error": {"code": code, "message": message}}
+
+
+def _emu_config_section() -> dict:
+    try:
+        with open(KUNA_CONFIG_FILE, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError):
+        raw = {}
+    return raw.get("emu") if isinstance(raw, dict) and isinstance(raw.get("emu"), dict) else {}
+
+
+def _emu_settings() -> dict:
+    import math
+    cfg = _emu_config_section()
+    if "enabled" in cfg and cfg["enabled"] is not None:
+        enabled = _kuna_truthy(cfg["enabled"])
+    elif os.environ.get("GHYDRA_EMU") is not None:
+        enabled = _kuna_truthy(os.environ.get("GHYDRA_EMU"))
+    else:
+        enabled = False
+
+    raw_steps = cfg.get("max_steps") or os.environ.get("GHYDRA_EMU_MAX_STEPS") or _CORE_EMU_MAX_STEPS
+    try:
+        max_steps = max(1, min(int(raw_steps), _CORE_EMU_MAX_STEPS)) if not isinstance(raw_steps, bool) else _CORE_EMU_MAX_STEPS
+    except (TypeError, ValueError):
+        max_steps = _CORE_EMU_MAX_STEPS
+
+    raw_t = cfg.get("timeout_sec") or os.environ.get("GHYDRA_EMU_TIMEOUT") or _CORE_EMU_MAX_TIMEOUT_SEC
+    try:
+        t_val = float(raw_t) if not isinstance(raw_t, bool) else _CORE_EMU_MAX_TIMEOUT_SEC
+        timeout_sec = t_val if (math.isfinite(t_val) and 0 < t_val <= _CORE_EMU_MAX_TIMEOUT_SEC) else _CORE_EMU_MAX_TIMEOUT_SEC
+    except (TypeError, ValueError):
+        timeout_sec = _CORE_EMU_MAX_TIMEOUT_SEC
+
+    backend = str(cfg.get("backend") or os.environ.get("GHYDRA_EMU_BACKEND") or "auto").strip().lower() or "auto"
+    return {"enabled": enabled, "max_steps": max_steps, "timeout_sec": timeout_sec, "backend": backend}
+
+
+def _emu_check_available() -> dict:
+    import importlib
+    backends = {}
+    for name in ("unicorn", "qiling", "capstone"):
+        try:
+            mod = importlib.import_module(name)
+            backends[name] = {"available": True, "version": str(getattr(mod, "__version__", "unknown"))}
+        except Exception as exc:  # noqa: BLE001
+            backends[name] = {"available": False, "detail": str(exc)}
+    ok = bool(backends["unicorn"]["available"])
+    return {
+        "available": ok,
+        "backends": backends,
+        "detail": (
+            f"unicorn {backends['unicorn'].get('version')}"
+            if ok
+            else "unicorn Python package unavailable; install with `pip install unicorn`"
+        ),
+    }
+
+
+def _emu_uc_arch_mode(uc_mod, arch_info: dict) -> tuple[int, int]:
+    canon = arch_info["arch"]
+    big = arch_info["endian"] == "be"
+    try:
+        if canon == "x86":
+            return uc_mod.UC_ARCH_X86, uc_mod.UC_MODE_32
+        if canon == "x86_64":
+            return uc_mod.UC_ARCH_X86, uc_mod.UC_MODE_64
+        if canon == "arm":
+            return uc_mod.UC_ARCH_ARM, uc_mod.UC_MODE_ARM | (getattr(uc_mod, "UC_MODE_BIG_ENDIAN", 0) if big else 0)
+        if canon == "arm_thumb":
+            return uc_mod.UC_ARCH_ARM, uc_mod.UC_MODE_THUMB | (getattr(uc_mod, "UC_MODE_BIG_ENDIAN", 0) if big else 0)
+        if canon == "arm64":
+            return uc_mod.UC_ARCH_ARM64, getattr(uc_mod, "UC_MODE_ARM", 0)
+        if canon == "mips32":
+            return uc_mod.UC_ARCH_MIPS, uc_mod.UC_MODE_MIPS32 | (getattr(uc_mod, "UC_MODE_BIG_ENDIAN", 0) if big else getattr(uc_mod, "UC_MODE_LITTLE_ENDIAN", 0))
+        if canon == "mips64":
+            return uc_mod.UC_ARCH_MIPS, uc_mod.UC_MODE_MIPS64 | (getattr(uc_mod, "UC_MODE_BIG_ENDIAN", 0) if big else getattr(uc_mod, "UC_MODE_LITTLE_ENDIAN", 0))
+        if canon in ("riscv32", "riscv64"):
+            return uc_mod.UC_ARCH_RISCV, (uc_mod.UC_MODE_RISCV32 if canon == "riscv32" else uc_mod.UC_MODE_RISCV64)
+    except AttributeError as exc:
+        raise _EmuFailure(f"Unicorn build missing constants for {canon!r}: {exc}", "EMU_UNSUPPORTED_ARCH") from exc
+    raise _EmuFailure(f"Unsupported architecture {canon!r}.", "EMU_UNSUPPORTED_ARCH")
+
+
+def _emu_reg_const(uc_mod, arch_canon: str, reg_name: str):
+    import importlib
+    r_up = reg_name.strip().upper()
+    mapping = {
+        "x86": ("unicorn.x86_const", "UC_X86_REG_"),
+        "x86_64": ("unicorn.x86_const", "UC_X86_REG_"),
+        "arm": ("unicorn.arm_const", "UC_ARM_REG_"),
+        "arm_thumb": ("unicorn.arm_const", "UC_ARM_REG_"),
+        "arm64": ("unicorn.arm64_const", "UC_ARM64_REG_"),
+        "mips32": ("unicorn.mips_const", "UC_MIPS_REG_"),
+        "mips64": ("unicorn.mips_const", "UC_MIPS_REG_"),
+        "riscv32": ("unicorn.riscv_const", "UC_RISCV_REG_"),
+        "riscv64": ("unicorn.riscv_const", "UC_RISCV_REG_"),
+    }
+    mod_name, prefix = mapping.get(arch_canon, ("", ""))
+    if not mod_name:
+        return None
+    try:
+        c_mod = importlib.import_module(mod_name)
+    except Exception:  # noqa: BLE001
+        c_mod = uc_mod
+    return getattr(c_mod, f"{prefix}{r_up}", getattr(uc_mod, f"{prefix}{r_up}", None))
+
+
+def _emu_page_align(addr: int, size: int) -> tuple[int, int]:
+    page = 0x1000
+    a_start = addr & ~(page - 1)
+    a_end = (addr + max(1, size) + page - 1) & ~(page - 1)
+    return a_start, a_end - a_start
+
+
+def _emu_execute(
+    code_hex: str,
+    arch: str,
+    base_addr: str,
+    *,
+    end_addr: str = "",
+    regs_json: str = "",
+    mem_writes_json: str = "",
+    args_json: str = "",
+    max_steps: int = 10000,
+    timeout_sec: float = 5.0,
+    os_hint: str = "",
+    watch_regs: Optional[list] = None,
+) -> dict:
+    import importlib
+    cfg = _emu_settings()
+    if not cfg["enabled"]:
+        raise _EmuFailure(
+            'Micro-emulator integration is disabled. Set GHYDRA_EMU=1 or {"emu": {"enabled": true}} in ~/.ghydra/config.json.',
+            "EMU_DISABLED",
+        )
+    try:
+        req = _core_emu_validate_request(
+            code_hex,
+            arch,
+            base_addr,
+            end_addr=end_addr or None,
+            regs=regs_json or None,
+            mem_writes=mem_writes_json or None,
+            args=args_json or None,
+            max_steps=min(int(max_steps), int(cfg["max_steps"])) if not isinstance(max_steps, bool) else max_steps,
+            timeout_sec=min(float(timeout_sec), float(cfg["timeout_sec"])) if not isinstance(timeout_sec, bool) else timeout_sec,
+            os_hint=os_hint,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        if "Unsupported" in msg:
+            code = "EMU_UNSUPPORTED_ARCH"
+        elif "emulator argument bound" in msg or "emulator mapped-byte budget" in msg:
+            code = "EMU_INVALID_INPUT"
+        else:
+            code = "EMU_ERROR"
+        raise _EmuFailure(msg, code) from exc
+
+    try:
+        uc_mod = importlib.import_module("unicorn")
+    except Exception as exc:  # noqa: BLE001
+        raise _EmuFailure(
+            f"Unicorn engine is not installed ({exc}); install with `pip install unicorn`.",
+            "EMU_MISSING",
+        ) from exc
+
+    uc_arch, uc_mode = _emu_uc_arch_mode(uc_mod, req["arch"])
+    canon = req["arch"]["arch"]
+    ptr_size = req["arch"]["ptr_size"]
+    endian_str = "big" if req["arch"]["endian"] == "be" else "little"
+    try:
+        mu = uc_mod.Uc(uc_arch, uc_mode)
+    except Exception as exc:  # noqa: BLE001
+        raise _EmuFailure(f"Failed to initialize Unicorn VM for {canon}: {exc}", "EMU_ERROR") from exc
+
+    mapped = []
+
+    def _ensure_mapped(addr: int, size: int) -> None:
+        p_s, p_len = _emu_page_align(addr, size)
+        cur = p_s
+        while cur < p_s + p_len:
+            if not any(ms <= cur < me for ms, me in mapped):
+                mu.mem_map(cur, 0x1000)
+                mapped.append((cur, cur + 0x1000))
+            cur += 0x1000
+
+    base_ea = req["base_addr"]
+    code_bytes = req["code_bytes"]
+    _ensure_mapped(base_ea, max(len(code_bytes), 0x1000))
+    mu.mem_write(base_ea, code_bytes)
+
+    _ensure_mapped(_CORE_EMU_DEFAULT_STACK_ADDR, _CORE_EMU_DEFAULT_STACK_SIZE)
+    _ensure_mapped(_CORE_EMU_RETURN_SENTINEL, 0x1000)
+    sp_top = _CORE_EMU_DEFAULT_STACK_ADDR + _CORE_EMU_DEFAULT_STACK_SIZE - 0x200
+    sp_id = _emu_reg_const(uc_mod, canon, req["cc"]["sp_reg"])
+    if sp_id is not None:
+        mu.reg_write(sp_id, sp_top)
+
+    if canon in ("x86", "x86_64"):
+        sp_top -= ptr_size
+        mu.mem_write(sp_top, _CORE_EMU_RETURN_SENTINEL.to_bytes(ptr_size, endian_str))
+        if sp_id is not None:
+            mu.reg_write(sp_id, sp_top)
+    elif req["cc"]["lr_reg"]:
+        lr_id = _emu_reg_const(uc_mod, canon, req["cc"]["lr_reg"])
+        if lr_id is not None:
+            mu.reg_write(lr_id, _CORE_EMU_RETURN_SENTINEL)
+
+    for reg in req["mem_writes"]:
+        _ensure_mapped(reg["address"], len(reg["bytes"]))
+        mu.mem_write(reg["address"], reg["bytes"])
+
+    heap_cur = _CORE_EMU_DEFAULT_HEAP_ADDR
+    alloc_bufs = []
+    arg_vals = []
+    for arg in req["args"]:
+        if isinstance(arg, int) and not isinstance(arg, bool):
+            arg_vals.append(int(arg))
+        elif isinstance(arg, str):
+            blob = arg.encode("utf-8") + b"\x00"
+            _ensure_mapped(heap_cur, max(len(blob), 0x100))
+            mu.mem_write(heap_cur, blob)
+            alloc_bufs.append((heap_cur, max(len(blob), 0x100)))
+            arg_vals.append(heap_cur)
+            heap_cur += max(0x1000, ((len(blob) + 0xFFF) & ~0xFFF))
+        elif isinstance(arg, dict):
+            raw_hex = arg.get("bytes") or arg.get("data_hex") or ""
+            try:
+                bdata = bytes.fromhex(str(raw_hex).replace("0x", "").strip()) if raw_hex else b""
+            except ValueError as exc:
+                raise _EmuFailure(f"Invalid argument buffer hex: {exc}", "EMU_INVALID_INPUT") from exc
+            raw_out_len = arg.get("out_len")
+            try:
+                olen = max(len(bdata), int(raw_out_len) if raw_out_len is not None else 256)
+            except (TypeError, ValueError) as exc:
+                raise _EmuFailure(f"Invalid argument out_len {raw_out_len!r}.", "EMU_INVALID_INPUT") from exc
+            if olen < 1 or olen > _CORE_EMU_MAX_ARG_BYTES:
+                raise _EmuFailure(
+                    f"Argument buffer out_len {olen} exceeds the emulator argument bound "
+                    f"(1..{_CORE_EMU_MAX_ARG_BYTES}).",
+                    "EMU_INVALID_INPUT",
+                )
+            _ensure_mapped(heap_cur, olen)
+            if bdata:
+                mu.mem_write(heap_cur, bdata)
+            alloc_bufs.append((heap_cur, olen))
+            arg_vals.append(heap_cur)
+            heap_cur += max(0x1000, ((olen + 0xFFF) & ~0xFFF))
+        else:
+            pv = _core_emu_parse_ea(arg)
+            arg_vals.append(pv if pv is not None else 0)
+
+    arg_regs = req["cc"]["arg_regs"]
+    for idx, val in enumerate(arg_vals):
+        if idx < len(arg_regs):
+            rid = _emu_reg_const(uc_mod, canon, arg_regs[idx])
+            if rid is not None:
+                mu.reg_write(rid, val)
+        elif req["cc"]["stack_args"]:
+            slot = idx - len(arg_regs)
+            off = _core_emu_stack_arg_offset(slot, req["cc"], canon, ptr_size)
+            mu.mem_write(sp_top + off, val.to_bytes(ptr_size, endian_str))
+
+    for rn, rv in req["regs"].items():
+        rid = _emu_reg_const(uc_mod, canon, rn)
+        if rid is not None:
+            mu.reg_write(rid, rv)
+
+    watch_list = [str(w).strip().lower() for w in (watch_regs or []) if str(w).strip()]
+    watch_ids = {w: _emu_reg_const(uc_mod, canon, w) for w in watch_list}
+    steps = 0
+    stop_reason = "completed"
+    dirty_pages = {}
+    trace_rows = []
+    deadline = time.monotonic() + req["timeout_sec"]
+
+    def _code_hook(uc_inst, addr, size, _ud):
+        nonlocal steps, stop_reason
+        if time.monotonic() >= deadline:
+            stop_reason = "timeout"
+            uc_inst.emu_stop()
+            return
+        steps += 1
+        if steps > req["max_steps"]:
+            stop_reason = "step_limit"
+            uc_inst.emu_stop()
+            return
+        if watch_list and len(trace_rows) < 200:
+            snap = {"pc": hex(addr)}
+            for wn, wid in watch_ids.items():
+                if wid is not None:
+                    try:
+                        snap[wn] = hex(uc_inst.reg_read(wid))
+                    except Exception:  # noqa: BLE001
+                        pass
+            trace_rows.append(snap)
+        if addr == _CORE_EMU_RETURN_SENTINEL:
+            stop_reason = "returned"
+            uc_inst.emu_stop()
+
+    def _mem_hook(_uc_inst, _acc, addr, size, _val, _ud):
+        if size <= 0:
+            return
+        ps, plen = _emu_page_align(addr, size)
+        cur = ps
+        while cur < ps + plen:
+            old = dirty_pages.get(cur)
+            lo = max(cur, addr) if old is None else min(old[0], max(cur, addr))
+            hi = min(cur + 0x1000, addr + size) if old is None else max(old[1], min(cur + 0x1000, addr + size))
+            dirty_pages[cur] = (lo, hi)
+            cur += 0x1000
+
+    mu.hook_add(getattr(uc_mod, "UC_HOOK_CODE", 4), _code_hook)
+    mu.hook_add(getattr(uc_mod, "UC_HOOK_MEM_WRITE", 2048), _mem_hook)
+    stop_ea = req["end_addr"] if req["end_addr"] is not None else (base_ea + len(code_bytes))
+    start_pc = (base_ea | 1) if canon == "arm_thumb" else base_ea
+    fault_detail = ""
+    try:
+        mu.emu_start(start_pc, stop_ea, timeout=int(req["timeout_sec"] * 1_000_000), count=req["max_steps"])
+    except Exception as exc:  # noqa: BLE001
+        stop_reason = "fault"
+        fault_detail = str(exc)
+
+    ret_name = req["cc"]["ret_reg"]
+    ret_id = _emu_reg_const(uc_mod, canon, ret_name)
+    ret_val = hex(mu.reg_read(ret_id)) if ret_id is not None else None
+    pc_id = _emu_reg_const(uc_mod, canon, req["cc"]["pc_reg"])
+    final_pc = hex(mu.reg_read(pc_id)) if pc_id is not None else None
+    if stop_reason == "completed" and steps >= req["max_steps"]:
+        final_pc_int = mu.reg_read(pc_id) if pc_id is not None else None
+        if final_pc_int is not None and final_pc_int not in (
+            req["end_addr"],
+            _CORE_EMU_RETURN_SENTINEL,
+            stop_ea,
+        ):
+            stop_reason = "step_limit"
+
+    reg_snap = {}
+    for rn in sorted(set([ret_name, req["cc"]["sp_reg"], req["cc"]["pc_reg"], *req["regs"].keys(), *watch_list])):
+        rid = _emu_reg_const(uc_mod, canon, rn)
+        if rid is not None:
+            try:
+                reg_snap[rn] = hex(mu.reg_read(rid))
+            except Exception:  # noqa: BLE001
+                pass
+
+    dirty_regions = []
+    mem_blobs = {}
+    for ps in sorted(dirty_pages):
+        lo, hi = dirty_pages[ps]
+        try:
+            blob = bytes(mu.mem_read(lo, min(max(1, hi - lo), 4096)))
+        except Exception:  # noqa: BLE001
+            blob = b""
+        mem_blobs[hex(lo)] = blob
+        dirty_regions.append({"address": hex(lo), "size": len(blob), "hex_preview": blob[:64].hex()})
+    for ba, blen in alloc_bufs:
+        try:
+            mem_blobs.setdefault(hex(ba), bytes(mu.mem_read(ba, min(blen, 4096))))
+        except Exception:  # noqa: BLE001
+            pass
+
+    result = {
+        "arch": canon,
+        "base_addr": hex(base_ea),
+        "final_pc": final_pc,
+        "stop_reason": stop_reason,
+        "fault": fault_detail or None,
+        "steps": steps,
+        "return_reg": ret_name,
+        "return_value": ret_val,
+        "registers": reg_snap,
+        "dirty_regions": dirty_regions[:50],
+        "decoded_strings": _core_emu_extract_readable_strings(mem_blobs),
+        "trace": trace_rows,
+    }
+    result["summary"] = _core_emu_summarize_result(result)
+    return result
+
+
+def _emu_read_ghidra_slice(ghidra_port: int, address: str, max_bytes: int) -> tuple[str, str, str, str, str]:
+    prog = safe_get(ghidra_port, "program")
+    if not isinstance(prog, dict) or prog.get("success") is False or prog.get("error"):
+        raise _EmuFailure("Failed to read Ghidra /program metadata.", "EMU_ERROR")
+    pinfo = prog.get("result") if isinstance(prog.get("result"), dict) else prog
+    lang = str(pinfo.get("languageId") or pinfo.get("architecture") or "").strip()
+    if not lang:
+        raise _EmuFailure("Ghidra /program did not report languageId.", "EMU_UNSUPPORTED_ARCH")
+
+    fn_resp = safe_get(ghidra_port, f"functions/{quote(str(address), safe='')}")
+    fn_info = fn_resp.get("result") if isinstance(fn_resp, dict) and isinstance(fn_resp.get("result"), dict) else (fn_resp if isinstance(fn_resp, dict) else {})
+    fn_name = str(fn_info.get("name") or address)
+    fn_addr = str(fn_info.get("address") or address)
+    ea = _core_emu_parse_ea(fn_addr)
+    if ea is None:
+        raise _EmuFailure(f"Invalid Ghidra function address {fn_addr!r}.", "EMU_ERROR")
+    raw_sz = fn_info.get("size")
+    fn_size = int(raw_sz) if isinstance(raw_sz, int) and not isinstance(raw_sz, bool) and raw_sz > 0 else int(max_bytes)
+    read_len = max(16, min(fn_size, int(max_bytes)))
+
+    mem = safe_get(ghidra_port, f"memory/{quote(fn_addr, safe='')}", {"length": read_len, "format": "hex"})
+    minfo = mem.get("result") if isinstance(mem, dict) and isinstance(mem.get("result"), dict) else (mem if isinstance(mem, dict) else {})
+    hex_str = str(minfo.get("hexBytes") or minfo.get("hex") or minfo.get("bytes") or "").strip()
+    if not hex_str:
+        raise _EmuFailure(f"Ghidra memory read returned no bytes at {hex(ea)}.", "EMU_ERROR")
+    os_hint = _core_emu_infer_os_hint(pinfo, fn_info)
+    return lang, hex(ea), fn_name, hex_str, os_hint
+
+
+@mcp.tool()
+@text_output
+def emu_status() -> dict:
+    """Check micro-emulator configuration and Unicorn/Qiling/Capstone availability.
+
+    Returns:
+        dict: Resolved emulator settings and installed Python backend details
+    """
+    return {"success": True, "result": {"config": _emu_settings(), "backend": _emu_check_available()}}
+
+
+@mcp.tool()
+@text_output
+def emu_run(
+    code_hex: str,
+    arch: str,
+    base_addr: str,
+    end_addr: str = "",
+    regs_json: EmuJsonArg = "",
+    mem_writes_json: EmuJsonArg = "",
+    args_json: EmuJsonArg = "",
+    max_steps: int = 10000,
+    timeout_sec: float = 5.0,
+) -> dict:
+    """Emulate a raw machine-code hex slice in an isolated Unicorn VM (opt-in required).
+
+    Args:
+        code_hex: Hex-encoded machine code bytes
+        arch: Architecture ('x86_64', 'arm64', 'arm_thumb', ...) or Ghidra languageId
+        base_addr: Base hex address to map code slice
+        end_addr: Optional stop hex address
+        regs_json: Optional JSON object mapping register names to initial hex/int values
+        mem_writes_json: Optional JSON array of {address, data_hex/text/size} pre-populated memory blocks
+        args_json: Optional JSON array of calling-convention arguments (ints, strings, buffer specs)
+        max_steps: Instruction step cap (default: 10000, max: 100000)
+        timeout_sec: Wall-clock timeout in seconds (default: 5.0, max: 10.0)
+
+    Returns:
+        dict: Stop reason, steps, final registers, dirty memory regions, and extracted ASCII/UTF-16LE strings
+    """
+    try:
+        res = _emu_execute(
+            code_hex, arch, base_addr,
+            end_addr=end_addr, regs_json=regs_json, mem_writes_json=mem_writes_json,
+            args_json=args_json, max_steps=max_steps, timeout_sec=timeout_sec,
+        )
+        return {"success": True, "result": res}
+    except _EmuFailure as exc:
+        return _emu_error(str(exc), code=exc.code)
+
+
+@mcp.tool()
+@text_output
+def emu_function(
+    address: str,
+    args_json: EmuJsonArg = "",
+    regs_json: EmuJsonArg = "",
+    mem_writes_json: EmuJsonArg = "",
+    max_bytes: int = 4096,
+    max_steps: int = 20000,
+    timeout_sec: float = 5.0,
+    apply_comment: bool = False,
+    port: int | None = None,
+) -> dict:
+    """Emulate a Ghidra function slice in Unicorn to recover decrypted strings and return values.
+
+    Args:
+        address: Function address in the active Ghidra program
+        args_json: Optional JSON array of calling-convention arguments
+        regs_json: Optional JSON object of initial registers
+        mem_writes_json: Optional JSON array of extra memory regions to populate
+        max_bytes: Maximum instruction bytes to read from Ghidra (default: 4096)
+        max_steps: Maximum emulation steps (default: 20000)
+        timeout_sec: Wall-clock timeout in seconds (default: 5.0)
+        apply_comment: Write recovered return value and strings back as a Ghidra comment
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: Emulation output, recovered strings, and comment application status
+    """
+    try:
+        cfg = _emu_settings()
+        if not cfg["enabled"]:
+            raise _EmuFailure(
+                'Micro-emulator integration is disabled. Set GHYDRA_EMU=1 or {"emu": {"enabled": true}} in ~/.ghydra/config.json.',
+                "EMU_DISABLED",
+            )
+        ghidra_port = _get_instance_port(port)
+        lang, fn_addr, fn_name, hex_str, os_hint = _emu_read_ghidra_slice(ghidra_port, address, max_bytes)
+        res = _emu_execute(
+            hex_str, lang, fn_addr,
+            regs_json=regs_json, mem_writes_json=mem_writes_json, args_json=args_json,
+            max_steps=max_steps, timeout_sec=timeout_sec, os_hint=os_hint,
+        )
+        res["function"] = fn_name
+        res["language_id"] = lang
+        applied = False
+        if apply_comment:
+            strs = [s["text"] for s in (res.get("decoded_strings") or [])[:5]]
+            note = f"Emu ({res['stop_reason']}, {res['steps']} steps): ret={res.get('return_value')}"
+            if strs:
+                note += f" | strings={strs!r}"
+            pr = safe_patch(ghidra_port, f"functions/{quote(fn_addr, safe='')}", {"comment": note})
+            applied = isinstance(pr, dict) and pr.get("success", True) is not False and not pr.get("error")
+        res["comment_applied"] = applied
+        return {"success": True, "result": res}
+    except _EmuFailure as exc:
+        return _emu_error(str(exc), code=exc.code)
+
+
+@mcp.tool()
+@text_output
+def emu_trace_values(
+    address: str,
+    watch_regs_csv: str = "",
+    regs_json: EmuJsonArg = "",
+    max_bytes: int = 4096,
+    max_steps: int = 10000,
+    timeout_sec: float = 5.0,
+    port: int | None = None,
+) -> dict:
+    """Trace register state transitions per instruction across a Ghidra function slice.
+
+    Args:
+        address: Starting hex address in the active Ghidra program
+        watch_regs_csv: Comma-separated register names to record (default: ABI return + arg regs)
+        regs_json: Optional JSON object of initial registers
+        max_bytes: Maximum instruction bytes to fetch from Ghidra (default: 4096)
+        max_steps: Maximum instruction steps (default: 10000)
+        timeout_sec: Wall-clock timeout in seconds (default: 5.0)
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: Instruction trace table of PC and watched registers plus final state
+    """
+    try:
+        cfg = _emu_settings()
+        if not cfg["enabled"]:
+            raise _EmuFailure(
+                'Micro-emulator integration is disabled. Set GHYDRA_EMU=1 or {"emu": {"enabled": true}} in ~/.ghydra/config.json.',
+                "EMU_DISABLED",
+            )
+        ghidra_port = _get_instance_port(port)
+        lang, fn_addr, fn_name, hex_str, os_hint = _emu_read_ghidra_slice(ghidra_port, address, max_bytes)
+        cc = _core_emu_calling_convention_for(lang, os_hint=os_hint)
+        watch = [w.strip() for w in str(watch_regs_csv or "").split(",") if w.strip()] or [cc["ret_reg"], *cc["arg_regs"][:3]]
+        res = _emu_execute(
+            hex_str, lang, fn_addr,
+            regs_json=regs_json, max_steps=max_steps, timeout_sec=timeout_sec, os_hint=os_hint, watch_regs=watch,
+        )
+        res["function"] = fn_name
+        res["watched_registers"] = watch
+        return {"success": True, "result": res}
+    except _EmuFailure as exc:
+        return _emu_error(str(exc), code=exc.code)
+
+
+# ================= Deep Binary Triage (LIEF, capa, FLOSS, unblob/binwalk) =================
+
+
+class _TriageFailure(Exception):
+    def __init__(self, message: str, code: str = "TRIAGE_ERROR", hint: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+        self.hint = hint
+
+
+def _triage_error(message: str, code: str = "TRIAGE_ERROR", hint: str = "") -> dict:
+    err: dict = {"success": False, "error": message, "code": code}
+    if hint:
+        err["hint"] = hint
+    return err
+
+
+def _triage_require_file(path: str) -> str:
+    target = os.path.abspath(os.path.expanduser(str(path or "").strip()))
+    if not target or not os.path.isfile(target):
+        raise _TriageFailure(
+            f"Binary or artifact file not found: {path!r}",
+            "TRIAGE_NO_FILE",
+            "Verify the file path exists and points to a regular file.",
+        )
+    if not os.access(target, os.R_OK):
+        raise _TriageFailure(
+            f"Binary or artifact is not readable: {target}",
+            "TRIAGE_UNREADABLE",
+            "Check file permissions.",
+        )
+    return target
+
+
+def _triage_snapshot_files(root: str) -> set:
+    """Relative paths of the regular files under *root*, for a before/after snapshot."""
+    found = set()
+    for cur, _dirs, files in os.walk(root, followlinks=False):
+        for fname in files:
+            found.add(os.path.relpath(os.path.join(cur, fname), root).replace("\\", "/"))
+    return found
+
+
+def _triage_bounded_timeout(timeout_sec: float) -> float:
+    val = float(timeout_sec) if timeout_sec else _CORE_TRIAGE_DEFAULT_TIMEOUT
+    return min(max(1.0, val), _CORE_TRIAGE_MAX_TIMEOUT)
+
+
+def _triage_find_spec(module_name: str):
+    import importlib.util
+
+    top = str(module_name or "").split(".", 1)[0]
+    try:
+        if top and top != module_name and importlib.util.find_spec(top) is None:
+            return None
+        return importlib.util.find_spec(module_name)
+    except (ModuleNotFoundError, ValueError):
+        return None
+
+
+def _triage_backends() -> dict:
+    import importlib
+    import shutil
+
+    lief_ok = _triage_find_spec("lief") is not None
+    lief_version = None
+    if lief_ok:
+        try:
+            lief_mod = importlib.import_module("lief")
+            lief_version = getattr(lief_mod, "__version__", None)
+        except Exception:
+            lief_ok = False
+
+    capa_bin = shutil.which("capa")
+    capa_mod = _triage_find_spec("capa") is not None
+    floss_bin = shutil.which("floss")
+    floss_mod = _triage_find_spec("floss") is not None
+    unblob_bin = shutil.which("unblob")
+    binwalk_bin = shutil.which("binwalk")
+    return {
+        "builtin_header_parser": True,
+        "lief": {"available": lief_ok, "version": lief_version},
+        "capa": {"available": bool(capa_bin or capa_mod), "cli": capa_bin, "module": capa_mod},
+        "floss": {"available": bool(floss_bin or floss_mod), "cli": floss_bin, "module": floss_mod},
+        "unblob": {"available": bool(unblob_bin), "cli": unblob_bin},
+        "binwalk": {"available": bool(binwalk_bin), "cli": binwalk_bin},
+    }
+
+
+def _triage_resolve_cli(cli_name: str, module_name: str) -> list:
+    import shutil
+    import sys
+
+    cli = shutil.which(cli_name)
+    if cli:
+        return [cli]
+    if _triage_find_spec(module_name) is not None:
+        return [sys.executable, "-m", module_name]
+    raise _TriageFailure(
+        f"'{cli_name}' CLI or Python module '{module_name}' is not installed.",
+        "TRIAGE_TOOL_MISSING",
+        f"Install optional triage extra (`pip install ghydramcp[triage]`) or add '{cli_name}' to PATH.",
+    )
+
+
+def _triage_lief_endianness(binary_path: str) -> str:
+    """The byte order recorded in the image's magic, or ``unknown`` — never a guess."""
+    try:
+        with open(binary_path, "rb") as handle:
+            head = handle.read(8)
+    except OSError:
+        return "unknown"
+    if len(head) < 6:
+        return "unknown"
+    if head[:2] == b"MZ":
+        return "little"
+    if head[:4] == b"\x7fELF":
+        return {1: "little", 2: "big"}.get(head[5], "unknown")
+    if head[:4] in (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf"):
+        return "big"
+    if head[:4] in (b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe"):
+        return "little"
+    return "unknown"
+
+
+def _triage_lief_bits(parsed: object, binary_path: str, fmt_name: str) -> int:
+    header = getattr(parsed, "header", None)
+    fmt = str(fmt_name or "").lower()
+    if fmt == "elf" and header is not None:
+        id_class = str(getattr(header, "identity_class", "") or "").upper()
+        if "64" in id_class:
+            return 64
+        if "32" in id_class:
+            return 32
+    if fmt == "pe":
+        opt = getattr(parsed, "optional_header", None)
+        magic = getattr(opt, "magic", None) if opt is not None else None
+        if magic is not None:
+            magic_text = str(magic).upper()
+            if "PE32_PLUS" in magic_text or magic == 0x20B:
+                return 64
+            if "PE32" in magic_text or magic == 0x10B:
+                return 32
+    if fmt in ("macho", "mach-o") and header is not None:
+        magic = getattr(header, "magic", None)
+        if magic is not None:
+            magic_text = str(magic).upper()
+            if "64" in magic_text or magic in (0xFEEDFACF, 0xCFFAEDFE):
+                return 64
+            if magic in (0xFEEDFACE, 0xCEFAEDFE) or "MAGIC" in magic_text or "CIGAM" in magic_text:
+                return 32
+    is_64_attr = getattr(header, "is_64", None) if header is not None else None
+    if isinstance(is_64_attr, bool):
+        return 64 if is_64_attr else 32
+    try:
+        with open(binary_path, "rb") as handle:
+            head = handle.read(4096)
+        return int(_core_triage_parse_basic_header(head).get("bits") or 0)
+    except OSError:
+        return 0
+
+
+def _triage_extract_lief(binary_path: str) -> dict | None:
+    import importlib
+
+    if _triage_find_spec("lief") is None:
+        return None
+    try:
+        lief = importlib.import_module("lief")
+        parsed = lief.parse(binary_path)
+    except Exception:
+        return None
+    if parsed is None:
+        return None
+
+    notes: list[str] = []
+    if type(parsed).__name__ == "FatBinary":
+        count = len(parsed)
+        if count <= 0:
+            return None
+        notes.append(f"Mach-O FatBinary ({count} slices); inspecting slice 0")
+        parsed = parsed.at(0)
+
+    fmt_name = str(getattr(parsed, "format", "")).split(".")[-1].lower()
+    header = getattr(parsed, "header", None)
+    arch = "unknown"
+    bits = _triage_lief_bits(parsed, binary_path, fmt_name)
+    entry = getattr(parsed, "entrypoint", 0) or 0
+    image_base = getattr(parsed, "imagebase", 0) or 0
+    libraries = [str(lib) for lib in (getattr(parsed, "libraries", []) or [])]
+    sections: list[dict] = []
+    for sec in getattr(parsed, "sections", []) or []:
+        sections.append(
+            {
+                "name": str(getattr(sec, "name", "")),
+                "virtual_address": hex(int(getattr(sec, "virtual_address", 0) or 0)),
+                "virtual_size": int(getattr(sec, "virtual_size", 0) or getattr(sec, "size", 0) or 0),
+                "raw_size": int(getattr(sec, "size", 0) or 0),
+                "entropy": round(float(getattr(sec, "entropy", 0.0) or 0.0), 3),
+            }
+        )
+
+    mitigations: dict = {
+        "nx": bool(getattr(parsed, "has_nx", False)),
+        "pie": bool(getattr(parsed, "is_pie", False)),
+    }
+    if hasattr(parsed, "relro"):
+        mitigations["relro"] = str(getattr(parsed, "relro")).split(".")[-1].lower()
+    if hasattr(parsed, "has_canary"):
+        mitigations["canary"] = bool(getattr(parsed, "has_canary"))
+    if hasattr(parsed, "has_signatures"):
+        mitigations["authenticode"] = bool(getattr(parsed, "has_signatures"))
+
+    if hasattr(parsed, "concrete") and hasattr(parsed.concrete, "machine_type"):
+        arch = str(parsed.concrete.machine_type).split(".")[-1].lower()
+    elif header is not None and hasattr(header, "machine_type"):
+        arch = str(header.machine_type).split(".")[-1].lower()
+    elif header is not None and hasattr(header, "cpu_type"):
+        arch = str(header.cpu_type).split(".")[-1].lower()
+
+    rpaths: list[str] = []
+    if hasattr(parsed, "rpath"):
+        rp = getattr(parsed, "rpath")
+        if rp:
+            rpaths.append(str(rp))
+
+    overlay_info = None
+    overlay = getattr(parsed, "overlay", None)
+    if overlay is not None and len(overlay) > 0:
+        overlay_info = {"size": len(overlay)}
+
+    return {
+        "format": fmt_name or "unknown",
+        "arch": arch,
+        "bits": bits,
+        "endian": _triage_lief_endianness(binary_path),
+        "entry_point": hex(int(entry)),
+        "image_base": hex(int(image_base)),
+        "mitigations": mitigations,
+        "sections": sections,
+        "libraries": libraries,
+        "rpaths": rpaths,
+        "imports_count": len(list(getattr(parsed, "imported_functions", []) or [])),
+        "exports_count": len(list(getattr(parsed, "exported_functions", []) or [])),
+        "overlay": overlay_info,
+        "notes": notes,
+    }
+
+
+@mcp.tool()
+@text_output
+def triage_status() -> dict:
+    """Check availability of optional deep triage backends (LIEF, capa, FLOSS, unblob, binwalk).
+
+    Returns:
+        Dictionary describing builtin header fallback and optional deep triage backends.
+    """
+    return {"success": True, "result": _triage_backends()}
+
+
+@mcp.tool()
+@text_output
+def triage_layout(binary_path: str) -> dict:
+    """Inspect executable layout, sections, libraries, and security mitigations using LIEF or builtin headers.
+
+    Args:
+        binary_path: Path to the local PE, ELF, Mach-O, or DEX binary file
+
+    Returns:
+        Normalized layout dictionary including architecture, entry point, sections, libraries, and mitigations.
+    """
+    try:
+        target = _triage_require_file(binary_path)
+        file_size = os.path.getsize(target)
+        with open(target, "rb") as fh:
+            head_bytes = fh.read(16384)
+        backend = "lief"
+        raw = _triage_extract_lief(target)
+        if raw is None:
+            backend = "builtin"
+            raw = _core_triage_parse_basic_header(head_bytes, file_size=file_size)
+        normalized = _core_triage_normalize_layout(raw)
+        normalized["backend"] = backend
+        normalized["path"] = target
+        normalized["size"] = file_size
+        return {"success": True, "result": normalized}
+    except _TriageFailure as exc:
+        return _triage_error(str(exc), code=exc.code, hint=exc.hint)
+
+
+@mcp.tool()
+@text_output
+def triage_capa(
+    binary_path: str,
+    rules_dir: str = "",
+    timeout_sec: float = 120.0,
+    max_items: int = 200,
+) -> dict:
+    """Run Mandiant capa (-j) on a local binary and summarize capabilities and ATT&CK tactics.
+
+    Args:
+        binary_path: Path to the local executable or shellcode sample
+        rules_dir: Optional custom capa rules directory (default: capa bundled rules)
+        timeout_sec: Execution timeout in seconds (1..600, default 120.0)
+        max_items: Maximum number of normalized capability rules to return (default 200)
+
+    Returns:
+        Normalized capability inventory, ATT&CK tactic counts, namespaces, and sample hashes.
+    """
+    import subprocess
+
+    try:
+        target = _triage_require_file(binary_path)
+        timeout = _triage_bounded_timeout(timeout_sec)
+        cmd = _triage_resolve_cli("capa", "capa.main")
+        args = cmd + ["-j"]
+        if str(rules_dir or "").strip():
+            args.extend(["-r", os.path.abspath(os.path.expanduser(str(rules_dir).strip()))])
+        args.append(target)
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise _TriageFailure(
+                f"capa timed out after {timeout:.0f}s on {target}",
+                "TRIAGE_TIMEOUT",
+                "Increase timeout_sec or narrow rules_dir.",
+            ) from exc
+        except OSError as exc:
+            raise _TriageFailure(f"Failed to execute capa: {exc}") from exc
+
+        stdout_text = (proc.stdout or "").strip()
+        if not stdout_text:
+            stderr_tail = (proc.stderr or "").strip()[-400:]
+            raise _TriageFailure(f"capa produced no JSON output (exit={proc.returncode}): {stderr_tail}")
+        try:
+            raw = json.loads(stdout_text)
+        except json.JSONDecodeError as exc:
+            raise _TriageFailure(f"capa returned invalid JSON: {exc}") from exc
+        res = _core_triage_normalize_capa(raw, max_items=max_items)
+        res["path"] = target
+        return {"success": True, "result": res}
+    except _TriageFailure as exc:
+        return _triage_error(str(exc), code=exc.code, hint=exc.hint)
+
+
+@mcp.tool()
+@text_output
+def triage_floss(
+    binary_path: str,
+    min_len: int = 4,
+    timeout_sec: float = 120.0,
+    max_strings: int = 500,
+) -> dict:
+    """Run FLARE FLOSS (-j) on a local binary to recover decoded, stack, tight, and static strings.
+
+    Args:
+        binary_path: Path to the local executable file
+        min_len: Minimum string length to report (default 4)
+        timeout_sec: Execution timeout in seconds (1..600, default 120.0)
+        max_strings: Maximum normalized strings across buckets (default 500)
+
+    Returns:
+        Counts and deobfuscated string lists grouped by decoded, stack, tight, and static buckets.
+    """
+    import subprocess
+
+    try:
+        target = _triage_require_file(binary_path)
+        timeout = _triage_bounded_timeout(timeout_sec)
+        cmd = _triage_resolve_cli("floss", "floss.main")
+        args = cmd + ["-j", "-n", str(max(2, int(min_len))), target]
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise _TriageFailure(
+                f"floss timed out after {timeout:.0f}s on {target}",
+                "TRIAGE_TIMEOUT",
+                "Increase timeout_sec for larger binaries.",
+            ) from exc
+        except OSError as exc:
+            raise _TriageFailure(f"Failed to execute floss: {exc}") from exc
+
+        stdout_text = (proc.stdout or "").strip()
+        if not stdout_text:
+            stderr_tail = (proc.stderr or "").strip()[-400:]
+            raise _TriageFailure(f"floss produced no JSON output (exit={proc.returncode}): {stderr_tail}")
+        try:
+            raw = json.loads(stdout_text)
+        except json.JSONDecodeError as exc:
+            raise _TriageFailure(f"floss returned invalid JSON: {exc}") from exc
+        res = _core_triage_normalize_floss(raw, max_strings=max_strings)
+        res["path"] = target
+        return {"success": True, "result": res}
+    except _TriageFailure as exc:
+        return _triage_error(str(exc), code=exc.code, hint=exc.hint)
+
+
+@mcp.tool()
+@text_output
+def triage_extract(
+    artifact_path: str,
+    output_dir: str = "",
+    backend: str = "auto",
+    max_depth: int = 3,
+    timeout_sec: float = 180.0,
+    max_files: int = 2000,
+) -> dict:
+    """Safely extract firmware images or nested containers using unblob or binwalk.
+
+    Args:
+        artifact_path: Path to the firmware image, archive, or installer blob
+        output_dir: Optional dedicated extraction directory (auto temp directory if empty)
+        backend: Extractor backend ('auto', 'unblob', or 'binwalk', default 'auto')
+        max_depth: Maximum nested extraction depth (1..8, default 3)
+        timeout_sec: Execution timeout in seconds (1..600, default 180.0)
+        max_files: Maximum file entries to list in output (default 2000)
+
+    Returns:
+        Extraction summary with total files, skipped symlinks/unsafe paths, and executable candidates.
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    try:
+        target = _triage_require_file(artifact_path)
+        timeout = _triage_bounded_timeout(timeout_sec)
+        depth = min(max(1, int(max_depth)), 8)
+        pref = str(backend or "auto").strip().lower()
+        if pref not in ("auto", "unblob", "binwalk"):
+            raise _TriageFailure(
+                f"Unsupported extraction backend: {backend!r}",
+                "TRIAGE_ERROR",
+                "Choose one of 'auto', 'unblob', or 'binwalk'.",
+            )
+        unblob_bin = shutil.which("unblob")
+        binwalk_bin = shutil.which("binwalk")
+        chosen = ""
+        if pref == "unblob":
+            if not unblob_bin:
+                raise _TriageFailure("unblob CLI not found on PATH.", "TRIAGE_TOOL_MISSING")
+            chosen = "unblob"
+        elif pref == "binwalk":
+            if not binwalk_bin:
+                raise _TriageFailure("binwalk CLI not found on PATH.", "TRIAGE_TOOL_MISSING")
+            chosen = "binwalk"
+        else:
+            if unblob_bin:
+                chosen = "unblob"
+            elif binwalk_bin:
+                chosen = "binwalk"
+            else:
+                raise _TriageFailure(
+                    "Neither unblob nor binwalk is installed on PATH.",
+                    "TRIAGE_TOOL_MISSING",
+                    "Install unblob or binwalk to extract firmware and containers.",
+                )
+
+        raw_out = str(output_dir or "").strip()
+        if not raw_out:
+            dest = tempfile.mkdtemp(prefix=f"ghydra-extract-{_core_triage_extract_digest(target)}-")
+        else:
+            expanded = os.path.abspath(os.path.expanduser(raw_out))
+            if os.path.islink(expanded):
+                raise _TriageFailure(
+                    f"Extraction output_dir must not be a symlink: {expanded}",
+                    "TRIAGE_UNSAFE_PATH",
+                )
+            dest = expanded
+        real_dest = os.path.realpath(dest)
+        if real_dest in {os.path.realpath("/"), os.path.realpath(os.path.expanduser("~"))}:
+            raise _TriageFailure(
+                f"Refusing to extract into top-level directory: {real_dest}",
+                "TRIAGE_UNSAFE_PATH",
+            )
+        os.makedirs(dest, exist_ok=True)
+        real_dest = os.path.realpath(dest)
+        before = _triage_snapshot_files(dest)
+
+        args = (
+            [unblob_bin, "-e", dest, "-d", str(depth), target]
+            if chosen == "unblob"
+            else [binwalk_bin, "-e", "-M", "-d", str(depth), "-C", dest, target]
+        )
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise _TriageFailure(
+                f"{chosen} timed out after {timeout:.0f}s extracting {target}",
+                "TRIAGE_TIMEOUT",
+            ) from exc
+        except OSError as exc:
+            raise _TriageFailure(f"Failed to execute {chosen}: {exc}") from exc
+
+        produced = _triage_snapshot_files(dest) - before
+        if proc.returncode != 0 and not produced:
+            stderr_tail = (proc.stderr or proc.stdout or "").strip()[-400:]
+            raise _TriageFailure(f"{chosen} failed (exit={proc.returncode}): {stderr_tail}")
+
+        entries: list[dict] = []
+        import stat
+        for root, dirs, files in os.walk(dest, followlinks=False):
+            safe_dirs: list[str] = []
+            for dname in dirs:
+                dfull = os.path.join(root, dname)
+                rel_d = os.path.relpath(dfull, dest).replace("\\", "/")
+                if os.path.islink(dfull):
+                    entries.append({"path": rel_d, "is_symlink": True})
+                    continue
+                if not _core_triage_is_safe_rel(rel_d):
+                    entries.append({"path": rel_d, "is_symlink": False})
+                    continue
+                safe_dirs.append(dname)
+            dirs[:] = safe_dirs
+
+            for fname in files:
+                full = os.path.join(root, fname)
+                rel = os.path.relpath(full, dest).replace("\\", "/")
+                if rel not in produced:
+                    continue
+                try:
+                    st = os.lstat(full)
+                except OSError:
+                    continue
+                if stat.S_ISLNK(st.st_mode):
+                    entries.append({"path": rel, "is_symlink": True})
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    entries.append({"path": f"../non-regular/{rel}", "is_symlink": False})
+                    continue
+                real_file = os.path.realpath(full)
+                if not (real_file == real_dest or real_file.startswith(real_dest + os.sep)):
+                    entries.append({"path": f"../{rel}", "is_symlink": False})
+                    continue
+                size = int(st.st_size)
+                head = b""
+                try:
+                    with open(full, "rb") as fh:
+                        head = fh.read(64)
+                except OSError:
+                    pass
+                entries.append({"path": rel, "size": size, "head": head, "is_symlink": False})
+
+        summary = _core_triage_classify_tree(entries, max_files=max_files)
+        summary["backend"] = chosen
+        summary["path"] = target
+        summary["output_dir"] = dest
+        return {"success": True, "result": summary}
+    except _TriageFailure as exc:
+        return _triage_error(str(exc), code=exc.code, hint=exc.hint)
 
 
 # ================= Project Management =================
@@ -20243,6 +23624,9 @@ _TOOL_GROUPS = {
     "kuna": {"kuna"},
     "x64dbg": {"x64dbg"},
     "ida": {"ida"},
+    "frida": {"frida"},
+    "emu": {"emu"},
+    "triage": {"triage"},
     "runbook": {"runbook"},
     "fleet": {"fleet"},
 }

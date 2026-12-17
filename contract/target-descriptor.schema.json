@@ -84,7 +84,7 @@
         },
         "match": {
           "type": "string",
-          "enum": ["path", "md5", "name-only", "different", "unknown"],
+          "enum": ["path", "md5", "sha256", "name-only", "different", "unknown"],
           "description": "How the two binaries relate. md5 confirms exact input hash match; name-only is a copy, symlink or rebuild: not the same target."
         },
         "reason": {

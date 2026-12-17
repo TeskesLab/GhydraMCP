@@ -159,6 +159,9 @@ from . import (
     search,
     batch,
     program,
+    frida,
+    emu,
+    triage,
 )
 
 from .stats import stats as stats_command
@@ -220,6 +223,9 @@ cli.add_command(repositories_group)
 cli.add_command(search.search)
 cli.add_command(batch.batch)
 cli.add_command(program.program)
+cli.add_command(frida.frida)
+cli.add_command(emu.emu)
+cli.add_command(triage.triage)
 
 
 @cli.command('version')

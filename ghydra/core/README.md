@@ -1,11 +1,11 @@
 # Ghydra Core (`ghydra/core`)
 
 ## Overview
-Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py`) covering analysis, BSim comparison, evidence, fleet, missions, runbooks, taint, tasks, and telemetry.
+Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py`) covering analysis, BSim comparison, evidence, fleet, missions, runbooks, taint, tasks, telemetry, Frida tracing/diffing, micro-emulator validation/decoding, and deep triage normalization.
 
 ## Interface
 <details>
-<summary>Expand interface (75 items)</summary>
+<summary>Expand interface (95 items)</summary>
 
 - [ghydra/core/bsim_compare.py:BSimComparisonError] Exception (ValueError subclass) with `.code` (default 'BSIM_COMPARISON_INVALID')
 - [ghydra/core/bsim_compare.py:compare_match] compare_match(selection, target, reference) -> Dict[str, Any] non-mutating BSim comparison report
@@ -45,6 +45,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/ida_sync.py:safe_function_slug] safe_function_slug(name: str, addr: str = "", max_len: int = MAX_EXPORT_STEM_LEN) -> str sanitizing and bounding filename stems
 - [ghydra/core/ida_sync.py:allocate_unique_slug] allocate_unique_slug(name: str, addr: str, seen_slugs: set, max_len: int = MAX_EXPORT_STEM_LEN) -> str allocating case-insensitively unique bounded stems
 - [ghydra/core/ida_sync.py:parse_ea] parse_ea(value: Any) -> Optional[int]
+- [ghydra/core/ida_sync.py:is_valid_md5] is_valid_md5(value: Any) -> str validating 32-hex non-zero MD5 digests
 - [ghydra/core/ida_sync.py:normalize_binary_path] normalize_binary_path(path: Any) -> str cross-platform executable path normalizer
 - [ghydra/core/ida_sync.py:format_endpoint_url] format_endpoint_url(host: str, port: int, *, scheme: str = "http", path: str = "/mcp") -> str building URLs with bracketed IPv6 literals
 - [ghydra/core/ida_sync.py:verify_binary_identity] verify_binary_identity(ghidra_info, ida_metadata, ida_health=None) -> Dict[str, Any] validates MD5/SHA-256 or full normalized paths
@@ -56,6 +57,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/ida_sync.py:cursor_incomplete] cursor_incomplete(payload, current_offset) -> bool detects cancelled, done=False, or stalled pagination cursors
 - [ghydra/core/ida_sync.py:disasm_comment_hydration_incomplete] disasm_comment_hydration_incomplete(payload) -> bool rejects truncated, error, cancelled, or empty disasm hydration replies
 - [ghydra/core/ida_sync.py:normalize_page_payload] normalize_page_payload(payload, *, item_key='data') -> Dict[str, Any] normalizes direct-page, list-of-pages, result-wrapped, and flat row payloads
+- [ghydra/core/ida_sync.py:export_session_matches] export_session_matches(state, *, idb_path="", image_base=None) -> bool scoping export reuse to active IDB path and image base (including custom address space)
 - [ghydra/core/ida_sync.py:export_covers] export_covers(state, functions, *, max_functions=None, include_disasm=False) -> bool checks export cache coverage
 - [ghydra/core/ida_sync.py:select_filtered_functions] select_filtered_functions(candidates, wanted, limit) -> List[Dict[str, Any]] resolves exact targets before unambiguous case-insensitive fallbacks
 - [ghydra/core/ida_sync.py:resolve_export_record] resolve_export_record(records, query) -> Tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]] resolves exact names/addresses before unambiguous case-insensitive fallbacks
@@ -82,6 +84,25 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/telemetry.py:filter_recent] filter_recent(entries: List[Dict[str, Any]], days: int, now: Optional[float] = None) -> List[Dict[str, Any]]
 - [ghydra/core/telemetry.py:recommendations] recommendations(entries: List[Dict[str, Any]]) -> List[str]
 - [ghydra/core/telemetry.py:summarize] summarize(entries: List[Dict[str, Any]], days: int = 7, path: str = "") -> Dict[str, Any]
+- [ghydra/core/frida_trace.py:MAX_CAPTURE_EVENTS] Constants MAX_CAPTURE_EVENTS (5000), MAX_HOOKS (64), MAX_DURATION_SEC (120.0), VALID_ARG_TYPES
+- [ghydra/core/frida_trace.py:validate_capture_id] validate_capture_id(capture_id: str) -> str, capture_digest(target: str, scenario: str = '') -> str, parse_frida_ea(value: Any) -> Optional[int]
+- [ghydra/core/frida_trace.py:normalize_hook_specs] normalize_hook_specs(...) -> List[Dict[str, Any]]
+- [ghydra/core/frida_trace.py:build_capture_agent_js] build_capture_agent_js(...) -> str generating instrumented Frida hook/Stalker JS agent
+- [ghydra/core/frida_trace.py:summarize_capture] summarize_capture(capture: Dict[str, Any]) -> Dict[str, Any]
+- [ghydra/core/frida_trace.py:compare_process_captures] compare_process_captures(capture_a, capture_b) -> Dict[str, Any]
+- [ghydra/core/frida_trace.py:correlate_capture_with_static] correlate_capture_with_static(...) -> Dict[str, Any]
+- [ghydra/core/emu_core.py:MAX_EMU_STEPS] Constants MAX_EMU_STEPS (100_000), MAX_EMU_TIMEOUT_SEC (10.0), MAX_EMU_CODE_BYTES (1_048_576), SUPPORTED_ARCHS
+- [ghydra/core/emu_core.py:parse_emu_ea] parse_emu_ea(value: Any) -> Optional[int]
+- [ghydra/core/emu_core.py:normalize_arch] normalize_arch(raw_arch: str) -> Dict[str, Any]
+- [ghydra/core/emu_core.py:calling_convention_for] calling_convention_for(arch: str, os_hint: str = '') -> Dict[str, Any]
+- [ghydra/core/emu_core.py:validate_emu_request] validate_emu_request(...) -> Dict[str, Any]
+- [ghydra/core/emu_core.py:extract_readable_strings] extract_readable_strings(...) -> List[Dict[str, Any]]
+- [ghydra/core/emu_core.py:summarize_emu_result] summarize_emu_result(result: Dict[str, Any]) -> Dict[str, Any]
+- [ghydra/core/deep_triage.py:MAX_TRIAGE_ITEMS] Constants MAX_TRIAGE_ITEMS (500), MAX_EXTRACT_FILES (2000), DEFAULT_TRIAGE_TIMEOUT (120.0), MAX_TRIAGE_TIMEOUT (600.0)
+- [ghydra/core/deep_triage.py:is_safe_relative_entry] is_safe_relative_entry(rel: Any) -> bool and sniff_executable_format(head_bytes: bytes) -> str
+- [ghydra/core/deep_triage.py:parse_basic_binary_header] parse_basic_binary_header(head_bytes: bytes, file_size: int = 0) -> Dict[str, Any] and normalize_lief_layout(raw: Dict[str, Any]) -> Dict[str, Any]
+- [ghydra/core/deep_triage.py:normalize_capa_report] normalize_capa_report(raw: Any, *, max_items: int = 200) -> Dict[str, Any] and normalize_floss_report(raw: Any, *, max_strings: int = 500) -> Dict[str, Any]
+- [ghydra/core/deep_triage.py:classify_extracted_tree] classify_extracted_tree(entries: List[Dict[str, Any]], *, max_files: int = 2000) -> Dict[str, Any]
 
 </details>
 
@@ -106,8 +127,8 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/hints.py:parse_goal] Performs case-insensitive first-match regex extraction per key in HINT_PATTERNS without raising on None/non-string inputs
 - [ghydra/core/ida_sync.py:plan_sync] Aligns Ghidra and IDA functions by RVA (address - base), skips external/overlay/non-image spaces and colliding RVAs via parse_ea_with_space(), validates direction in SYNC_DIRECTIONS and numeric base addresses, skips generic source placeholders, optionally syncs C signatures when include_signatures=True, records non-generic destination mismatches and unhydrated destination annotations (when overwrite_named=False) as conflicts without planning writes, and never performs I/O
 - [ghydra/core/ida_sync.py:export_covers] Requires c_complete not be False, requires include_disasm coverage when requested, checks exact case-sensitive name or address subset inclusion when filtered, and checks complete flag or (max_functions >= requested limit and functions >= requested limit) when unfiltered
-- [ghydra/core/ida_sync.py:verify_binary_identity] Compares valid non-zero MD5/SHA-256 first and otherwise compares full normalized absolute paths (no bare filename fallback) via normalize_binary_path(), rejecting mismatches with IDA_NOT_SAME_BINARY
-- [ghydra/core/ida_sync.py:tally_ida_mutations] Counts actual per-item error/ok entries and reconciles summary.ok/summary.failed (preserving ok=0); when truncated=True, unverified outcomes are treated as failed rather than assuming full-batch success on RPC 200
+- [ghydra/core/ida_sync.py:verify_binary_identity] Compares valid non-zero MD5/SHA-256 first and otherwise compares full normalized absolute paths (no bare filename fallback) via normalize_binary_path(), returning image bases plus base spaces or rejecting mismatches with IDA_NOT_SAME_BINARY
+- [ghydra/core/ida_sync.py:tally_ida_mutations] Counts actual per-item error/ok entries (including nested result.data wrappers) and reconciles summary.ok/summary.failed unconditionally (preserving ok=0); when truncated=True, unverified outcomes are treated as failed rather than assuming full-batch success on RPC 200
 - [ghydra/core/ida_sync.py:disasm_comment_hydration_incomplete,normalize_page_payload] disasm_comment_hydration_incomplete returns True unless payload is a non-truncated, error-free, non-cancelled dict with an explicit comment or non-empty valid lines; normalize_page_payload normalizes page dicts, result wrappers (including error), and flat record lists without double-unwrapping row dicts or mistaking nullable fields for page envelopes
 - [ghydra/core/mission.py:tokens_of] Estimates tokens as max(1, len(text) // 4) so non-None/empty payloads never count as 0 tokens
 - [ghydra/core/mission.py:budget_exhausted] Checks limits strictly in order: calls >= max_calls, tokens >= max_tokens, then elapsed >= max_seconds (when max_seconds is not None)

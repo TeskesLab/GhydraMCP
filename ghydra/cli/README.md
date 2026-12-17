@@ -1,16 +1,16 @@
 # Ghydra CLI (`ghydra/cli`)
 
 ## Overview
-Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg, IDA Pro MCP, Kuna, sessions, and local workflows.
+Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg, IDA Pro MCP, Kuna, Frida, micro-emulator, deep triage, sessions, and local workflows.
 
 ## Interface
 <details>
-<summary>Expand interface (107 items)</summary>
+<summary>Expand interface (110 items)</summary>
 
 - Lazy CLI export `__all__ = ["cli"]` and `__getattr__(name)` returning `.main.cli` [ghydra/cli/__init__.py:__getattr__]
 - Module entry point `python -m ghydra.cli` invoking `cli()` when `__name__ == "__main__"` [ghydra/cli/__main__.py:cli]
 - Root Click group `GhydraCLI(click.Group)` and `cli(ctx, host, port, output_json, dry_run, no_color, verbose)` with `--host`/`-h` (`GHYDRA_HOST`), `--port`/`-p` (`GHYDRA_PORT`), `--json` (`GHYDRA_JSON`), `--dry-run`, `--no-color`, `--verbose`/`-v`, `--version` [ghydra/cli/main.py:GhydraCLI], [ghydra/cli/main.py:cli]
-- `version` subcommand `version_cmd()` and 45 registered subcommands/groups on `cli` (`instances`, `functions`, `memory`, `data`, `structs`, `xrefs`, `scalars`, `scripts`, `analysis`, `ui`, `comments`, `project`, `classes`, `symbols`, `segments`, `namespaces`, `variables`, `datatypes`, `raw_image`, `kuna`, `x64dbg`, `ida`, `headless`, `report`, `doctor`, `evidence`, `session`, `inspect`, `stats`, `assert`, `audit`, `runbook`, `mission`, `cache`, `fleet`, `bsim`, `twin`, `mcp_config`, `target_group`, `inspect_address`, `connections`, `repositories`, `search`, `batch`, `program`) [ghydra/cli/main.py:version_cmd], [ghydra/cli/main.py:cli]
+- `version` subcommand `version_cmd()` and 48 registered subcommands/groups on `cli` (`instances`, `functions`, `memory`, `data`, `structs`, `xrefs`, `scalars`, `scripts`, `analysis`, `ui`, `comments`, `project`, `classes`, `symbols`, `segments`, `namespaces`, `variables`, `datatypes`, `raw_image`, `kuna`, `x64dbg`, `ida`, `frida`, `emu`, `triage`, `headless`, `report`, `doctor`, `evidence`, `session`, `inspect`, `stats`, `assert`, `audit`, `runbook`, `mission`, `cache`, `fleet`, `bsim`, `twin`, `mcp_config`, `target_group`, `inspect_address`, `connections`, `repositories`, `search`, `batch`, `program`) [ghydra/cli/main.py:version_cmd], [ghydra/cli/main.py:cli]
 - `analysis` Click group with subcommands: `run` (`POST analysis/run`), `get-callgraph` (`GET analysis/callgraph`), `trace-call-path` (`GET analysis/call-path`), `callers` (`GET analysis/callers/{address}`), `callees` (`GET analysis/callees/{address}`), `overview` (`GET program`, `segments`, `symbols/imports`), `get-dataflow` (`GET analysis/dataflow`), `context-pack` (composes `program`, `functions/*`, `analysis/*`, `inspect/address/*`, `xrefs`, `segments`, `symbols/imports`), `status` (`GET analysis/status`), `capabilities-summary` (`GET program`, `symbols/imports`, `strings`), `diff` (two-instance snapshot diff via `GhydraHTTPClient`), `taint` (`find_hypotheses`) [ghydra/cli/analysis.py:analysis], [ghydra/cli/analysis.py:run_analysis], [ghydra/cli/analysis.py:get_callgraph], [ghydra/cli/analysis.py:trace_call_path], [ghydra/cli/analysis.py:callers], [ghydra/cli/analysis.py:callees], [ghydra/cli/analysis.py:overview], [ghydra/cli/analysis.py:get_dataflow], [ghydra/cli/analysis.py:context_pack], [ghydra/cli/analysis.py:status], [ghydra/cli/analysis.py:capabilities_summary], [ghydra/cli/analysis.py:diff_cmd], [ghydra/cli/analysis.py:taint_cmd]
 - `assert` Click command `assert_cmd` (`--file`/`-f`, `--format`/`-F` in `text|junit|sarif`, `--output`/`-o`) [ghydra/cli/assertions_cmd.py:assert_cmd]
 - `audit` Click command `audit_cmd` (`--path`, `--tail`, `--failures-only`) plus helpers `default_path() -> str` and `read_entries(path: str) -> list` [ghydra/cli/audit.py:audit_cmd], [ghydra/cli/audit.py:default_path], [ghydra/cli/audit.py:read_entries]
@@ -24,12 +24,14 @@ Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg,
 - Click group `data` with subcommands: `list` (`--offset`, `--limit`, `--addr`/`--address`/`-a`, `--name`, `--name-contains`, `--type`), `search` (`name`, `--type`, `--offset`, `--limit`), `list-strings` (`--offset`, `--limit`, `--filter`), `create` (`--address`/`-a`, `--data-type`, `--size`), `rename` (`--address`/`-a`, `--name`), `delete` (`--address`/`-a`), `set-type` (`--address`/`-a`, `--data-type`) [ghydra/cli/data.py:data] [ghydra/cli/data.py:list_data] [ghydra/cli/data.py:search_data] [ghydra/cli/data.py:list_strings] [ghydra/cli/data.py:create_data] [ghydra/cli/data.py:rename_data] [ghydra/cli/data.py:delete_data] [ghydra/cli/data.py:set_type]
 - Click group `datatypes` with subcommands: `list` (`--category`, `--kind`, `--offset`, `--limit`), `search` (`name`, `--offset`, `--limit`), `create-struct` (`--name`, `--category`, `--fields-json`), `create-enum` (`--name`, `--size`, `--category`, `--values-json`), `create-union` (`--name`, `--category`, `--fields-json`) [ghydra/cli/datatypes.py:datatypes] [ghydra/cli/datatypes.py:list_datatypes] [ghydra/cli/datatypes.py:search_datatypes] [ghydra/cli/datatypes.py:create_struct] [ghydra/cli/datatypes.py:create_enum] [ghydra/cli/datatypes.py:create_union]
 - Click command `doctor` (`--host`/`-h` default `127.0.0.1`, `--port`/`-p` int default `8192`, `--ghidra-home`, `--java-home`, `--project-dir`) [ghydra/cli/doctor.py:doctor]
+- Click group `emu` with subcommands `status`, `run`, `function`, `trace-values` [ghydra/cli/emu.py:emu], [ghydra/cli/emu.py:emu_status_cmd], [ghydra/cli/emu.py:emu_run_cmd], [ghydra/cli/emu.py:emu_function_cmd], [ghydra/cli/emu.py:emu_trace_values_cmd]
 - Click group `evidence` with subcommands `add`, `list`, `ledgers`, `export` [ghydra/cli/evidence.py:evidence]
 - Click command `evidence add` (`--kind`/`-k` required Choice `function`/`string`/`xref`/`data`/`note`/`vulnerability`/`custom`, `--address`/`-a`, `--name`/`-n`, `--note`, `--tags`/`-t`, `--source`, `--code`, `--confidence` Choice `high`/`medium`/`low` default `medium`, `--ledger`/`-l` default `default`) [ghydra/cli/evidence.py:add]
 - Click command `evidence list` (`--ledger`/`-l` default `default`, `--kind`/`-k`, `--tag`/`-t`, `--address`/`-a`, `--query`/`-q`) [ghydra/cli/evidence.py:list_findings]
 - Click command `evidence ledgers` [ghydra/cli/evidence.py:ledgers]
 - Click command `evidence export` (`--ledger`/`-l` default `default`, `--output`/`-o`, `--binary`/`-b`) [ghydra/cli/evidence.py:export]
 - Click group `fleet` with subcommands `overview`, `has-function`, `has-import`, `has-string`, `xrefs-to` (all require `--ports`/`-p`) [ghydra/cli/fleet_cmd.py:fleet, ghydra/cli/fleet_cmd.py:_ports_option]
+- Click group `frida` with subcommands `status`, `processes`, `modules`, `capture`, `captures`, `compare`, `correlate`, `dump-memory`, `script` [ghydra/cli/frida.py:frida], [ghydra/cli/frida.py:frida_capture_cmd], [ghydra/cli/frida.py:frida_compare_cmd], [ghydra/cli/frida.py:frida_correlate_cmd]
 - Click command `fleet overview` (`--ports`/`-p`) [ghydra/cli/fleet_cmd.py:overview_cmd]
 - Click command `fleet has-function <NAME>` (`--ports`/`-p`) [ghydra/cli/fleet_cmd.py:has_function_cmd]
 - Click command `fleet has-import <NAME>` (`--ports`/`-p`) [ghydra/cli/fleet_cmd.py:has_import_cmd]
@@ -114,6 +116,7 @@ Click command tree exposing Ghidra REST operations, headless runs, BSim, x64dbg,
 - 'ghydra xrefs find-by-name <name>' (--offset default 0, --limit default 100) — GET xrefs/to-name/{quote(name)} [ghydra/cli/xrefs.py:find_by_name]
 - 'ghydra xrefs to <address>' (--type, --offset default 0, --limit default 100) — GET xrefs with to_addr [ghydra/cli/xrefs.py:xrefs_to]
 - 'ghydra xrefs from <address>' (--type, --offset default 0, --limit default 100) — GET xrefs with from_addr [ghydra/cli/xrefs.py:xrefs_from]
+- Click group `triage` with subcommands `status`, `layout`, `capa`, `floss`, `extract` [ghydra/cli/triage.py:triage], [ghydra/cli/triage.py:status], [ghydra/cli/triage.py:layout], [ghydra/cli/triage.py:capa], [ghydra/cli/triage.py:floss], [ghydra/cli/triage.py:extract]
 
 </details>
 

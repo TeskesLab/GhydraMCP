@@ -611,3 +611,39 @@ class BaseFormatter(ABC):
             Formatted string output
         """
         pass
+
+    @abstractmethod
+    def format_frida(self, data: Dict[str, Any]) -> str:
+        """Format a Frida dynamic instrumentation response.
+
+        Args:
+            data: Result dictionary containing ``kind`` and ``data``
+
+        Returns:
+            Formatted string output
+        """
+        pass
+
+    @abstractmethod
+    def format_emu(self, data: Dict[str, Any]) -> str:
+        """Format a micro-emulator sandbox response.
+
+        Args:
+            data: Result dictionary containing ``kind`` and ``data``
+
+        Returns:
+            Formatted string output
+        """
+        pass
+
+    @abstractmethod
+    def format_triage(self, data: Dict[str, Any]) -> str:
+        """Format a deep binary triage or extraction response.
+
+        Args:
+            data: Result dictionary containing ``kind`` and ``data``
+
+        Returns:
+            Formatted string output
+        """
+        pass

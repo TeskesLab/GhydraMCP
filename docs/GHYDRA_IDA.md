@@ -77,7 +77,11 @@ automatic per-function fallback) and reusing existing complete exports
 automatically unless `--force` is passed. You can also pass `--backend idalib
 --idb <path> --output <dir>` (pointing `GHYDRA_IDA_PYTHON` at an environment with
 `idapro` installed when needed; `ghydra doctor` reports `idalib` readiness even
-when no live server is running).
+when no live server is running). On IDA 9.5+, the `idalib` worker configures a
+per-function Hex-Rays timeout via `ida_hexrays.set_decompiler_timeout` (default
+`30000` ms, overridable via `GHYDRA_IDA_DECOMPILE_TIMEOUT_MS`), and instance
+discovery honors multi-entry `IDAUSR` paths (first non-empty entry) when
+`GHYDRA_IDA_INSTANCES_DIR` is unset.
 
 Export directories are ownership-protected: re-exporting removes only artifacts
 listed by the previous `index.jsonl`, files written by the current attempt, and

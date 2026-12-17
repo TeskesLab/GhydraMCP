@@ -371,6 +371,7 @@ def ida_correlate(
 ):
     """Verify binary identity against Ghidra and compute RVA/imagebase delta."""
     try:
+        ida_helper.require_enabled(ida_helper.resolve_config(_section(ctx)))
         ghidra_info = _ghidra_program_info(ctx)
         client, _ = _client(
             ctx,
@@ -429,6 +430,12 @@ def ida_sync(
 ):
     """Diff or sync function names, comments, and signatures between Ghidra and IDA Pro."""
     try:
+        ida_helper.require_enabled(ida_helper.resolve_config(_section(ctx)))
+        if isinstance(max_functions, bool) or int(max_functions) <= 0:
+            raise ida_helper.IDAError(
+                f"Invalid max_functions {max_functions!r}; expected > 0.",
+                code="IDA_ERROR",
+            )
         ghidra_info = _ghidra_program_info(ctx)
         client, _ = _client(
             ctx,
@@ -544,7 +551,10 @@ def ida_call(
             elif ida_port:
                 preview_endpoint = _preview_url(_host_url(ida_helper.validate_raw_port(ida_port)))
             elif ida_host:
-                eff_port = int(settings.get("port") or 0) or ida_helper.DEFAULT_PORT
+                eff_port = (
+                    ida_helper.validate_raw_port(ida_helper.raw_port_for_validation(_section(ctx)))
+                    or ida_helper.DEFAULT_PORT
+                )
                 preview_endpoint = _preview_url(_host_url(eff_port))
             elif cfg_url:
                 preview_endpoint = _preview_url(cfg_url)
@@ -568,6 +578,8 @@ def ida_call(
         )
         res = client.call_tool(clean_tool, call_args, fetch_full=full, timeout=timeout)
         _emit(ctx, "call", res)
+    except ValueError as exc:
+        _fail(ctx, ida_helper.IDAError(str(exc), code="IDA_ERROR"))
     except ida_helper.IDAError as exc:
         _fail(ctx, exc)
 

@@ -4,7 +4,7 @@ Every error code the plugin and the clients answer with, where it is raised
 and what it means. **Generated** from the source by
 `scripts/gen_errors_doc.py`; a test fails when it drifts.
 
-**180 codes** in 21 families. A code is a contract: a
+**191 codes** in 21 families. A code is a contract: a
 client branches on it, a test asserts it, and
 [GHYDRA_TROUBLESHOOTING.md](GHYDRA_TROUBLESHOOTING.md) explains the ones a
 user meets.
@@ -42,11 +42,11 @@ user meets.
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
 | `BSIM_APPLY_BUSY` | Java | 409 | Finish the active native transaction and prepare again | `src/main/java/eu/starsong/ghidra/service/BSimMatchApplyService.java:149` |
-| `BSIM_APPLY_INVALID` | Python | — | — | `bridge_mcp_hydra.py:19955` |
+| `BSIM_APPLY_INVALID` | Python | — | — | `bridge_mcp_hydra.py:23336` |
 | `BSIM_APPLY_TOKEN` | Java | 409 | Unknown, expired, consumed or mismatched apply token; query and prepare a fresh preview | `src/main/java/eu/starsong/ghidra/service/BSimMatchApplyService.java:389` |
 | `BSIM_BATCH_INVALID` | Java | 400 | (computed) | `src/main/java/eu/starsong/ghidra/resource/BSimResource.java:319` |
 | `BSIM_BELOW_THRESHOLD` | Java | 400 | (computed) | `src/main/java/eu/starsong/ghidra/resource/BSimResource.java:389` |
-| `BSIM_COMPARISON_INVALID` | Python | — | — | `bridge_mcp_hydra.py:19889` |
+| `BSIM_COMPARISON_INVALID` | Python | — | — | `bridge_mcp_hydra.py:23270` |
 | `BSIM_CREATE_FAILED` | Java | 409 | (computed) | `src/main/java/eu/starsong/ghidra/resource/BSimResource.java:401` |
 | `BSIM_DISABLED` | Java | 503 | (computed) | `src/main/java/eu/starsong/ghidra/resource/BSimResource.java:341` |
 | `BSIM_FILTER_INVALID` | Java | 400 | (computed) | `src/main/java/eu/starsong/ghidra/resource/BSimResource.java:329` |
@@ -70,7 +70,7 @@ user meets.
 | `BSIM_REFERENCE_FUNCTION_NOT_FOUND` | Java | 404 | Selected reference function was not found at its exact address | `src/main/java/eu/starsong/ghidra/service/RepositoryService.java:367` |
 | `BSIM_REFERENCE_IDENTITY_MISMATCH` | Java | 409 | Reference executable MD5 does not match the selected match | `src/main/java/eu/starsong/ghidra/service/RepositoryService.java:270` |
 | `BSIM_REFERENCE_SCOPE_MISMATCH` | Java | 403 | Selected repository URL is outside the approved profile | `src/main/java/eu/starsong/ghidra/service/RepositoryService.java:345` |
-| `BSIM_REFERENCE_UNAVAILABLE` | Python | — | — | `bridge_mcp_hydra.py:19905` |
+| `BSIM_REFERENCE_UNAVAILABLE` | Python | — | — | `bridge_mcp_hydra.py:23286` |
 | `BSIM_RENAME_FAILED` | Java | 500 | (computed) | `src/main/java/eu/starsong/ghidra/resource/BSimResource.java:431` |
 | `BSIM_RENAME_REFUSED` | Java | 400 | (computed) | `src/main/java/eu/starsong/ghidra/resource/BSimResource.java:395` |
 | `BSIM_SCAN_FAILED` | Java | 500 | (computed) | `src/main/java/eu/starsong/ghidra/resource/BSimResource.java:419` |
@@ -112,8 +112,8 @@ user meets.
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
 | `EVIDENCE_BAD_ID` | Python | — | — | `ghydra/evidence.py:351` |
-| `EVIDENCE_BAD_KIND` | Python | — | — | `bridge_mcp_hydra.py:17892` |
-| `EVIDENCE_IO` | Python | — | — | `bridge_mcp_hydra.py:17997` |
+| `EVIDENCE_BAD_KIND` | Python | — | — | `bridge_mcp_hydra.py:21273` |
+| `EVIDENCE_IO` | Python | — | — | `bridge_mcp_hydra.py:21378` |
 | `EVIDENCE_NO_FILE` | Python | — | — | `ghydra/evidence.py:247` |
 | `EVIDENCE_NO_LEDGER` | Python | — | — | `ghydra/evidence.py:228` |
 
@@ -123,9 +123,9 @@ user meets.
 
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
-| `FLEET_BAD_PORTS` | Python | — | — | `bridge_mcp_hydra.py:19542` |
-| `FLEET_MISSING_TARGET` | Python | — | — | `bridge_mcp_hydra.py:19549` |
-| `FLEET_UNKNOWN_KIND` | Python | — | — | `bridge_mcp_hydra.py:19490` |
+| `FLEET_BAD_PORTS` | Python | — | — | `bridge_mcp_hydra.py:22923` |
+| `FLEET_MISSING_TARGET` | Python | — | — | `bridge_mcp_hydra.py:22930` |
+| `FLEET_UNKNOWN_KIND` | Python | — | — | `bridge_mcp_hydra.py:22871` |
 
 ## FUNCTION
 
@@ -133,7 +133,7 @@ user meets.
 
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
-| `FUNCTION_NOT_FOUND` | Python | — | — | `bridge_mcp_hydra.py:7319` |
+| `FUNCTION_NOT_FOUND` | Python | — | — | `bridge_mcp_hydra.py:8631` |
 
 ## HEADLESS
 
@@ -143,23 +143,23 @@ user meets.
 | --- | --- | --- | --- | --- |
 | `HEADLESS_ALREADY_RUNNING` | Python | — | — | `ghydra/headless.py:1154` |
 | `HEADLESS_BAD_PORT` | Python | — | — | `ghydra/headless.py:758` |
-| `HEADLESS_BAD_PROJECT_DIR` | Python | — | — | `bridge_mcp_hydra.py:17375` |
-| `HEADLESS_BINARY_CHANGED` | Python | — | — | `bridge_mcp_hydra.py:17464` |
-| `HEADLESS_DIED` | Python | — | — | `bridge_mcp_hydra.py:17446` |
-| `HEADLESS_INVALID_ARGUMENT` | Python | — | — | `bridge_mcp_hydra.py:17314` |
-| `HEADLESS_LAUNCH` | Python | — | — | `bridge_mcp_hydra.py:17395` |
+| `HEADLESS_BAD_PROJECT_DIR` | Python | — | — | `bridge_mcp_hydra.py:20756` |
+| `HEADLESS_BINARY_CHANGED` | Python | — | — | `bridge_mcp_hydra.py:20845` |
+| `HEADLESS_DIED` | Python | — | — | `bridge_mcp_hydra.py:20827` |
+| `HEADLESS_INVALID_ARGUMENT` | Python | — | — | `bridge_mcp_hydra.py:20695` |
+| `HEADLESS_LAUNCH` | Python | — | — | `bridge_mcp_hydra.py:20776` |
 | `HEADLESS_LIMITATION` | Java | — | (computed) | `src/main/java/eu/starsong/ghidra/server/GhydraServer.java:280` |
-| `HEADLESS_NO_FILE` | Python | — | — | `bridge_mcp_hydra.py:17347` |
-| `HEADLESS_NO_GHIDRA` | Python | — | — | `bridge_mcp_hydra.py:17354` |
-| `HEADLESS_NO_JDK` | Python | — | — | `bridge_mcp_hydra.py:17360` |
+| `HEADLESS_NO_FILE` | Python | — | — | `bridge_mcp_hydra.py:20728` |
+| `HEADLESS_NO_GHIDRA` | Python | — | — | `bridge_mcp_hydra.py:20735` |
+| `HEADLESS_NO_JDK` | Python | — | — | `bridge_mcp_hydra.py:20741` |
 | `HEADLESS_NO_LAUNCHER` | Python | — | — | `ghydra/headless.py:220` |
 | `HEADLESS_NO_PORT` | Python | — | — | `ghydra/headless.py:491` |
-| `HEADLESS_NO_RUN` | Python | — | — | `bridge_mcp_hydra.py:17592` |
-| `HEADLESS_PORT_IN_USE` | Python | — | — | `bridge_mcp_hydra.py:17364` |
-| `HEADLESS_PROVENANCE` | Python | — | — | `bridge_mcp_hydra.py:17384` |
-| `HEADLESS_RAW_PROJECT_MISMATCH` | Python | — | — | `bridge_mcp_hydra.py:17398` |
-| `HEADLESS_STOP_REFUSED` | Python | — | — | `bridge_mcp_hydra.py:17602` |
-| `HEADLESS_TIMEOUT` | Python | — | — | `bridge_mcp_hydra.py:17481` |
+| `HEADLESS_NO_RUN` | Python | — | — | `bridge_mcp_hydra.py:20973` |
+| `HEADLESS_PORT_IN_USE` | Python | — | — | `bridge_mcp_hydra.py:20745` |
+| `HEADLESS_PROVENANCE` | Python | — | — | `bridge_mcp_hydra.py:20765` |
+| `HEADLESS_RAW_PROJECT_MISMATCH` | Python | — | — | `bridge_mcp_hydra.py:20779` |
+| `HEADLESS_STOP_REFUSED` | Python | — | — | `bridge_mcp_hydra.py:20983` |
+| `HEADLESS_TIMEOUT` | Python | — | — | `bridge_mcp_hydra.py:20862` |
 
 ## IDA
 
@@ -167,20 +167,20 @@ user meets.
 
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
-| `IDA_AMBIGUOUS_INSTANCE` | Python | — | — | `ghydra/ida.py:2039` |
-| `IDA_BUSY` | Python | — | — | `bridge_mcp_hydra.py:15119` |
-| `IDA_DISABLED` | Python | — | — | `bridge_mcp_hydra.py:12902` |
-| `IDA_ERROR` | Python | — | — | `bridge_mcp_hydra.py:13161` |
-| `IDA_IDB_LOCKED` | Python | — | — | `ghydra/ida.py:3324` |
-| `IDA_MISSING` | Python | — | — | `ghydra/ida.py:217` |
-| `IDA_NOT_FOUND` | Python | — | — | `bridge_mcp_hydra.py:15078` |
-| `IDA_NOT_SAME_BINARY` | Python | — | — | `ghydra/ida.py:2046` |
-| `IDA_NO_HEXRAYS` | Python | — | — | `ghydra/ida.py:67` |
-| `IDA_REMOTE_REFUSED` | Python | — | — | `ghydra/ida.py:255` |
-| `IDA_TIMEOUT` | Python | — | — | `ghydra/ida.py:826` |
-| `IDA_TRUNCATED` | Python | — | — | `ghydra/ida.py:913` |
-| `IDA_UNCERTAIN` | Python | — | — | `ghydra/ida.py:841` |
-| `IDA_UNSAFE_REFUSED` | Python | — | — | `ghydra/ida.py:271` |
+| `IDA_AMBIGUOUS_INSTANCE` | Python | — | — | `ghydra/ida.py:2180` |
+| `IDA_BUSY` | Python | — | — | `bridge_mcp_hydra.py:16641` |
+| `IDA_DISABLED` | Python | — | — | `bridge_mcp_hydra.py:14312` |
+| `IDA_ERROR` | Python | — | — | `bridge_mcp_hydra.py:14580` |
+| `IDA_IDB_LOCKED` | Python | — | — | `ghydra/ida.py:3541` |
+| `IDA_MISSING` | Python | — | — | `ghydra/ida.py:245` |
+| `IDA_NOT_FOUND` | Python | — | — | `bridge_mcp_hydra.py:16587` |
+| `IDA_NOT_SAME_BINARY` | Python | — | — | `ghydra/ida.py:2187` |
+| `IDA_NO_HEXRAYS` | Python | — | — | `ghydra/ida.py:95` |
+| `IDA_REMOTE_REFUSED` | Python | — | — | `ghydra/ida.py:283` |
+| `IDA_TIMEOUT` | Python | — | — | `ghydra/ida.py:916` |
+| `IDA_TRUNCATED` | Python | — | — | `ghydra/ida.py:1005` |
+| `IDA_UNCERTAIN` | Python | — | — | `ghydra/ida.py:931` |
+| `IDA_UNSAFE_REFUSED` | Python | — | — | `ghydra/ida.py:299` |
 
 ## KUNA
 
@@ -188,16 +188,16 @@ user meets.
 
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
-| `KUNA_BAD_ARTIFACT` | Python | — | — | `bridge_mcp_hydra.py:10779` |
+| `KUNA_BAD_ARTIFACT` | Python | — | — | `bridge_mcp_hydra.py:12091` |
 | `KUNA_DISABLED` | Python | — | — | `bridge_mcp_hydra.py:372` |
 | `KUNA_FAILED` | Python | — | — | `bridge_mcp_hydra.py:464` |
-| `KUNA_IO` | Python | — | — | `bridge_mcp_hydra.py:10550` |
-| `KUNA_LAUNCH` | Python | — | — | `bridge_mcp_hydra.py:10608` |
+| `KUNA_IO` | Python | — | — | `bridge_mcp_hydra.py:11862` |
+| `KUNA_LAUNCH` | Python | — | — | `bridge_mcp_hydra.py:11920` |
 | `KUNA_MISSING` | Python | — | — | `ghydra/kuna.py:131` |
-| `KUNA_NO_DIR` | Python | — | — | `bridge_mcp_hydra.py:10712` |
+| `KUNA_NO_DIR` | Python | — | — | `bridge_mcp_hydra.py:12024` |
 | `KUNA_NO_FILE` | Python | — | — | `bridge_mcp_hydra.py:383` |
-| `KUNA_NO_FUNCTION` | Python | — | — | `bridge_mcp_hydra.py:10804` |
-| `KUNA_NO_INDEX` | Python | — | — | `bridge_mcp_hydra.py:10755` |
+| `KUNA_NO_FUNCTION` | Python | — | — | `bridge_mcp_hydra.py:12116` |
+| `KUNA_NO_INDEX` | Python | — | — | `bridge_mcp_hydra.py:12067` |
 | `KUNA_NO_JSON` | Python | — | — | `bridge_mcp_hydra.py:454` |
 | `KUNA_TIMEOUT` | Python | — | — | `ghydra/kuna.py:166` |
 | `KUNA_TOO_LARGE` | Python | — | — | `bridge_mcp_hydra.py:460` |
@@ -208,7 +208,7 @@ user meets.
 
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
-| `MISSION_IO` | Python | — | — | `bridge_mcp_hydra.py:19129` |
+| `MISSION_IO` | Python | — | — | `bridge_mcp_hydra.py:22510` |
 
 ## REPORT
 
@@ -216,9 +216,9 @@ user meets.
 
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
-| `REPORT_NO_FILE` | Python | — | — | `ghydra/report.py:895` |
-| `REPORT_NO_INSTANCE` | Python | — | — | `ghydra/report.py:942` |
-| `REPORT_WRONG_BINARY` | Python | — | — | `ghydra/report.py:909` |
+| `REPORT_NO_FILE` | Python | — | — | `ghydra/report.py:917` |
+| `REPORT_NO_INSTANCE` | Python | — | — | `ghydra/report.py:964` |
+| `REPORT_WRONG_BINARY` | Python | — | — | `ghydra/report.py:931` |
 
 ## REPOSITORY
 
@@ -239,9 +239,9 @@ user meets.
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
 | `RUNBOOK_BAD_ENTRY` | Python | — | — | `ghydra/runbook.py:34` |
-| `RUNBOOK_BAD_FILE` | Python | — | — | `bridge_mcp_hydra.py:18595` |
-| `RUNBOOK_BAD_STEPS` | Python | — | — | `bridge_mcp_hydra.py:18561` |
-| `RUNBOOK_IO` | Python | — | — | `bridge_mcp_hydra.py:18568` |
+| `RUNBOOK_BAD_FILE` | Python | — | — | `bridge_mcp_hydra.py:21976` |
+| `RUNBOOK_BAD_STEPS` | Python | — | — | `bridge_mcp_hydra.py:21942` |
+| `RUNBOOK_IO` | Python | — | — | `bridge_mcp_hydra.py:21949` |
 
 ## SCRIPTS
 
@@ -257,10 +257,10 @@ user meets.
 
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
-| `SESSION_ALREADY` | Python | — | — | `bridge_mcp_hydra.py:18129` |
+| `SESSION_ALREADY` | Python | — | — | `bridge_mcp_hydra.py:21510` |
 | `SESSION_BAD_NAME` | Python | — | — | `ghydra/sessions.py:162` |
-| `SESSION_NOT_RUNNING` | Python | — | — | `bridge_mcp_hydra.py:17588` |
-| `SESSION_NO_SUCH` | Python | — | — | `bridge_mcp_hydra.py:18219` |
+| `SESSION_NOT_RUNNING` | Python | — | — | `bridge_mcp_hydra.py:20969` |
+| `SESSION_NO_SUCH` | Python | — | — | `bridge_mcp_hydra.py:21600` |
 
 ## TASK
 
@@ -268,7 +268,7 @@ user meets.
 
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
-| `TASK_NOT_FOUND` | Python | — | — | `bridge_mcp_hydra.py:18258` |
+| `TASK_NOT_FOUND` | Python | — | — | `bridge_mcp_hydra.py:21639` |
 
 ## TOOL
 
@@ -276,9 +276,9 @@ user meets.
 
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
-| `TOOL_GROUP_CORE` | Python | — | — | `bridge_mcp_hydra.py:20469` |
-| `TOOL_GROUP_UNAVAILABLE` | Python | — | — | `bridge_mcp_hydra.py:20319` |
-| `TOOL_GROUP_UNKNOWN` | Python | — | — | `bridge_mcp_hydra.py:20311` |
+| `TOOL_GROUP_CORE` | Python | — | — | `bridge_mcp_hydra.py:23853` |
+| `TOOL_GROUP_UNAVAILABLE` | Python | — | — | `bridge_mcp_hydra.py:23703` |
+| `TOOL_GROUP_UNKNOWN` | Python | — | — | `bridge_mcp_hydra.py:23695` |
 
 ## X64DBG
 
@@ -286,9 +286,9 @@ user meets.
 
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
-| `X64DBG_BAD_ARGS` | Python | — | — | `bridge_mcp_hydra.py:11928` |
+| `X64DBG_BAD_ARGS` | Python | — | — | `bridge_mcp_hydra.py:13240` |
 | `X64DBG_DISABLED` | Python | — | — | `ghydra/gateway.py:98` |
-| `X64DBG_ERROR` | Python | — | — | `bridge_mcp_hydra.py:11968` |
+| `X64DBG_ERROR` | Python | — | — | `bridge_mcp_hydra.py:13280` |
 | `X64DBG_MISSING` | Python | — | — | `ghydra/x64dbg.py:374` |
 | `X64DBG_NO_FILE` | Python | — | — | `ghydra/x64dbg.py:857` |
 | `X64DBG_NO_MATCH` | Python | — | — | `ghydra/x64dbg.py:904` |
@@ -298,7 +298,7 @@ user meets.
 
 ## Generic — the shape every client branches on
 
-`41` code(s): `AUTH_TOKEN_REQUIRED`, `BAD_REQUEST`, `CONNECTIONS_DISABLED`, `DECOMPILE_FAILED`, `INCOMPATIBLE_GHIDRA_BUILD`, `INSTANCE_NOT_FOUND`, `INTERNAL_ERROR`, `INVALID_BASE64`, `INVALID_DIMENSIONS`, `INVALID_HEX`, `INVALID_JSON`, `INVALID_OPERATIONS`, `INVALID_RESPONSE`, `INVALID_TARGETS`, `LAUNCHER_INVALID_ARGUMENT`, `LAUNCHER_NO_GHIDRA`, `LAUNCHER_NO_JDK`, `LAUNCHER_NO_UTILITY`, `MISSING_PARAMETER`, `NON_JSON_RESPONSE`, `NO_PROGRAM_LOADED`, `NO_PROJECT_OPEN`, `ORIGIN_NOT_ALLOWED`, `READ_ONLY_MODE`, `REQUEST_TIMEOUT`, `SAVE_FAILED`, `SHUTDOWN_DISABLED`, `TAINT_READ_FAILED`, `TARGET_BAD_ADDRESS`, `TARGET_NOT_FOUND`, `TARGET_NOT_IN_IMAGE`, `TARGET_NOT_LOADED`, `TARGET_NOT_SAME_BINARY`, `TARGET_NO_CODE`, `TARGET_NO_PROGRAM`, `TRANSACTION_FAILED`, `TRIAGE_ERROR`, `TRIAGE_NO_FILE`, `UNEXPECTED_ERROR`, `UNSAVED_CHANGES`, `WORKER_STOPPING`
+`52` code(s): `AUTH_TOKEN_REQUIRED`, `BAD_REQUEST`, `CONNECTIONS_DISABLED`, `DECOMPILE_FAILED`, `EMU_DISABLED`, `EMU_ERROR`, `EMU_INVALID_INPUT`, `EMU_MISSING`, `EMU_UNSUPPORTED_ARCH`, `FRIDA_DISABLED`, `FRIDA_ERROR`, `FRIDA_MISSING`, `FRIDA_NOT_FOUND`, `FRIDA_REMOTE_REFUSED`, `FRIDA_SCRIPT_REFUSED`, `INCOMPATIBLE_GHIDRA_BUILD`, `INSTANCE_NOT_FOUND`, `INTERNAL_ERROR`, `INVALID_BASE64`, `INVALID_DIMENSIONS`, `INVALID_HEX`, `INVALID_JSON`, `INVALID_OPERATIONS`, `INVALID_RESPONSE`, `INVALID_TARGETS`, `LAUNCHER_INVALID_ARGUMENT`, `LAUNCHER_NO_GHIDRA`, `LAUNCHER_NO_JDK`, `LAUNCHER_NO_UTILITY`, `MISSING_PARAMETER`, `NON_JSON_RESPONSE`, `NO_PROGRAM_LOADED`, `NO_PROJECT_OPEN`, `ORIGIN_NOT_ALLOWED`, `READ_ONLY_MODE`, `REQUEST_TIMEOUT`, `SAVE_FAILED`, `SHUTDOWN_DISABLED`, `TAINT_READ_FAILED`, `TARGET_BAD_ADDRESS`, `TARGET_NOT_FOUND`, `TARGET_NOT_IN_IMAGE`, `TARGET_NOT_LOADED`, `TARGET_NOT_SAME_BINARY`, `TARGET_NO_CODE`, `TARGET_NO_PROGRAM`, `TRANSACTION_FAILED`, `TRIAGE_ERROR`, `TRIAGE_NO_FILE`, `UNEXPECTED_ERROR`, `UNSAVED_CHANGES`, `WORKER_STOPPING`
 
 | Code | Side | Status | Says | Raised at |
 | --- | --- | --- | --- | --- |
@@ -306,21 +306,32 @@ user meets.
 | `BAD_REQUEST` | Java | — | (computed) | `src/main/java/eu/starsong/ghidra/server/GhydraServer.java:300` |
 | `CONNECTIONS_DISABLED` | Java | 503 | This instance has no worker connection profiles configured. | `src/main/java/eu/starsong/ghidra/connection/ConnectionProfiles.java:76` |
 | `DECOMPILE_FAILED` | Java | 422 | (computed) | `src/main/java/eu/starsong/ghidra/resource/FunctionResource.java:309` |
+| `EMU_DISABLED` | Python | — | — | `ghydra/emu.py:74` |
+| `EMU_ERROR` | Python | — | — | `ghydra/emu.py:218` |
+| `EMU_INVALID_INPUT` | Python | — | — | `ghydra/emu.py:285` |
+| `EMU_MISSING` | Python | — | — | `ghydra/emu.py:105` |
+| `EMU_UNSUPPORTED_ARCH` | Python | — | — | `ghydra/emu.py:131` |
+| `FRIDA_DISABLED` | Python | — | — | `ghydra/frida.py:87` |
+| `FRIDA_ERROR` | Python | — | — | `bridge_mcp_hydra.py:17146` |
+| `FRIDA_MISSING` | Python | — | — | `ghydra/frida.py:111` |
+| `FRIDA_NOT_FOUND` | Python | — | — | `ghydra/frida.py:458` |
+| `FRIDA_REMOTE_REFUSED` | Python | — | — | `ghydra/frida.py:177` |
+| `FRIDA_SCRIPT_REFUSED` | Python | — | — | `ghydra/frida.py:634` |
 | `INCOMPATIBLE_GHIDRA_BUILD` | Java | — | (computed) | `src/main/java/eu/starsong/ghidra/server/GhydraServer.java:321` |
-| `INSTANCE_NOT_FOUND` | Python | — | — | `bridge_mcp_hydra.py:7835` |
+| `INSTANCE_NOT_FOUND` | Python | — | — | `bridge_mcp_hydra.py:9147` |
 | `INTERNAL_ERROR` | Java | — | The credential worker could not complete this request. | `src/main/java/eu/starsong/ghidra/middleware/ErrorHandler.java:27` |
-| `INVALID_BASE64` | Python | — | — | `bridge_mcp_hydra.py:8989` |
-| `INVALID_DIMENSIONS` | Python | — | — | `bridge_mcp_hydra.py:16509` |
-| `INVALID_HEX` | Python | — | — | `bridge_mcp_hydra.py:8999` |
+| `INVALID_BASE64` | Python | — | — | `bridge_mcp_hydra.py:10301` |
+| `INVALID_DIMENSIONS` | Python | — | — | `bridge_mcp_hydra.py:19890` |
+| `INVALID_HEX` | Python | — | — | `bridge_mcp_hydra.py:10311` |
 | `INVALID_JSON` | Java | — | (computed) | `src/main/java/eu/starsong/ghidra/server/GhydraServer.java:308` |
-| `INVALID_OPERATIONS` | Python | — | — | `bridge_mcp_hydra.py:10095` |
-| `INVALID_RESPONSE` | Python | — | — | `bridge_mcp_hydra.py:7162` |
-| `INVALID_TARGETS` | Python | — | — | `bridge_mcp_hydra.py:8206` |
+| `INVALID_OPERATIONS` | Python | — | — | `bridge_mcp_hydra.py:11407` |
+| `INVALID_RESPONSE` | Python | — | — | `bridge_mcp_hydra.py:8474` |
+| `INVALID_TARGETS` | Python | — | — | `bridge_mcp_hydra.py:9518` |
 | `LAUNCHER_INVALID_ARGUMENT` | Python | — | — | `ghydra/launcher.py:468` |
 | `LAUNCHER_NO_GHIDRA` | Python | — | — | `ghydra/launcher.py:127` |
 | `LAUNCHER_NO_JDK` | Python | — | — | `ghydra/launcher.py:341` |
 | `LAUNCHER_NO_UTILITY` | Python | — | — | `ghydra/launcher.py:483` |
-| `MISSING_PARAMETER` | Python | — | — | `bridge_mcp_hydra.py:7300` |
+| `MISSING_PARAMETER` | Python | — | — | `bridge_mcp_hydra.py:8612` |
 | `NON_JSON_RESPONSE` | Python | — | — | `bridge_mcp_hydra.py:1100` |
 | `NO_PROGRAM_LOADED` | Java | — | (computed) | `src/main/java/eu/starsong/ghidra/server/GhydraServer.java:250` |
 | `NO_PROJECT_OPEN` | Java | — | (computed) | `src/main/java/eu/starsong/ghidra/server/GhydraServer.java:255` |
@@ -330,16 +341,16 @@ user meets.
 | `SAVE_FAILED` | Java | 500 | Save before shutdown failed (not shutting down): | `src/main/java/eu/starsong/ghidra/resource/DevResource.java:84` |
 | `SHUTDOWN_DISABLED` | Java | 403 | Dev shutdown is disabled. Start Ghidra with -D | `src/main/java/eu/starsong/ghidra/resource/DevResource.java:67` |
 | `TAINT_READ_FAILED` | Python | — | — | `ghydra/taint.py:45` |
-| `TARGET_BAD_ADDRESS` | Python | — | — | `ghydra/target.py:281` |
-| `TARGET_NOT_FOUND` | Python | — | — | `ghydra/target.py:279` |
-| `TARGET_NOT_IN_IMAGE` | Python | — | — | `ghydra/target.py:285` |
-| `TARGET_NOT_LOADED` | Python | — | — | `ghydra/target.py:278` |
-| `TARGET_NOT_SAME_BINARY` | Python | — | — | `ghydra/target.py:280` |
-| `TARGET_NO_CODE` | Python | — | — | `ghydra/target.py:286` |
-| `TARGET_NO_PROGRAM` | Python | — | — | `ghydra/target.py:277` |
+| `TARGET_BAD_ADDRESS` | Python | — | — | `ghydra/target.py:288` |
+| `TARGET_NOT_FOUND` | Python | — | — | `ghydra/target.py:286` |
+| `TARGET_NOT_IN_IMAGE` | Python | — | — | `ghydra/target.py:292` |
+| `TARGET_NOT_LOADED` | Python | — | — | `ghydra/target.py:285` |
+| `TARGET_NOT_SAME_BINARY` | Python | — | — | `ghydra/target.py:287` |
+| `TARGET_NO_CODE` | Python | — | — | `ghydra/target.py:293` |
+| `TARGET_NO_PROGRAM` | Python | — | — | `ghydra/target.py:284` |
 | `TRANSACTION_FAILED` | Java | — | (computed) | `src/main/java/eu/starsong/ghidra/server/GhydraServer.java:293` |
-| `TRIAGE_ERROR` | Python | — | — | `bridge_mcp_hydra.py:16810` |
-| `TRIAGE_NO_FILE` | Python | — | — | `bridge_mcp_hydra.py:16804` |
+| `TRIAGE_ERROR` | Python | — | — | `bridge_mcp_hydra.py:20191` |
+| `TRIAGE_NO_FILE` | Python | — | — | `bridge_mcp_hydra.py:20185` |
 | `UNEXPECTED_ERROR` | Python | — | — | `bridge_mcp_hydra.py:1151` |
 | `UNSAVED_CHANGES` | Java | 409 | Refusing to shut down: | `src/main/java/eu/starsong/ghidra/resource/DevResource.java:92` |
 | `WORKER_STOPPING` | Java | 503 | The worker is checking shutdown safety. | `src/main/java/eu/starsong/ghidra/server/GhydraServer.java:220` |

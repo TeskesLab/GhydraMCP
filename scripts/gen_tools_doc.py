@@ -238,7 +238,8 @@ def _groups() -> dict:
 
 
 GROUP_ORDER = ("core", "functions", "data", "types", "scripts", "headless",
-               "kuna", "x64dbg", "ida", "runbook", "fleet")
+               "kuna", "x64dbg", "ida", "frida", "emu", "triage",
+               "runbook", "fleet")
 GROUP_TITLE = {
     "core": "Core — instance, project, program, evidence, sessions, tasks, tools",
     "functions": "Functions, analysis and signatures",
@@ -249,6 +250,9 @@ GROUP_TITLE = {
     "kuna": "Kuna (local)",
     "x64dbg": "x64dbg (local)",
     "ida": "IDA Pro (local)",
+    "frida": "Frida (local)",
+    "emu": "Micro-Emulator (local)",
+    "triage": "Deep Triage (local)",
     "runbook": "Runbooks",
     "fleet": "Fleet",
 }
@@ -271,7 +275,8 @@ def render(tools: list) -> str:
         "and it is documented once in [GHYDRA_CLI.md](GHYDRA_CLI.md).",
         "",
         "A tool marked `composed` does not map to one endpoint: it gathers several",
-        "answers into one. The local integrations (`kuna_*`, `x64dbg_*`, `ida_*`) have no HTTP",
+        "answers into one. The local integrations (`kuna_*`, `x64dbg_*`, `ida_*`, "
+        "`frida_*`, `emu_*`, `triage_*`) have no HTTP",
         "route at all.",
         "",
     ]

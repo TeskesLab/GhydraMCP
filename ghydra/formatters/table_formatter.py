@@ -2018,7 +2018,10 @@ class TableFormatter(BaseFormatter):
             cursor = payload.get("cursor")
             if not isinstance(cursor, dict) and isinstance(asm_root.get("cursor"), dict):
                 cursor = asm_root.get("cursor")
-            incomplete = isinstance(cursor, dict) and cursor.get("done") is False and nxt is None and not cancelled
+            done_false = isinstance(cursor, dict) and cursor.get("done") is False
+            done_true = isinstance(cursor, dict) and cursor.get("done") is True
+            more = isinstance(cursor, dict) and cursor.get("more") is True
+            incomplete = (done_false or (more and not done_true)) and nxt is None and not cancelled
             out_banners: list[str] = []
             if nxt is not None:
                 out_banners.append(f"[dim]Next offset: {escape(str(nxt))} (re-run with --offset {escape(str(nxt))})[/dim]")
@@ -2137,12 +2140,13 @@ class TableFormatter(BaseFormatter):
             addr = payload.get("addr", "?")
             lines_meta = payload.get("lines")
             nxt, cancelled = _next_cursor()
+            incomplete = core_ida_sync.cursor_incomplete(payload, 0)
             header = f"[cyan]Hex-Rays decompilation:[/cyan] {escape(str(addr))}"
             if lines_meta is not None:
                 header += f"  [dim]({escape(str(lines_meta))} lines)[/dim]"
             if payload.get("truncated"):
                 header += "  [yellow](truncated)[/yellow]"
-            elif nxt is not None or cancelled:
+            elif nxt is not None or cancelled or incomplete:
                 header += "  [yellow](partial)[/yellow]"
             code = str(payload.get("code") or "")
             out = self._capture(header)
@@ -2305,6 +2309,8 @@ class TableFormatter(BaseFormatter):
                         break
                 if results.get("truncated"):
                     lines.append("  [yellow]truncated; mutation output limit reached[/yellow]")
+            if payload.get("truncated") or summary.get("ghidra_truncated") or summary.get("ida_truncated"):
+                lines.append("  [yellow]truncated; function listing capped by max_functions or server limit[/yellow]")
             raw_renames = payload.get("renames")
             renames = [op for op in raw_renames if isinstance(op, dict)] if isinstance(raw_renames, list) else []
             if not renames:
@@ -2399,5 +2405,209 @@ class TableFormatter(BaseFormatter):
                 return self._capture(header) + "\n" + self._capture(Syntax(text, "c", theme="monokai", line_numbers=False)) + (("\n" + self._capture(banner)) if banner else "")
             return self._capture(header) + "\n" + self._capture(escape(text)) + (("\n" + self._capture(banner)) if banner else "")
 
+        return self._capture(Syntax(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+                                    "json", background_color="default", word_wrap=True))
+
+    def format_frida(self, data: Dict[str, Any]) -> str:
+        """Format a Frida dynamic instrumentation result."""
+        envelope = data if isinstance(data, dict) else {"kind": "unknown", "data": data}
+        kind = str(envelope.get("kind") or "")
+        payload = envelope.get("data")
+        if not isinstance(payload, dict):
+            return self._capture(escape(str(payload)))
+        if kind == "status":
+            cfg = payload.get("config") or {}
+            bk = payload.get("backend") or {}
+            return self._capture(
+                f"[cyan]Frida status:[/cyan] enabled={cfg.get('enabled')} device={escape(str(cfg.get('device', 'local')))} "
+                f"available={bk.get('available')} ({escape(str(bk.get('detail', '')))})"
+            )
+        if kind == "processes":
+            procs = payload.get("processes") or []
+            table = Table(title=f"Frida Processes ({len(procs)})", show_lines=False)
+            table.add_column("PID", style="cyan", justify="right", no_wrap=True)
+            table.add_column("Name", style="green", overflow="fold")
+            for p in procs[:100]:
+                if isinstance(p, dict):
+                    table.add_row(escape(str(p.get("pid", "?"))), escape(str(p.get("name", "?"))))
+            return self._capture(table)
+        if kind == "modules":
+            mods = payload.get("modules") or []
+            table = Table(title=f"Frida Modules ({len(mods)})", show_lines=False)
+            table.add_column("Name", style="cyan", no_wrap=True)
+            table.add_column("Base", style="green", no_wrap=True)
+            table.add_column("Size", justify="right", no_wrap=True)
+            table.add_column("Path", style="dim", overflow="fold")
+            for m in mods[:100]:
+                if isinstance(m, dict):
+                    table.add_row(
+                        escape(str(m.get("name", "?"))),
+                        escape(str(m.get("base", "?"))),
+                        escape(str(m.get("size", "?"))),
+                        escape(str(m.get("path", ""))),
+                    )
+            return self._capture(table)
+        if kind == "capture":
+            summary = payload.get("summary") or {}
+            lines = [
+                f"[cyan]Frida capture:[/cyan] {escape(str(payload.get('id', '?')))} ({escape(str(payload.get('target', '?')))})",
+                f"  Events: {summary.get('event_count', 0)}  Unique hooks: {summary.get('unique_hooks', 0)}  "
+                f"Coverage blocks: {summary.get('coverage_block_count', 0)}  Truncated: {bool(payload.get('truncated'))}",
+            ]
+            if payload.get("path"):
+                lines.append(f"  Saved: {escape(str(payload['path']))}")
+            return self._capture("\n".join(lines))
+        if kind == "captures":
+            items = payload.get("captures") or []
+            if not items:
+                return self._capture("[yellow]No saved Frida captures found[/yellow]")
+            table = Table(title=f"Saved Frida Captures ({len(items)})", show_lines=False)
+            table.add_column("ID", style="cyan", no_wrap=True)
+            table.add_column("Target", style="green", overflow="fold")
+            table.add_column("Events", justify="right", no_wrap=True)
+            table.add_column("Hooks", justify="right", no_wrap=True)
+            table.add_column("Coverage", justify="right", no_wrap=True)
+            for item in items:
+                if isinstance(item, dict):
+                    table.add_row(
+                        escape(str(item.get("id", "?"))),
+                        escape(str(item.get("target", "?"))),
+                        escape(str(item.get("event_count", 0))),
+                        escape(str(item.get("unique_hooks", 0))),
+                        escape(str(item.get("coverage_block_count", 0))),
+                    )
+            return self._capture(table)
+        if kind == "compare":
+            lines = [
+                f"[cyan]Frida capture diff:[/cyan] {escape(str(payload.get('capture_a', '?')))} vs {escape(str(payload.get('capture_b', '?')))}",
+                f"  Only in A: {escape(str(payload.get('only_in_a') or []))}",
+                f"  Only in B: {escape(str(payload.get('only_in_b') or []))}",
+                f"  Count deltas: {len(payload.get('call_count_deltas') or [])}  Retval diffs: {len(payload.get('retval_diffs') or [])}",
+            ]
+            return self._capture("\n".join(lines))
+        if kind == "correlate":
+            anns = payload.get("annotations") or []
+            lines = [
+                f"[cyan]Frida -> Ghidra correlation:[/cyan] {escape(str(payload.get('capture_id', '?')))} "
+                f"(base={escape(str(payload.get('ghidra_image_base', '?')))})",
+                f"  Matched annotations: {payload.get('matched_annotations', len(anns))}  "
+                f"Applied comments: {payload.get('applied_comments', 0)}  "
+                f"Coverage blocks: {payload.get('coverage_block_count', 0)}",
+            ]
+            for ann in anns[:20]:
+                if isinstance(ann, dict):
+                    lines.append(f"  {escape(str(ann.get('static_addr')))} ({escape(str(ann.get('function') or '-'))}): {escape(str(ann.get('comment', '')))}")
+            return self._capture("\n".join(lines))
+        if kind == "dump_memory":
+            return self._capture(
+                f"[cyan]Frida memory dump:[/cyan] {escape(str(payload.get('address', '?')))} "
+                f"({payload.get('actual_size', 0)} bytes, sha256={escape(str(payload.get('sha256', '')))[:16]}...) -> {escape(str(payload.get('path', '?')))}"
+            )
+        return self._capture(Syntax(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+                                    "json", background_color="default", word_wrap=True))
+
+    def format_emu(self, data: Dict[str, Any]) -> str:
+        """Format a micro-emulator sandbox result."""
+        envelope = data if isinstance(data, dict) else {"kind": "unknown", "data": data}
+        kind = str(envelope.get("kind") or "")
+        payload = envelope.get("data")
+        if not isinstance(payload, dict):
+            return self._capture(escape(str(payload)))
+        if kind == "status":
+            cfg = payload.get("config") or {}
+            bk = payload.get("backend") or {}
+            return self._capture(
+                f"[cyan]Emulator status:[/cyan] enabled={cfg.get('enabled')} max_steps={cfg.get('max_steps')} "
+                f"available={bk.get('available')} ({escape(str(bk.get('detail', '')))})"
+            )
+        if kind in ("run", "function", "trace_values"):
+            lines = [
+                f"[cyan]Emulation ({escape(str(payload.get('arch', '?')))}):[/cyan] "
+                f"stop={escape(str(payload.get('stop_reason', '?')))} steps={payload.get('steps', 0)} "
+                f"{escape(str(payload.get('return_reg', 'ret')))}={escape(str(payload.get('return_value')))}"
+            ]
+            if payload.get("function"):
+                lines.append(f"  Function: {escape(str(payload['function']))}  comment_applied={bool(payload.get('comment_applied'))}")
+            for s in (payload.get("decoded_strings") or [])[:20]:
+                if isinstance(s, dict):
+                    lines.append(f"  [{escape(str(s.get('encoding', 'ascii')))}] {escape(str(s.get('address', '?')))}: {escape(str(s.get('text', '')))}")
+            for dr in (payload.get("dirty_regions") or [])[:10]:
+                if isinstance(dr, dict):
+                    lines.append(f"  dirty {escape(str(dr.get('address', '?')))} ({dr.get('size', 0)}B): {escape(str(dr.get('hex_preview', '')))}")
+            if payload.get("fault"):
+                lines.append(f"  [yellow]Fault:[/yellow] {escape(str(payload['fault']))}")
+            return self._capture("\n".join(lines))
+        return self._capture(Syntax(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+                                    "json", background_color="default", word_wrap=True))
+
+    def format_triage(self, data: Dict[str, Any]) -> str:
+        """Render deep binary layout, capa, FLOSS, and firmware extraction responses."""
+        kind = (data or {}).get("kind", "")
+        payload = (data or {}).get("data", data)
+        if not isinstance(payload, dict):
+            return self._capture(str(payload))
+        if kind == "status":
+            lines = ["[bold]Deep Triage Backends:[/bold]"]
+            lines.append(f"  builtin headers: {'[green]yes[/green]' if payload.get('builtin_header_parser') else '[red]no[/red]'}")
+            for name in ("lief", "capa", "floss", "unblob", "binwalk"):
+                info = payload.get(name) or {}
+                avail = bool(info.get("available")) if isinstance(info, dict) else bool(info)
+                tag = "[green]available[/green]" if avail else "[yellow]missing[/yellow]"
+                extra = ""
+                if isinstance(info, dict):
+                    if info.get("version"):
+                        extra = f" (v{escape(str(info['version']))})"
+                    elif info.get("cli"):
+                        extra = f" ({escape(str(info['cli']))})"
+                lines.append(f"  {name}: {tag}{extra}")
+            return self._capture("\n".join(lines))
+        if kind == "layout":
+            mit = payload.get("mitigations") or {}
+            mit_str = ", ".join(f"{k}={v}" for k, v in mit.items()) if isinstance(mit, dict) else ""
+            lines = [
+                f"[bold]Layout[/bold] ({escape(str(payload.get('backend', 'builtin')))}): "
+                f"{escape(str(payload.get('format', '?')))} {escape(str(payload.get('arch', '?')))} "
+                f"{payload.get('bits', 0)}-bit {escape(str(payload.get('endian', '')))}",
+                f"  Entry: {escape(str(payload.get('entry_point', '0x0')))}  Base: {escape(str(payload.get('image_base', '0x0')))}",
+                f"  Sections: {payload.get('sections_count', 0)}  Libraries: {payload.get('libraries_count', 0)}  "
+                f"Imports: {payload.get('imports_count', 0)}  Exports: {payload.get('exports_count', 0)}",
+            ]
+            if mit_str:
+                lines.append(f"  Mitigations: {escape(mit_str)}")
+            return self._capture("\n".join(lines))
+        if kind == "capa":
+            lines = [
+                f"[bold]capa[/bold]: {payload.get('rules_total', 0)} capabilities "
+                f"(returned={payload.get('returned', 0)})",
+            ]
+            for cap in (payload.get("capabilities") or [])[:15]:
+                lines.append(
+                    f"  - [{escape(str(cap.get('namespace', '')))}] {escape(str(cap.get('name', '')))} "
+                    f"(matches={cap.get('matches', 0)})"
+                )
+            return self._capture("\n".join(lines))
+        if kind == "floss":
+            counts = payload.get("counts") or {}
+            lines = [
+                f"[bold]FLOSS[/bold]: total={payload.get('total', 0)} "
+                f"(decoded={counts.get('decoded', 0)}, stack={counts.get('stack', 0)}, "
+                f"tight={counts.get('tight', 0)}, static={counts.get('static', 0)})",
+            ]
+            for bucket in ("decoded", "stack", "tight"):
+                for item in (payload.get(bucket) or [])[:10]:
+                    lines.append(f"  [{bucket}] {escape(str(item.get('string', '')))}")
+            return self._capture("\n".join(lines))
+        if kind == "extract":
+            lines = [
+                f"[bold]Extracted[/bold] ({escape(str(payload.get('backend', '?')))}): "
+                f"{payload.get('total_files', 0)} files ({payload.get('total_bytes', 0)} bytes) "
+                f"-> {escape(str(payload.get('output_dir', '')))}",
+                f"  Executables found: {len(payload.get('executables') or [])}  "
+                f"Symlinks skipped: {len(payload.get('symlinks_skipped') or [])}  "
+                f"Unsafe skipped: {len(payload.get('unsafe_entries') or [])}",
+            ]
+            for exe in (payload.get("executables") or [])[:10]:
+                lines.append(f"  - [{escape(str(exe.get('format', '')))}] {escape(str(exe.get('path', '')))}")
+            return self._capture("\n".join(lines))
         return self._capture(Syntax(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
                                     "json", background_color="default", word_wrap=True))
