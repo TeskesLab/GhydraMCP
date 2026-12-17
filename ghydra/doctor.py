@@ -20,6 +20,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from . import emu as emu_helper
 from . import frida as frida_helper
 from . import ida as ida_helper
 from . import kuna as kuna_helper
@@ -52,6 +53,7 @@ CHECK_ORDER = (
     "x64dbg",
     "ida",
     "frida",
+    "emu",
 )
 
 
@@ -472,6 +474,28 @@ def check_frida(config: GhidraConfig) -> Check:
     )
 
 
+def check_emu(config: GhidraConfig) -> Check:
+    """Is the optional Unicorn micro-emulator sandbox configured and ready."""
+    settings = emu_helper.resolve_config(config.emu_section())
+    if not settings.get("enabled"):
+        return Check(
+            "emu", STATUS_WARN,
+            "the micro-emulator integration is off",
+            'Opt in with GHYDRA_EMU=1 or "emu": {"enabled": true} in ~/.ghydra/config.json.',
+        )
+    avail = emu_helper.check_emu_available()
+    if avail.get("available"):
+        return Check(
+            "emu", STATUS_OK,
+            f"{avail['detail']} (max_steps={settings.get('max_steps')})",
+        )
+    return Check(
+        "emu", STATUS_WARN,
+        "micro-emulator integration is on, but Python 'unicorn' is missing",
+        "Install Unicorn with `pip install unicorn`.",
+    )
+
+
 # ------------------------------------------------------------- the report
 
 
@@ -508,6 +532,7 @@ def run_checks(config: Optional[GhidraConfig] = None,
     report.add(check_x64dbg(config))
     report.add(check_ida(config))
     report.add(check_frida(config))
+    report.add(check_emu(config))
 
     ordered = sorted(report.checks, key=lambda check: (
         CHECK_ORDER.index(check.name) if check.name in CHECK_ORDER else 99))

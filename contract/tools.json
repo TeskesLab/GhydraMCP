@@ -11,9 +11,9 @@
     "takes_instance": "the tool names a Ghidra instance through its port"
   },
   "counts": {
-    "tools": 180,
-    "namespaces": 43,
-    "with_formatter": 180,
+    "tools": 184,
+    "namespaces": 44,
+    "with_formatter": 184,
     "with_reserved_parameter": 0
   },
   "tools": [
@@ -580,6 +580,70 @@
       "parameters": [],
       "reserved_parameters": [],
       "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "emu_function",
+      "namespace": "emu",
+      "group": "emu",
+      "parameters": [
+        "address",
+        "apply_comment",
+        "args_json",
+        "max_bytes",
+        "max_steps",
+        "mem_writes_json",
+        "port",
+        "regs_json",
+        "timeout_sec"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "emu_run",
+      "namespace": "emu",
+      "group": "emu",
+      "parameters": [
+        "arch",
+        "args_json",
+        "base_addr",
+        "code_hex",
+        "end_addr",
+        "max_steps",
+        "mem_writes_json",
+        "regs_json",
+        "timeout_sec"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "emu_status",
+      "namespace": "emu",
+      "group": "emu",
+      "parameters": [],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "emu_trace_values",
+      "namespace": "emu",
+      "group": "emu",
+      "parameters": [
+        "address",
+        "max_bytes",
+        "max_steps",
+        "port",
+        "regs_json",
+        "timeout_sec",
+        "watch_regs_csv"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
       "has_formatter": true
     },
     {

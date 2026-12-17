@@ -56,6 +56,10 @@ class GhidraConfig:
     frida_allow_remote: Optional[bool] = None
     frida_allow_usb: Optional[bool] = None
     frida_allow_custom_script: Optional[bool] = None
+    emu_enabled: Optional[bool] = None
+    emu_max_steps: int = 100000
+    emu_timeout_sec: float = 10.0
+    emu_backend: str = "auto"
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert config to dictionary.
@@ -87,6 +91,12 @@ class GhidraConfig:
             "allow_remote": data.pop("frida_allow_remote"),
             "allow_usb": data.pop("frida_allow_usb"),
             "allow_custom_script": data.pop("frida_allow_custom_script"),
+        }
+        data["emu"] = {
+            "enabled": data.pop("emu_enabled"),
+            "max_steps": data.pop("emu_max_steps"),
+            "timeout_sec": data.pop("emu_timeout_sec"),
+            "backend": data.pop("emu_backend"),
         }
         return data
 
@@ -124,6 +134,19 @@ class GhidraConfig:
             section["allow_custom_script"] = self.frida_allow_custom_script
         return section
 
+    def emu_section(self) -> Dict[str, Any]:
+        """The micro-emulator settings passed to `ghydra.emu.resolve_config`."""
+        section: Dict[str, Any] = {}
+        if self.emu_enabled is not None:
+            section["enabled"] = self.emu_enabled
+        if self.emu_max_steps:
+            section["max_steps"] = self.emu_max_steps
+        if self.emu_timeout_sec:
+            section["timeout_sec"] = self.emu_timeout_sec
+        if self.emu_backend:
+            section["backend"] = self.emu_backend
+        return section
+
     def x64dbg_section(self) -> Dict[str, Any]:
         """The x64dbg settings as the section `ghydra.x64dbg.resolve_config` takes.
 
@@ -158,6 +181,9 @@ class GhidraConfig:
         frida = values.pop("frida", None)
         if not isinstance(frida, dict):
             frida = {}
+        emu = values.pop("emu", None)
+        if not isinstance(emu, dict):
+            emu = {}
 
         known = {f for f in cls.__dataclass_fields__}
         config = cls(**{k: v for k, v in values.items() if k in known})
@@ -213,5 +239,20 @@ class GhidraConfig:
             config.frida_allow_usb = truthy(frida["allow_usb"])
         if frida.get("allow_custom_script") is not None:
             config.frida_allow_custom_script = truthy(frida["allow_custom_script"])
+
+        if emu.get("enabled") is not None:
+            config.emu_enabled = truthy(emu["enabled"])
+        if emu.get("max_steps") not in (None, "") and not isinstance(emu.get("max_steps"), bool):
+            try:
+                config.emu_max_steps = int(emu["max_steps"])
+            except (TypeError, ValueError):
+                pass
+        if emu.get("timeout_sec") not in (None, "") and not isinstance(emu.get("timeout_sec"), bool):
+            try:
+                config.emu_timeout_sec = float(emu["timeout_sec"])
+            except (TypeError, ValueError):
+                pass
+        if emu.get("backend"):
+            config.emu_backend = str(emu["backend"])
 
         return config

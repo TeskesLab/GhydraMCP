@@ -623,3 +623,15 @@ class BaseFormatter(ABC):
             Formatted string output
         """
         pass
+
+    @abstractmethod
+    def format_emu(self, data: Dict[str, Any]) -> str:
+        """Format a micro-emulator sandbox response.
+
+        Args:
+            data: Result dictionary containing ``kind`` and ``data``
+
+        Returns:
+            Formatted string output
+        """
+        pass

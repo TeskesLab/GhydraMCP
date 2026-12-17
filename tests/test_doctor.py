@@ -179,10 +179,12 @@ class ReportTests(unittest.TestCase):
                                                                    return_value=doctor.Check("ida", doctor.STATUS_OK, "i")):
                                                 with mock.patch.object(doctor, "check_frida",
                                                                        return_value=doctor.Check("frida", doctor.STATUS_OK, "f")):
-                                                    report = doctor.run_checks(GhidraConfig())
+                                                    with mock.patch.object(doctor, "check_emu",
+                                                                           return_value=doctor.Check("emu", doctor.STATUS_OK, "e")):
+                                                        report = doctor.run_checks(GhidraConfig())
         names = [check.name for check in report.checks]
         self.assertEqual(sorted(names, key=doctor.CHECK_ORDER.index), names)
-        self.assertEqual(11, len(names))
+        self.assertEqual(12, len(names))
 
     def test_every_finding_the_doctor_builds_carries_a_hint(self):
         """A finding without a way out is a dead end, and the doctor promises
@@ -193,6 +195,7 @@ class ReportTests(unittest.TestCase):
             lambda: doctor.check_kuna(GhidraConfig()),
             lambda: doctor.check_ida(GhidraConfig()),
             lambda: doctor.check_frida(GhidraConfig()),
+            lambda: doctor.check_emu(GhidraConfig()),
         )
         with mock.patch("ghydra.doctor.api_answers", return_value=False):
             with mock.patch("ghydra.launcher.find_ghidra_home",

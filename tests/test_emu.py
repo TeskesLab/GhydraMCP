@@ -1,0 +1,278 @@
+#!/usr/bin/env python3
+"""Offline integration tests for CPU micro-emulator sandbox (`emu_*`).
+
+Uses an in-process fake ``unicorn`` module so no native Unicorn build is needed.
+Covers architecture/Ghidra language-ID mapping, calling conventions, dirty buffer
+ASCII/UTF-16LE string recovery, step/timeout guardrails, Ghidra slice pull &
+comment annotation, bridge MCP tools, Click CLI, formatters, and ``doctor.check_emu``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sys
+import unittest
+from types import SimpleNamespace
+from unittest import mock
+
+from click.testing import CliRunner
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, ROOT)
+
+import bridge_mcp_hydra as bridge  # noqa: E402
+from ghydra import doctor  # noqa: E402
+from ghydra import emu as emu_helper  # noqa: E402
+from ghydra.cli.main import cli  # noqa: E402
+from ghydra.config.defaults import GhidraConfig  # noqa: E402
+from ghydra.core import emu_core  # noqa: E402
+from ghydra.formatters import JSONFormatter, TableFormatter  # noqa: E402
+
+
+class _FakeUc:
+    def __init__(self, arch, mode, state: dict) -> None:
+        self.arch = arch
+        self.mode = mode
+        self.state = state
+        self.mem: dict[int, bytearray] = {}
+        self.regs: dict[int, int] = {}
+        self.hooks = []
+        self.stopped = False
+
+    def mem_map(self, addr: int, size: int) -> None:
+        self.mem[addr] = bytearray(size)
+
+    def mem_write(self, addr: int, data: bytes) -> None:
+        for base, buf in self.mem.items():
+            if base <= addr < base + len(buf):
+                off = addr - base
+                end = min(len(buf), off + len(data))
+                buf[off:end] = data[:end - off]
+                return
+        raise RuntimeError(f"Unmapped write at {hex(addr)}")
+
+    def mem_read(self, addr: int, size: int) -> bytes:
+        for base, buf in self.mem.items():
+            if base <= addr < base + len(buf):
+                off = addr - base
+                return bytes(buf[off:off + size])
+        raise RuntimeError(f"Unmapped read at {hex(addr)}")
+
+    def reg_write(self, reg_id: int, value: int) -> None:
+        self.regs[reg_id] = int(value)
+
+    def reg_read(self, reg_id: int) -> int:
+        return self.regs.get(reg_id, 0)
+
+    def hook_add(self, hook_type: int, callback) -> int:
+        self.hooks.append((hook_type, callback))
+        return len(self.hooks)
+
+    def emu_stop(self) -> None:
+        self.stopped = True
+
+    def emu_start(self, begin: int, until: int, timeout: int = 0, count: int = 0) -> None:
+        self.stopped = False
+        code_hooks = [cb for ht, cb in self.hooks if ht == 4]
+        mem_hooks = [cb for ht, cb in self.hooks if ht == 2048]
+        # Set return register RAX (1) = 0x1337, RIP (2) = end, and write decoded secret bytes
+        self.regs[1] = 0x1337
+        self.regs[2] = until
+        secret = b"FLAG{decrypted_secret}\x00" + "WSECRET\x00".encode("utf-16-le")
+        target_buf = 0x20000000
+        if target_buf in self.mem:
+            self.mem[target_buf][:len(secret)] = secret
+        for cb in code_hooks:
+            cb(self, begin, 4, None)
+            if self.stopped:
+                break
+        if not self.stopped:
+            for mcb in mem_hooks:
+                mcb(self, 0, target_buf, len(secret), 0, None)
+        if not self.stopped:
+            for cb in code_hooks:
+                cb(self, emu_core.EMU_RETURN_SENTINEL, 1, None)
+                if self.stopped:
+                    break
+
+
+def _make_fake_unicorn(state: dict):
+    x86_const = SimpleNamespace(
+        UC_X86_REG_RAX=1, UC_X86_REG_RIP=2, UC_X86_REG_RSP=3,
+        UC_X86_REG_RDI=4, UC_X86_REG_RSI=5, UC_X86_REG_RDX=6,
+        UC_X86_REG_RCX=7, UC_X86_REG_R8=8, UC_X86_REG_R9=9,
+        UC_X86_REG_EAX=1, UC_X86_REG_EIP=2, UC_X86_REG_ESP=3,
+    )
+    arm64_const = SimpleNamespace(
+        UC_ARM64_REG_X0=1, UC_ARM64_REG_PC=2, UC_ARM64_REG_SP=3, UC_ARM64_REG_X30=30,
+    )
+    uc_mod = SimpleNamespace(
+        __version__="2.1.1-fake",
+        UC_ARCH_X86=4, UC_ARCH_ARM=1, UC_ARCH_ARM64=2, UC_ARCH_MIPS=3, UC_ARCH_RISCV=8,
+        UC_MODE_32=4, UC_MODE_64=8, UC_MODE_ARM=0, UC_MODE_THUMB=16,
+        UC_MODE_MIPS32=4, UC_MODE_MIPS64=8, UC_MODE_RISCV32=4, UC_MODE_RISCV64=8,
+        UC_MODE_BIG_ENDIAN=0x40000000, UC_MODE_LITTLE_ENDIAN=0,
+        UC_HOOK_CODE=4, UC_HOOK_MEM_WRITE=2048,
+        x86_const=x86_const,
+        arm64_const=arm64_const,
+        Uc=lambda arch, mode: _FakeUc(arch, mode, state),
+    )
+    return uc_mod, x86_const, arm64_const
+
+
+class EmuTests(unittest.TestCase):
+    def test_core_arch_mapping_validation_and_string_extraction(self):
+        self.assertEqual("x86_64", emu_core.normalize_arch("x86:LE:64:default")["arch"])
+        self.assertEqual("arm64", emu_core.normalize_arch("AARCH64:LE:64:v8A")["arch"])
+        self.assertEqual("arm_thumb", emu_core.normalize_arch("ARM:LE:32:v7:Thumb")["arch"])
+        self.assertEqual("mips32", emu_core.normalize_arch("MIPS:BE:32:default")["arch"])
+        self.assertEqual("be", emu_core.normalize_arch("MIPS:BE:32:default")["endian"])
+        self.assertEqual("riscv64", emu_core.normalize_arch("RISCV:LE:64:default")["arch"])
+
+        with self.assertRaises(ValueError):
+            emu_core.normalize_arch("unknown-cpu")
+
+        cc_win = emu_core.calling_convention_for("x86_64", os_hint="windows")
+        self.assertEqual(["rcx", "rdx", "r8", "r9"], cc_win["arg_regs"])
+        cc_sysv = emu_core.calling_convention_for("x86:LE:64:default")
+        self.assertEqual(["rdi", "rsi", "rdx", "rcx", "r8", "r9"], cc_sysv["arg_regs"])
+
+        req = emu_core.validate_emu_request(
+            "48 89 f8 c3", "x86_64", "0x140001000",
+            regs='{"rdi": "0x20"}',
+            mem_writes='[{"address": "0x20001000", "text": "hello"}]',
+            args='[42, "input"]',
+            max_steps=500, timeout_sec=2.0,
+        )
+        self.assertEqual(b"\x48\x89\xf8\xc3", req["code_bytes"])
+        self.assertEqual(0x20, req["regs"]["rdi"])
+        self.assertEqual(b"hello\x00", req["mem_writes"][0]["bytes"])
+
+        with self.assertRaises(ValueError):
+            emu_core.validate_emu_request("c3", "x86_64", "0x1000", max_steps=emu_core.MAX_EMU_STEPS + 1)
+        with self.assertRaises(ValueError):
+            emu_core.validate_emu_request("zz", "x86_64", "0x1000")
+
+        strs = emu_core.extract_readable_strings({
+            "0x20000000": b"\x00abcd\x00" + "DECODED_W\x00".encode("utf-16-le"),
+        })
+        texts = [(s["encoding"], s["text"]) for s in strs]
+        self.assertIn(("ascii", "abcd"), texts)
+        self.assertIn(("utf16le", "DECODED_W"), texts)
+
+    def test_opt_in_and_missing_engine_guardrails(self):
+        with mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("GHYDRA_EMU", None)
+            with self.assertRaises(emu_helper.EmuError) as dis:
+                emu_helper.emulate_bytes("c3", "x86_64", "0x1000")
+            self.assertEqual("EMU_DISABLED", dis.exception.code)
+            b_dis = bridge.emu_run.__wrapped__(code_hex="c3", arch="x86_64", base_addr="0x1000")
+            self.assertFalse(b_dis["success"])
+            self.assertEqual("EMU_DISABLED", b_dis["error"]["code"])
+
+        with mock.patch.dict(os.environ, {"GHYDRA_EMU": "1"}, clear=False):
+            with mock.patch.dict(sys.modules, {"unicorn": None}):
+                with self.assertRaises(emu_helper.EmuError) as mis:
+                    emu_helper.emulate_bytes("c3", "x86_64", "0x1000")
+                self.assertEqual("EMU_MISSING", mis.exception.code)
+                self.assertFalse(emu_helper.check_emu_available()["available"])
+
+    def test_end_to_end_emu_run_function_trace_cli_and_doctor(self):
+        uc_mod, x86_const, arm64_const = _make_fake_unicorn({})
+        runner = CliRunner()
+
+        with mock.patch.dict(os.environ, {"GHYDRA_EMU": "1"}, clear=False), \
+             mock.patch.dict(sys.modules, {
+                 "unicorn": uc_mod,
+                 "unicorn.x86_const": x86_const,
+                 "unicorn.arm64_const": arm64_const,
+             }):
+            st = bridge.emu_status.__wrapped__()
+            self.assertTrue(st["success"])
+            self.assertTrue(st["result"]["backend"]["available"])
+            self.assertIn("Emulator status:", bridge.FORMATTERS["emu_status"](st))
+
+            r1 = bridge.emu_run.__wrapped__(
+                code_hex="48c7c037130000c3",
+                arch="x86_64",
+                base_addr="0x140001000",
+                args_json='[{"out_len": 128}, 16]',
+                max_steps=100,
+                timeout_sec=2.0,
+            )
+            self.assertTrue(r1["success"], r1)
+            self.assertEqual("returned", r1["result"]["stop_reason"])
+            self.assertEqual("0x1337", r1["result"]["return_value"])
+            found_texts = [s["text"] for s in r1["result"]["decoded_strings"]]
+            self.assertIn("FLAG{decrypted_secret}", found_texts)
+            self.assertIn("WSECRET", found_texts)
+
+            patched = []
+
+            def _fake_get(port, endpoint, params=None):
+                if endpoint == "program":
+                    return {"success": True, "result": {"languageId": "x86:LE:64:default"}}
+                if endpoint.startswith("functions/"):
+                    return {"success": True, "result": {"name": "decrypt_str", "address": "0x140002000", "size": 32}}
+                if endpoint == "memory/read":
+                    return {"success": True, "result": {"hexBytes": "4889f8c390909090"}}
+                return {}
+
+            def _fake_patch(port, endpoint, data):
+                patched.append((endpoint, data))
+                return {"success": True}
+
+            with mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                 mock.patch.object(bridge, "safe_get", side_effect=_fake_get), \
+                 mock.patch.object(bridge, "safe_patch", side_effect=_fake_patch):
+                rfn = bridge.emu_function.__wrapped__(
+                    address="0x140002000",
+                    args_json='[{"out_len": 128}]',
+                    apply_comment=True,
+                )
+                self.assertTrue(rfn["success"], rfn)
+                self.assertEqual("decrypt_str", rfn["result"]["function"])
+                self.assertTrue(rfn["result"]["comment_applied"])
+                self.assertEqual("functions/0x140002000", patched[0][0])
+
+                rtr = bridge.emu_trace_values.__wrapped__(
+                    address="0x140002000",
+                    watch_regs_csv="rax,rdi",
+                    regs_json='{"rdi": "0x42"}',
+                )
+                self.assertTrue(rtr["success"], rtr)
+                self.assertEqual(["rax", "rdi"], rtr["result"]["watched_registers"])
+                self.assertTrue(rtr["result"]["trace"])
+
+            # CLI + formatters + doctor
+            res_cli = runner.invoke(cli, [
+                "--json", "emu", "run",
+                "--code-hex", "c3", "--arch", "x86_64", "--base", "0x140001000",
+                "--args", '[{"out_len": 128}]',
+            ])
+            self.assertEqual(0, res_cli.exit_code, res_cli.output)
+            self.assertEqual("0x1337", json.loads(res_cli.output)["data"]["return_value"])
+
+            tbl = TableFormatter(use_colors=False)
+            jsf = JSONFormatter()
+            for kind, payload in (
+                ("status", st["result"]),
+                ("run", r1["result"]),
+                ("function", rfn["result"]),
+                ("trace_values", rtr["result"]),
+            ):
+                self.assertTrue(tbl.format_emu({"kind": kind, "data": payload}).strip())
+                self.assertTrue(json.loads(jsf.format_emu({"kind": kind, "data": payload})))
+
+            chk = doctor.check_emu(GhidraConfig(emu_enabled=True))
+            self.assertEqual(doctor.STATUS_OK, chk.status)
+
+            emu_tools = [name for name in bridge._tool_catalog() if name.startswith("emu_")]
+            self.assertEqual(4, len(emu_tools))
+            for tname in emu_tools:
+                self.assertIn(tname, bridge.FORMATTERS)
+
+
+if __name__ == "__main__":
+    unittest.main()

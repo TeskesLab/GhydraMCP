@@ -2505,3 +2505,37 @@ class TableFormatter(BaseFormatter):
             )
         return self._capture(Syntax(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
                                     "json", background_color="default", word_wrap=True))
+
+    def format_emu(self, data: Dict[str, Any]) -> str:
+        """Format a micro-emulator sandbox result."""
+        envelope = data if isinstance(data, dict) else {"kind": "unknown", "data": data}
+        kind = str(envelope.get("kind") or "")
+        payload = envelope.get("data")
+        if not isinstance(payload, dict):
+            return self._capture(escape(str(payload)))
+        if kind == "status":
+            cfg = payload.get("config") or {}
+            bk = payload.get("backend") or {}
+            return self._capture(
+                f"[cyan]Emulator status:[/cyan] enabled={cfg.get('enabled')} max_steps={cfg.get('max_steps')} "
+                f"available={bk.get('available')} ({escape(str(bk.get('detail', '')))})"
+            )
+        if kind in ("run", "function", "trace_values"):
+            lines = [
+                f"[cyan]Emulation ({escape(str(payload.get('arch', '?')))}):[/cyan] "
+                f"stop={escape(str(payload.get('stop_reason', '?')))} steps={payload.get('steps', 0)} "
+                f"{escape(str(payload.get('return_reg', 'ret')))}={escape(str(payload.get('return_value')))}"
+            ]
+            if payload.get("function"):
+                lines.append(f"  Function: {escape(str(payload['function']))}  comment_applied={bool(payload.get('comment_applied'))}")
+            for s in (payload.get("decoded_strings") or [])[:20]:
+                if isinstance(s, dict):
+                    lines.append(f"  [{escape(str(s.get('encoding', 'ascii')))}] {escape(str(s.get('address', '?')))}: {escape(str(s.get('text', '')))}")
+            for dr in (payload.get("dirty_regions") or [])[:10]:
+                if isinstance(dr, dict):
+                    lines.append(f"  dirty {escape(str(dr.get('address', '?')))} ({dr.get('size', 0)}B): {escape(str(dr.get('hex_preview', '')))}")
+            if payload.get("fault"):
+                lines.append(f"  [yellow]Fault:[/yellow] {escape(str(payload['fault']))}")
+            return self._capture("\n".join(lines))
+        return self._capture(Syntax(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+                                    "json", background_color="default", word_wrap=True))

@@ -261,3 +261,7 @@ class JSONFormatter(BaseFormatter):
     def format_frida(self, data: Dict[str, Any]) -> str:
         """Return the Frida instrumentation payload as JSON."""
         return self._format_json(data)
+
+    def format_emu(self, data: Dict[str, Any]) -> str:
+        """Return the micro-emulator sandbox payload as JSON."""
+        return self._format_json(data)

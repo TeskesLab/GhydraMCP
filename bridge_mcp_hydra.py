@@ -3634,6 +3634,290 @@ def _core_frida_correlate_capture_with_static(capture, ghidra_image_base, ghidra
             cov_static.append(hex(g_base + rva))
     return {'capture_id': str(capture.get('id') or ''), 'ghidra_image_base': hex(g_base), 'runtime_module_base': hex(mod_base) if mod_base is not None else None, 'matched_annotations': len(ann_rows), 'annotations': ann_rows, 'coverage_block_count': len(set(cov_static)), 'coverage_static_addrs': sorted(set(cov_static))[:200]}
 # <<< end generated from ghydra/core/frida_trace.py
+# >>> generated from ghydra/core/emu_core.py (1f040879919290b0) — edit the core, then run scripts/gen_core.py
+_CORE_EMU_MAX_STEPS = 100000
+
+_CORE_EMU_MAX_TIMEOUT_SEC = 10.0
+
+_CORE_EMU_MAX_CODE_BYTES = 1048576
+
+_CORE_EMU_MAX_MEM_REGIONS = 32
+
+_CORE_EMU_DEFAULT_STACK_ADDR = 2147418112
+
+_CORE_EMU_DEFAULT_STACK_SIZE = 65536
+
+_CORE_EMU_DEFAULT_HEAP_ADDR = 536870912
+
+_CORE_EMU_RETURN_SENTINEL = 2147479552
+
+_CORE_EMU_SUPPORTED_ARCHS = ('x86', 'x86_64', 'arm', 'arm_thumb', 'arm64', 'mips32', 'mips64', 'riscv32', 'riscv64')
+
+_CORE_EMU_HEX_EA_RE = re.compile('^(?:0[xX])?[0-9a-fA-F]+$')
+
+_CORE_EMU_NON_IMAGE_SPACES = frozenset({'external', 'stack', 'register', 'const', 'unique', 'hash', 'variable'})
+
+def _core_emu_parse_ea(value):
+    """Parse an integer, ``0x`` hex, or ``space:hex`` address into a non-negative int."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    text = str(value).strip()
+    if not text or '::' in text or '_' in text:
+        return None
+    if ':' in text:
+        space, rest = text.split(':', 1)
+        sp = space.strip()
+        if not sp or sp.lower() in _CORE_EMU_NON_IMAGE_SPACES:
+            return None
+        text = rest.strip()
+    if not text or not _CORE_EMU_HEX_EA_RE.match(text):
+        return None
+    try:
+        parsed = int(text, 16)
+    except ValueError:
+        return None
+    return parsed if parsed >= 0 else None
+
+def _core_emu_normalize_arch(raw_arch):
+    """Map short names or Ghidra language IDs (``x86:LE:64:default``) to arch metadata."""
+    text = str(raw_arch or '').strip()
+    if not text:
+        raise ValueError('Target architecture is required.')
+    lower = text.lower()
+    if ':' in text:
+        parts = [p.strip().lower() for p in text.split(':')]
+        fam = parts[0] if len(parts) > 0 else ''
+        endian = 'be' if len(parts) > 1 and parts[1] == 'be' else 'le'
+        bits_tok = parts[2] if len(parts) > 2 else ''
+        variant = parts[3] if len(parts) > 3 else ''
+        if fam in ('x86', 'x86_64'):
+            is64 = bits_tok == '64'
+            return {'arch': 'x86_64' if is64 else 'x86', 'bits': 64 if is64 else 32, 'endian': endian, 'ptr_size': 8 if is64 else 4}
+        if fam in ('aarch64', 'arm64'):
+            return {'arch': 'arm64', 'bits': 64, 'endian': endian, 'ptr_size': 8}
+        if fam == 'arm':
+            is_thumb = 'thumb' in lower
+            return {'arch': 'arm_thumb' if is_thumb else 'arm', 'bits': 32, 'endian': endian, 'ptr_size': 4}
+        if fam == 'mips':
+            is64 = bits_tok == '64'
+            return {'arch': 'mips64' if is64 else 'mips32', 'bits': 64 if is64 else 32, 'endian': endian, 'ptr_size': 8 if is64 else 4}
+        if fam in ('riscv', 'risc-v'):
+            is64 = bits_tok == '64'
+            return {'arch': 'riscv64' if is64 else 'riscv32', 'bits': 64 if is64 else 32, 'endian': endian, 'ptr_size': 8 if is64 else 4}
+        raise ValueError(f'Unsupported Ghidra language ID {raw_arch!r} for emulation.')
+    alias_map = {'x86': ('x86', 32, 'le'), 'i386': ('x86', 32, 'le'), 'x86_32': ('x86', 32, 'le'), 'x86_64': ('x86_64', 64, 'le'), 'x64': ('x86_64', 64, 'le'), 'amd64': ('x86_64', 64, 'le'), 'arm': ('arm', 32, 'le'), 'arm32': ('arm', 32, 'le'), 'arm_thumb': ('arm_thumb', 32, 'le'), 'thumb': ('arm_thumb', 32, 'le'), 'arm64': ('arm64', 64, 'le'), 'aarch64': ('arm64', 64, 'le'), 'mips': ('mips32', 32, 'be'), 'mips32': ('mips32', 32, 'be'), 'mipsbe': ('mips32', 32, 'be'), 'mipsel': ('mips32', 32, 'le'), 'mips64': ('mips64', 64, 'be'), 'mips64el': ('mips64', 64, 'le'), 'riscv32': ('riscv32', 32, 'le'), 'riscv64': ('riscv64', 64, 'le')}
+    if lower in alias_map:
+        canon, bits, endian = alias_map[lower]
+        return {'arch': canon, 'bits': bits, 'endian': endian, 'ptr_size': bits // 8}
+    raise ValueError(f'Unsupported emulation architecture {raw_arch!r}; expected one of {_CORE_EMU_SUPPORTED_ARCHS}.')
+
+def _core_emu_calling_convention_for(arch, os_hint=''):
+    """Return register-argument & ABI conventions for *arch* and optional *os_hint*."""
+    norm = _core_emu_normalize_arch(arch)
+    canon = norm['arch']
+    os_low = str(os_hint or '').strip().lower()
+    if canon == 'x86_64':
+        if 'win' in os_low or 'pe' in os_low:
+            arg_regs = ['rcx', 'rdx', 'r8', 'r9']
+        else:
+            arg_regs = ['rdi', 'rsi', 'rdx', 'rcx', 'r8', 'r9']
+        return {'arg_regs': arg_regs, 'ret_reg': 'rax', 'sp_reg': 'rsp', 'pc_reg': 'rip', 'lr_reg': '', 'stack_args': True}
+    if canon == 'x86':
+        return {'arg_regs': [], 'ret_reg': 'eax', 'sp_reg': 'esp', 'pc_reg': 'eip', 'lr_reg': '', 'stack_args': True}
+    if canon == 'arm64':
+        return {'arg_regs': ['x0', 'x1', 'x2', 'x3', 'x4', 'x5', 'x6', 'x7'], 'ret_reg': 'x0', 'sp_reg': 'sp', 'pc_reg': 'pc', 'lr_reg': 'x30', 'stack_args': True}
+    if canon in ('arm', 'arm_thumb'):
+        return {'arg_regs': ['r0', 'r1', 'r2', 'r3'], 'ret_reg': 'r0', 'sp_reg': 'sp', 'pc_reg': 'pc', 'lr_reg': 'lr', 'stack_args': True}
+    if canon in ('mips32', 'mips64'):
+        return {'arg_regs': ['a0', 'a1', 'a2', 'a3'], 'ret_reg': 'v0', 'sp_reg': 'sp', 'pc_reg': 'pc', 'lr_reg': 'ra', 'stack_args': True}
+    return {'arg_regs': ['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'], 'ret_reg': 'a0', 'sp_reg': 'sp', 'pc_reg': 'pc', 'lr_reg': 'ra', 'stack_args': False}
+
+def _core_emu_decode_hex_blob(raw_hex, *, field='code_hex', allow_empty=False):
+    if isinstance(raw_hex, bool) or raw_hex is None:
+        if allow_empty:
+            return b''
+        raise ValueError(f'{field} is required.')
+    cleaned = re.sub('\\s+', '', str(raw_hex))
+    if cleaned.lower().startswith('0x'):
+        cleaned = cleaned[2:]
+    if not cleaned:
+        if allow_empty:
+            return b''
+        raise ValueError(f'{field} must not be empty.')
+    try:
+        return bytes.fromhex(cleaned)
+    except ValueError as exc:
+        raise ValueError(f'Invalid hex bytes in {field}: {exc}') from exc
+
+def _core_emu_validate_request(code_hex, arch, base_addr, *, end_addr=None, regs=None, mem_writes=None, args=None, max_steps=10000, timeout_sec=5.0, os_hint=''):
+    """Validate and normalize an emulation request into deterministic execution inputs."""
+    import json
+    arch_info = _core_emu_normalize_arch(arch)
+    code_bytes = _core_emu_decode_hex_blob(code_hex, field='code_hex')
+    if len(code_bytes) > _CORE_EMU_MAX_CODE_BYTES:
+        raise ValueError(f'Code slice too large ({len(code_bytes)} bytes; max {_CORE_EMU_MAX_CODE_BYTES}).')
+    base_ea = _core_emu_parse_ea(base_addr)
+    if base_ea is None:
+        raise ValueError(f'Invalid base_addr {base_addr!r}.')
+    end_ea = None
+    if end_addr not in (None, ''):
+        end_ea = _core_emu_parse_ea(end_addr)
+        if end_ea is None:
+            raise ValueError(f'Invalid end_addr {end_addr!r}.')
+    if isinstance(max_steps, bool):
+        raise ValueError(f'Invalid max_steps {max_steps!r}.')
+    try:
+        steps_int = int(max_steps)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f'Invalid max_steps {max_steps!r}: {exc}') from exc
+    if steps_int <= 0 or steps_int > _CORE_EMU_MAX_STEPS:
+        raise ValueError(f'max_steps {steps_int} out of range (1..{_CORE_EMU_MAX_STEPS}).')
+    if isinstance(timeout_sec, bool):
+        raise ValueError(f'Invalid timeout_sec {timeout_sec!r}.')
+    try:
+        t_float = float(timeout_sec)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f'Invalid timeout_sec {timeout_sec!r}: {exc}') from exc
+    if not math.isfinite(t_float) or t_float <= 0 or t_float > _CORE_EMU_MAX_TIMEOUT_SEC:
+        raise ValueError(f'timeout_sec {timeout_sec!r} out of range (0..{_CORE_EMU_MAX_TIMEOUT_SEC}].')
+    parsed_regs: Dict[str, int] = {}
+    raw_regs = regs
+    if isinstance(raw_regs, str) and raw_regs.strip():
+        try:
+            raw_regs = json.loads(raw_regs)
+        except ValueError as exc:
+            raise ValueError(f'Invalid regs JSON: {exc}') from exc
+    if raw_regs not in (None, ''):
+        if not isinstance(raw_regs, dict):
+            raise ValueError('regs must be a JSON object mapping register names to integer/hex values.')
+        for k, v in raw_regs.items():
+            r_name = str(k or '').strip().lower()
+            if not r_name:
+                continue
+            val = _core_emu_parse_ea(v)
+            if val is None:
+                raise ValueError(f'Invalid register value {v!r} for {r_name!r}.')
+            parsed_regs[r_name] = val
+    parsed_writes: List[Dict[str, Any]] = []
+    raw_writes = mem_writes
+    if isinstance(raw_writes, str) and raw_writes.strip():
+        try:
+            raw_writes = json.loads(raw_writes)
+        except ValueError as exc:
+            raise ValueError(f'Invalid mem_writes JSON: {exc}') from exc
+    if raw_writes not in (None, ''):
+        if not isinstance(raw_writes, list):
+            raise ValueError('mem_writes must be a JSON list of {address, data_hex/text/size}.')
+        if len(raw_writes) > _CORE_EMU_MAX_MEM_REGIONS:
+            raise ValueError(f'Too many memory regions ({len(raw_writes)}; max {_CORE_EMU_MAX_MEM_REGIONS}).')
+        for idx, region in enumerate(raw_writes):
+            if not isinstance(region, dict):
+                raise ValueError(f'Memory region #{idx} must be an object.')
+            r_addr = _core_emu_parse_ea(region.get('address') if region.get('address') is not None else region.get('addr'))
+            if r_addr is None:
+                raise ValueError(f'Memory region #{idx} missing valid address.')
+            if region.get('data_hex') not in (None, ''):
+                blob = _core_emu_decode_hex_blob(region.get('data_hex'), field=f'mem_writes[{idx}].data_hex', allow_empty=True)
+            elif region.get('text') is not None:
+                blob = str(region.get('text')).encode('utf-8') + b'\x00'
+            elif region.get('size') is not None:
+                if isinstance(region['size'], bool) or int(region['size']) <= 0 or int(region['size']) > _CORE_EMU_MAX_CODE_BYTES:
+                    raise ValueError(f"Memory region #{idx} invalid size {region['size']!r}.")
+                blob = b'\x00' * int(region['size'])
+            else:
+                raise ValueError(f'Memory region #{idx} requires data_hex, text, or size.')
+            parsed_writes.append({'address': r_addr, 'bytes': blob})
+    parsed_args: List[Any] = []
+    raw_args = args
+    if isinstance(raw_args, str) and raw_args.strip():
+        try:
+            raw_args = json.loads(raw_args)
+        except ValueError as exc:
+            raise ValueError(f'Invalid args JSON: {exc}') from exc
+    if raw_args not in (None, ''):
+        if not isinstance(raw_args, list):
+            raise ValueError('args must be a JSON list of ints, strings, or buffer specs.')
+        if len(raw_args) > 12:
+            raise ValueError('Too many function arguments (max 12).')
+        parsed_args = list(raw_args)
+    return {'arch': arch_info, 'cc': _core_emu_calling_convention_for(arch_info['arch'], os_hint=os_hint), 'code_bytes': code_bytes, 'base_addr': base_ea, 'end_addr': end_ea, 'regs': parsed_regs, 'mem_writes': parsed_writes, 'args': parsed_args, 'max_steps': steps_int, 'timeout_sec': t_float}
+
+def _core_emu_extract_readable_strings(memory_dumps, *, min_len=4, max_strings=100):
+    """Scan dirty or output buffers for printable ASCII and UTF-16LE strings."""
+    floor = max(2, int(min_len))
+    cap = max(1, int(max_strings))
+    results: List[Dict[str, Any]] = []
+    seen = set()
+    for base_label, raw_buf in (memory_dumps or {}).items():
+        if not isinstance(raw_buf, (bytes, bytearray)) or not raw_buf:
+            continue
+        buf = bytes(raw_buf)
+        base_ea = _core_emu_parse_ea(base_label) or 0
+        ascii_used = set()
+        start = None
+        for idx, b in enumerate(buf):
+            if 32 <= b <= 126:
+                if start is None:
+                    start = idx
+            else:
+                if start is not None and idx - start >= floor:
+                    text = buf[start:idx].decode('ascii', errors='ignore')
+                    addr_hex = hex(base_ea + start)
+                    key = (addr_hex, text)
+                    ascii_used.update(range(start, idx))
+                    if key not in seen:
+                        seen.add(key)
+                        results.append({'address': addr_hex, 'encoding': 'ascii', 'text': text})
+                        if len(results) >= cap:
+                            return results
+                start = None
+        if start is not None and len(buf) - start >= floor:
+            text = buf[start:].decode('ascii', errors='ignore')
+            addr_hex = hex(base_ea + start)
+            key = (addr_hex, text)
+            ascii_used.update(range(start, len(buf)))
+            if key not in seen:
+                seen.add(key)
+                results.append({'address': addr_hex, 'encoding': 'ascii', 'text': text})
+                if len(results) >= cap:
+                    return results
+        for align in (0, 1):
+            u_start = None
+            pos = align
+            while pos + 1 < len(buf):
+                lo, hi = (buf[pos], buf[pos + 1])
+                if pos not in ascii_used and 32 <= lo <= 126 and (hi == 0):
+                    if u_start is None:
+                        u_start = pos
+                else:
+                    if u_start is not None and (pos - u_start) // 2 >= floor:
+                        text = buf[u_start:pos].decode('utf-16-le', errors='ignore')
+                        addr_hex = hex(base_ea + u_start)
+                        key = (addr_hex, text)
+                        if key not in seen:
+                            seen.add(key)
+                            results.append({'address': addr_hex, 'encoding': 'utf16le', 'text': text})
+                            if len(results) >= cap:
+                                return results
+                    u_start = None
+                pos += 2
+            if u_start is not None and (pos - u_start) // 2 >= floor:
+                text = buf[u_start:pos].decode('utf-16-le', errors='ignore')
+                addr_hex = hex(base_ea + u_start)
+                key = (addr_hex, text)
+                if key not in seen:
+                    seen.add(key)
+                    results.append({'address': addr_hex, 'encoding': 'utf16le', 'text': text})
+                    if len(results) >= cap:
+                        return results
+    return results
+
+def _core_emu_summarize_result(result):
+    """Produce a compact overview dict for formatting and Ghidra comment generation."""
+    return {'arch': result.get('arch'), 'stop_reason': result.get('stop_reason'), 'steps': result.get('steps', 0), 'return_value': result.get('return_value'), 'decoded_string_count': len(result.get('decoded_strings') or []), 'dirty_region_count': len(result.get('dirty_regions') or []), 'indirect_target_count': len(result.get('indirect_targets') or [])}
+# <<< end generated from ghydra/core/emu_core.py
 
 
 def safe_get(port: int, endpoint: str, params: dict | None = None) -> dict:
@@ -5987,6 +6271,37 @@ def format_frida_result(response: dict, **kwargs) -> str:
     return json.dumps(result, indent=2, default=str)
 
 
+def format_emu_result(response: dict, **kwargs) -> str:
+    """Format a micro-emulator sandbox response."""
+    if not response.get("success", False):
+        return format_error(response)
+    result = response.get("result", response)
+    if not isinstance(result, dict):
+        return str(result)
+    if "config" in result and "backend" in result:
+        cfg = result.get("config") or {}
+        bk = result.get("backend") or {}
+        return (
+            f"Emulator status: enabled={cfg.get('enabled')} max_steps={cfg.get('max_steps')} "
+            f"available={bk.get('available')} ({bk.get('detail', '')})"
+        )
+    lines = [
+        f"Emulation ({result.get('arch', '?')}): stop={result.get('stop_reason', '?')} "
+        f"steps={result.get('steps', 0)} {result.get('return_reg', 'ret')}={result.get('return_value')}"
+    ]
+    if result.get("function"):
+        lines.append(f"  Function: {result['function']}  comment_applied={bool(result.get('comment_applied'))}")
+    for s in (result.get("decoded_strings") or [])[:20]:
+        if isinstance(s, dict):
+            lines.append(f"  [{s.get('encoding', 'ascii')}] {s.get('address', '?')}: {s.get('text', '')}")
+    for dr in (result.get("dirty_regions") or [])[:10]:
+        if isinstance(dr, dict):
+            lines.append(f"  dirty {dr.get('address', '?')} ({dr.get('size', 0)}B): {dr.get('hex_preview', '')}")
+    if result.get("fault"):
+        lines.append(f"  Fault: {result['fault']}")
+    return "\n".join(lines)
+
+
 def format_tool_groups(response: dict, **kwargs) -> str:
     """The tool groups: size, loaded state, namespaces."""
     if not response.get("success", False):
@@ -7017,6 +7332,10 @@ FORMATTERS = {
     "frida_correlate": format_frida_result,
     "frida_dump_memory": format_frida_result,
     "frida_script": format_frida_result,
+    "emu_status": format_emu_result,
+    "emu_run": format_emu_result,
+    "emu_function": format_emu_result,
+    "emu_trace_values": format_emu_result,
     "inspect_address": format_address_context,
     "inspect_target": format_triage,
     "headless_start": format_headless,
@@ -16816,6 +17135,557 @@ def frida_script(
                 pass
 
 
+# ================= CPU Micro-Emulator Sandbox =================
+
+EmuJsonArg = Annotated[str, BeforeValidator(_x64dbg_arguments_text)]
+
+
+class _EmuFailure(Exception):
+    """Typed failure inside the standalone bridge micro-emulator."""
+
+    def __init__(self, message: str, code: str = "EMU_ERROR") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _emu_error(message: str, code: str = "EMU_ERROR") -> dict:
+    return {"success": False, "error": {"code": code, "message": message}}
+
+
+def _emu_config_section() -> dict:
+    try:
+        with open(KUNA_CONFIG_FILE, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError):
+        raw = {}
+    return raw.get("emu") if isinstance(raw, dict) and isinstance(raw.get("emu"), dict) else {}
+
+
+def _emu_settings() -> dict:
+    import math
+    cfg = _emu_config_section()
+    if "enabled" in cfg and cfg["enabled"] is not None:
+        enabled = _kuna_truthy(cfg["enabled"])
+    elif os.environ.get("GHYDRA_EMU") is not None:
+        enabled = _kuna_truthy(os.environ.get("GHYDRA_EMU"))
+    else:
+        enabled = False
+
+    raw_steps = cfg.get("max_steps") or os.environ.get("GHYDRA_EMU_MAX_STEPS") or _CORE_EMU_MAX_STEPS
+    try:
+        max_steps = max(1, min(int(raw_steps), _CORE_EMU_MAX_STEPS)) if not isinstance(raw_steps, bool) else _CORE_EMU_MAX_STEPS
+    except (TypeError, ValueError):
+        max_steps = _CORE_EMU_MAX_STEPS
+
+    raw_t = cfg.get("timeout_sec") or os.environ.get("GHYDRA_EMU_TIMEOUT") or _CORE_EMU_MAX_TIMEOUT_SEC
+    try:
+        t_val = float(raw_t) if not isinstance(raw_t, bool) else _CORE_EMU_MAX_TIMEOUT_SEC
+        timeout_sec = t_val if (math.isfinite(t_val) and 0 < t_val <= _CORE_EMU_MAX_TIMEOUT_SEC) else _CORE_EMU_MAX_TIMEOUT_SEC
+    except (TypeError, ValueError):
+        timeout_sec = _CORE_EMU_MAX_TIMEOUT_SEC
+
+    backend = str(cfg.get("backend") or os.environ.get("GHYDRA_EMU_BACKEND") or "auto").strip().lower() or "auto"
+    return {"enabled": enabled, "max_steps": max_steps, "timeout_sec": timeout_sec, "backend": backend}
+
+
+def _emu_check_available() -> dict:
+    import importlib
+    backends = {}
+    for name in ("unicorn", "qiling", "capstone"):
+        try:
+            mod = importlib.import_module(name)
+            backends[name] = {"available": True, "version": str(getattr(mod, "__version__", "unknown"))}
+        except Exception as exc:  # noqa: BLE001
+            backends[name] = {"available": False, "detail": str(exc)}
+    ok = bool(backends["unicorn"]["available"])
+    return {
+        "available": ok,
+        "backends": backends,
+        "detail": (
+            f"unicorn {backends['unicorn'].get('version')}"
+            if ok
+            else "unicorn Python package unavailable; install with `pip install unicorn`"
+        ),
+    }
+
+
+def _emu_uc_arch_mode(uc_mod, arch_info: dict) -> tuple[int, int]:
+    canon = arch_info["arch"]
+    big = arch_info["endian"] == "be"
+    try:
+        if canon == "x86":
+            return uc_mod.UC_ARCH_X86, uc_mod.UC_MODE_32
+        if canon == "x86_64":
+            return uc_mod.UC_ARCH_X86, uc_mod.UC_MODE_64
+        if canon == "arm":
+            return uc_mod.UC_ARCH_ARM, uc_mod.UC_MODE_ARM | (getattr(uc_mod, "UC_MODE_BIG_ENDIAN", 0) if big else 0)
+        if canon == "arm_thumb":
+            return uc_mod.UC_ARCH_ARM, uc_mod.UC_MODE_THUMB | (getattr(uc_mod, "UC_MODE_BIG_ENDIAN", 0) if big else 0)
+        if canon == "arm64":
+            return uc_mod.UC_ARCH_ARM64, getattr(uc_mod, "UC_MODE_ARM", 0)
+        if canon == "mips32":
+            return uc_mod.UC_ARCH_MIPS, uc_mod.UC_MODE_MIPS32 | (getattr(uc_mod, "UC_MODE_BIG_ENDIAN", 0) if big else getattr(uc_mod, "UC_MODE_LITTLE_ENDIAN", 0))
+        if canon == "mips64":
+            return uc_mod.UC_ARCH_MIPS, uc_mod.UC_MODE_MIPS64 | (getattr(uc_mod, "UC_MODE_BIG_ENDIAN", 0) if big else getattr(uc_mod, "UC_MODE_LITTLE_ENDIAN", 0))
+        if canon in ("riscv32", "riscv64"):
+            return uc_mod.UC_ARCH_RISCV, (uc_mod.UC_MODE_RISCV32 if canon == "riscv32" else uc_mod.UC_MODE_RISCV64)
+    except AttributeError as exc:
+        raise _EmuFailure(f"Unicorn build missing constants for {canon!r}: {exc}", "EMU_UNSUPPORTED_ARCH") from exc
+    raise _EmuFailure(f"Unsupported architecture {canon!r}.", "EMU_UNSUPPORTED_ARCH")
+
+
+def _emu_reg_const(uc_mod, arch_canon: str, reg_name: str):
+    import importlib
+    r_up = reg_name.strip().upper()
+    mapping = {
+        "x86": ("unicorn.x86_const", "UC_X86_REG_"),
+        "x86_64": ("unicorn.x86_const", "UC_X86_REG_"),
+        "arm": ("unicorn.arm_const", "UC_ARM_REG_"),
+        "arm_thumb": ("unicorn.arm_const", "UC_ARM_REG_"),
+        "arm64": ("unicorn.arm64_const", "UC_ARM64_REG_"),
+        "mips32": ("unicorn.mips_const", "UC_MIPS_REG_"),
+        "mips64": ("unicorn.mips_const", "UC_MIPS_REG_"),
+        "riscv32": ("unicorn.riscv_const", "UC_RISCV_REG_"),
+        "riscv64": ("unicorn.riscv_const", "UC_RISCV_REG_"),
+    }
+    mod_name, prefix = mapping.get(arch_canon, ("", ""))
+    if not mod_name:
+        return None
+    try:
+        c_mod = importlib.import_module(mod_name)
+    except Exception:  # noqa: BLE001
+        c_mod = uc_mod
+    return getattr(c_mod, f"{prefix}{r_up}", getattr(uc_mod, f"{prefix}{r_up}", None))
+
+
+def _emu_page_align(addr: int, size: int) -> tuple[int, int]:
+    page = 0x1000
+    a_start = addr & ~(page - 1)
+    a_end = (addr + max(1, size) + page - 1) & ~(page - 1)
+    return a_start, a_end - a_start
+
+
+def _emu_execute(
+    code_hex: str,
+    arch: str,
+    base_addr: str,
+    *,
+    end_addr: str = "",
+    regs_json: str = "",
+    mem_writes_json: str = "",
+    args_json: str = "",
+    max_steps: int = 10000,
+    timeout_sec: float = 5.0,
+    watch_regs: Optional[list] = None,
+) -> dict:
+    import importlib
+    cfg = _emu_settings()
+    if not cfg["enabled"]:
+        raise _EmuFailure(
+            'Micro-emulator integration is disabled. Set GHYDRA_EMU=1 or {"emu": {"enabled": true}} in ~/.ghydra/config.json.',
+            "EMU_DISABLED",
+        )
+    try:
+        req = _core_emu_validate_request(
+            code_hex,
+            arch,
+            base_addr,
+            end_addr=end_addr or None,
+            regs=regs_json or None,
+            mem_writes=mem_writes_json or None,
+            args=args_json or None,
+            max_steps=min(int(max_steps), int(cfg["max_steps"])) if not isinstance(max_steps, bool) else max_steps,
+            timeout_sec=min(float(timeout_sec), float(cfg["timeout_sec"])) if not isinstance(timeout_sec, bool) else timeout_sec,
+        )
+    except ValueError as exc:
+        msg = str(exc)
+        raise _EmuFailure(msg, "EMU_UNSUPPORTED_ARCH" if "Unsupported" in msg else "EMU_ERROR") from exc
+
+    try:
+        uc_mod = importlib.import_module("unicorn")
+    except Exception as exc:  # noqa: BLE001
+        raise _EmuFailure(
+            f"Unicorn engine is not installed ({exc}); install with `pip install unicorn`.",
+            "EMU_MISSING",
+        ) from exc
+
+    uc_arch, uc_mode = _emu_uc_arch_mode(uc_mod, req["arch"])
+    canon = req["arch"]["arch"]
+    ptr_size = req["arch"]["ptr_size"]
+    endian_str = "big" if req["arch"]["endian"] == "be" else "little"
+    try:
+        mu = uc_mod.Uc(uc_arch, uc_mode)
+    except Exception as exc:  # noqa: BLE001
+        raise _EmuFailure(f"Failed to initialize Unicorn VM for {canon}: {exc}", "EMU_ERROR") from exc
+
+    mapped = []
+
+    def _ensure_mapped(addr: int, size: int) -> None:
+        p_s, p_len = _emu_page_align(addr, size)
+        cur = p_s
+        while cur < p_s + p_len:
+            if not any(ms <= cur < me for ms, me in mapped):
+                mu.mem_map(cur, 0x1000)
+                mapped.append((cur, cur + 0x1000))
+            cur += 0x1000
+
+    base_ea = req["base_addr"]
+    code_bytes = req["code_bytes"]
+    _ensure_mapped(base_ea, max(len(code_bytes), 0x1000))
+    mu.mem_write(base_ea, code_bytes)
+
+    _ensure_mapped(_CORE_EMU_DEFAULT_STACK_ADDR, _CORE_EMU_DEFAULT_STACK_SIZE)
+    _ensure_mapped(_CORE_EMU_RETURN_SENTINEL, 0x1000)
+    sp_top = _CORE_EMU_DEFAULT_STACK_ADDR + _CORE_EMU_DEFAULT_STACK_SIZE - 0x200
+    sp_id = _emu_reg_const(uc_mod, canon, req["cc"]["sp_reg"])
+    if sp_id is not None:
+        mu.reg_write(sp_id, sp_top)
+
+    if canon in ("x86", "x86_64"):
+        sp_top -= ptr_size
+        mu.mem_write(sp_top, _CORE_EMU_RETURN_SENTINEL.to_bytes(ptr_size, endian_str))
+        if sp_id is not None:
+            mu.reg_write(sp_id, sp_top)
+    elif req["cc"]["lr_reg"]:
+        lr_id = _emu_reg_const(uc_mod, canon, req["cc"]["lr_reg"])
+        if lr_id is not None:
+            mu.reg_write(lr_id, _CORE_EMU_RETURN_SENTINEL)
+
+    for reg in req["mem_writes"]:
+        _ensure_mapped(reg["address"], len(reg["bytes"]))
+        mu.mem_write(reg["address"], reg["bytes"])
+
+    heap_cur = _CORE_EMU_DEFAULT_HEAP_ADDR
+    alloc_bufs = []
+    arg_vals = []
+    for arg in req["args"]:
+        if isinstance(arg, int) and not isinstance(arg, bool):
+            arg_vals.append(int(arg))
+        elif isinstance(arg, str):
+            blob = arg.encode("utf-8") + b"\x00"
+            _ensure_mapped(heap_cur, max(len(blob), 0x100))
+            mu.mem_write(heap_cur, blob)
+            alloc_bufs.append((heap_cur, max(len(blob), 0x100)))
+            arg_vals.append(heap_cur)
+            heap_cur += 0x1000
+        elif isinstance(arg, dict):
+            raw_hex = arg.get("bytes") or arg.get("data_hex") or ""
+            bdata = bytes.fromhex(str(raw_hex).replace("0x", "").strip()) if raw_hex else b""
+            olen = max(len(bdata), int(arg.get("out_len") or 256))
+            _ensure_mapped(heap_cur, olen)
+            if bdata:
+                mu.mem_write(heap_cur, bdata)
+            alloc_bufs.append((heap_cur, olen))
+            arg_vals.append(heap_cur)
+            heap_cur += max(0x1000, ((olen + 0xFFF) & ~0xFFF))
+        else:
+            pv = _core_emu_parse_ea(arg)
+            arg_vals.append(pv if pv is not None else 0)
+
+    arg_regs = req["cc"]["arg_regs"]
+    for idx, val in enumerate(arg_vals):
+        if idx < len(arg_regs):
+            rid = _emu_reg_const(uc_mod, canon, arg_regs[idx])
+            if rid is not None:
+                mu.reg_write(rid, val)
+        elif req["cc"]["stack_args"]:
+            off = (idx - len(arg_regs) + 1) * ptr_size
+            mu.mem_write(sp_top + off, val.to_bytes(ptr_size, endian_str))
+
+    for rn, rv in req["regs"].items():
+        rid = _emu_reg_const(uc_mod, canon, rn)
+        if rid is not None:
+            mu.reg_write(rid, rv)
+
+    watch_list = [str(w).strip().lower() for w in (watch_regs or []) if str(w).strip()]
+    watch_ids = {w: _emu_reg_const(uc_mod, canon, w) for w in watch_list}
+    steps = 0
+    stop_reason = "completed"
+    dirty_pages = {}
+    trace_rows = []
+    deadline = time.monotonic() + req["timeout_sec"]
+
+    def _code_hook(uc_inst, addr, size, _ud):
+        nonlocal steps, stop_reason
+        if time.monotonic() >= deadline:
+            stop_reason = "timeout"
+            uc_inst.emu_stop()
+            return
+        steps += 1
+        if steps > req["max_steps"]:
+            stop_reason = "step_limit"
+            uc_inst.emu_stop()
+            return
+        if watch_list and len(trace_rows) < 200:
+            snap = {"pc": hex(addr)}
+            for wn, wid in watch_ids.items():
+                if wid is not None:
+                    try:
+                        snap[wn] = hex(uc_inst.reg_read(wid))
+                    except Exception:  # noqa: BLE001
+                        pass
+            trace_rows.append(snap)
+        if addr == _CORE_EMU_RETURN_SENTINEL:
+            stop_reason = "returned"
+            uc_inst.emu_stop()
+
+    def _mem_hook(_uc_inst, _acc, addr, size, _val, _ud):
+        if size <= 0:
+            return
+        ps, plen = _emu_page_align(addr, size)
+        cur = ps
+        while cur < ps + plen:
+            old = dirty_pages.get(cur)
+            lo = max(cur, addr) if old is None else min(old[0], max(cur, addr))
+            hi = min(cur + 0x1000, addr + size) if old is None else max(old[1], min(cur + 0x1000, addr + size))
+            dirty_pages[cur] = (lo, hi)
+            cur += 0x1000
+
+    mu.hook_add(getattr(uc_mod, "UC_HOOK_CODE", 4), _code_hook)
+    mu.hook_add(getattr(uc_mod, "UC_HOOK_MEM_WRITE", 2048), _mem_hook)
+    stop_ea = req["end_addr"] if req["end_addr"] is not None else (base_ea + len(code_bytes))
+    start_pc = (base_ea | 1) if canon == "arm_thumb" else base_ea
+    fault_detail = ""
+    try:
+        mu.emu_start(start_pc, stop_ea, timeout=int(req["timeout_sec"] * 1_000_000), count=req["max_steps"])
+    except Exception as exc:  # noqa: BLE001
+        stop_reason = "fault"
+        fault_detail = str(exc)
+
+    ret_name = req["cc"]["ret_reg"]
+    ret_id = _emu_reg_const(uc_mod, canon, ret_name)
+    ret_val = hex(mu.reg_read(ret_id)) if ret_id is not None else None
+    pc_id = _emu_reg_const(uc_mod, canon, req["cc"]["pc_reg"])
+    final_pc = hex(mu.reg_read(pc_id)) if pc_id is not None else None
+
+    reg_snap = {}
+    for rn in sorted(set([ret_name, req["cc"]["sp_reg"], req["cc"]["pc_reg"], *req["regs"].keys(), *watch_list])):
+        rid = _emu_reg_const(uc_mod, canon, rn)
+        if rid is not None:
+            try:
+                reg_snap[rn] = hex(mu.reg_read(rid))
+            except Exception:  # noqa: BLE001
+                pass
+
+    dirty_regions = []
+    mem_blobs = {}
+    for ps in sorted(dirty_pages):
+        lo, hi = dirty_pages[ps]
+        try:
+            blob = bytes(mu.mem_read(lo, min(max(1, hi - lo), 4096)))
+        except Exception:  # noqa: BLE001
+            blob = b""
+        mem_blobs[hex(lo)] = blob
+        dirty_regions.append({"address": hex(lo), "size": len(blob), "hex_preview": blob[:64].hex()})
+    for ba, blen in alloc_bufs:
+        try:
+            mem_blobs.setdefault(hex(ba), bytes(mu.mem_read(ba, min(blen, 4096))))
+        except Exception:  # noqa: BLE001
+            pass
+
+    result = {
+        "arch": canon,
+        "base_addr": hex(base_ea),
+        "final_pc": final_pc,
+        "stop_reason": stop_reason,
+        "fault": fault_detail or None,
+        "steps": steps,
+        "return_reg": ret_name,
+        "return_value": ret_val,
+        "registers": reg_snap,
+        "dirty_regions": dirty_regions[:50],
+        "decoded_strings": _core_emu_extract_readable_strings(mem_blobs),
+        "trace": trace_rows,
+    }
+    result["summary"] = _core_emu_summarize_result(result)
+    return result
+
+
+def _emu_read_ghidra_slice(ghidra_port: int, address: str, max_bytes: int) -> tuple[str, str, str, str]:
+    prog = safe_get(ghidra_port, "program")
+    if not isinstance(prog, dict) or prog.get("success") is False or prog.get("error"):
+        raise _EmuFailure("Failed to read Ghidra /program metadata.", "EMU_ERROR")
+    pinfo = prog.get("result") if isinstance(prog.get("result"), dict) else prog
+    lang = str(pinfo.get("languageId") or pinfo.get("architecture") or "").strip()
+    if not lang:
+        raise _EmuFailure("Ghidra /program did not report languageId.", "EMU_UNSUPPORTED_ARCH")
+
+    fn_resp = safe_get(ghidra_port, f"functions/{quote(str(address), safe='')}")
+    fn_info = fn_resp.get("result") if isinstance(fn_resp, dict) and isinstance(fn_resp.get("result"), dict) else (fn_resp if isinstance(fn_resp, dict) else {})
+    fn_name = str(fn_info.get("name") or address)
+    fn_addr = str(fn_info.get("address") or address)
+    ea = _core_emu_parse_ea(fn_addr)
+    if ea is None:
+        raise _EmuFailure(f"Invalid Ghidra function address {fn_addr!r}.", "EMU_ERROR")
+    raw_sz = fn_info.get("size")
+    fn_size = int(raw_sz) if isinstance(raw_sz, int) and not isinstance(raw_sz, bool) and raw_sz > 0 else int(max_bytes)
+    read_len = max(16, min(fn_size, int(max_bytes)))
+
+    mem = safe_get(ghidra_port, "memory/read", {"address": hex(ea), "length": read_len})
+    minfo = mem.get("result") if isinstance(mem, dict) and isinstance(mem.get("result"), dict) else (mem if isinstance(mem, dict) else {})
+    hex_str = str(minfo.get("hexBytes") or minfo.get("hex") or minfo.get("bytes") or "").strip()
+    if not hex_str:
+        raise _EmuFailure(f"Ghidra /memory/read returned no bytes at {hex(ea)}.", "EMU_ERROR")
+    return lang, hex(ea), fn_name, hex_str
+
+
+@mcp.tool()
+@text_output
+def emu_status() -> dict:
+    """Check micro-emulator configuration and Unicorn/Qiling/Capstone availability.
+
+    Returns:
+        dict: Resolved emulator settings and installed Python backend details
+    """
+    return {"success": True, "result": {"config": _emu_settings(), "backend": _emu_check_available()}}
+
+
+@mcp.tool()
+@text_output
+def emu_run(
+    code_hex: str,
+    arch: str,
+    base_addr: str,
+    end_addr: str = "",
+    regs_json: EmuJsonArg = "",
+    mem_writes_json: EmuJsonArg = "",
+    args_json: EmuJsonArg = "",
+    max_steps: int = 10000,
+    timeout_sec: float = 5.0,
+) -> dict:
+    """Emulate a raw machine-code hex slice in an isolated Unicorn VM (opt-in required).
+
+    Args:
+        code_hex: Hex-encoded machine code bytes
+        arch: Architecture ('x86_64', 'arm64', 'arm_thumb', ...) or Ghidra languageId
+        base_addr: Base hex address to map code slice
+        end_addr: Optional stop hex address
+        regs_json: Optional JSON object mapping register names to initial hex/int values
+        mem_writes_json: Optional JSON array of {address, data_hex/text/size} pre-populated memory blocks
+        args_json: Optional JSON array of calling-convention arguments (ints, strings, buffer specs)
+        max_steps: Instruction step cap (default: 10000, max: 100000)
+        timeout_sec: Wall-clock timeout in seconds (default: 5.0, max: 10.0)
+
+    Returns:
+        dict: Stop reason, steps, final registers, dirty memory regions, and extracted ASCII/UTF-16LE strings
+    """
+    try:
+        res = _emu_execute(
+            code_hex, arch, base_addr,
+            end_addr=end_addr, regs_json=regs_json, mem_writes_json=mem_writes_json,
+            args_json=args_json, max_steps=max_steps, timeout_sec=timeout_sec,
+        )
+        return {"success": True, "result": res}
+    except _EmuFailure as exc:
+        return _emu_error(str(exc), code=exc.code)
+
+
+@mcp.tool()
+@text_output
+def emu_function(
+    address: str,
+    args_json: EmuJsonArg = "",
+    regs_json: EmuJsonArg = "",
+    mem_writes_json: EmuJsonArg = "",
+    max_bytes: int = 4096,
+    max_steps: int = 20000,
+    timeout_sec: float = 5.0,
+    apply_comment: bool = False,
+    port: int | None = None,
+) -> dict:
+    """Emulate a Ghidra function slice in Unicorn to recover decrypted strings and return values.
+
+    Args:
+        address: Function address in the active Ghidra program
+        args_json: Optional JSON array of calling-convention arguments
+        regs_json: Optional JSON object of initial registers
+        mem_writes_json: Optional JSON array of extra memory regions to populate
+        max_bytes: Maximum instruction bytes to read from Ghidra (default: 4096)
+        max_steps: Maximum emulation steps (default: 20000)
+        timeout_sec: Wall-clock timeout in seconds (default: 5.0)
+        apply_comment: Write recovered return value and strings back as a Ghidra comment
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: Emulation output, recovered strings, and comment application status
+    """
+    try:
+        cfg = _emu_settings()
+        if not cfg["enabled"]:
+            raise _EmuFailure(
+                'Micro-emulator integration is disabled. Set GHYDRA_EMU=1 or {"emu": {"enabled": true}} in ~/.ghydra/config.json.',
+                "EMU_DISABLED",
+            )
+        ghidra_port = _get_instance_port(port)
+        lang, fn_addr, fn_name, hex_str = _emu_read_ghidra_slice(ghidra_port, address, max_bytes)
+        res = _emu_execute(
+            hex_str, lang, fn_addr,
+            regs_json=regs_json, mem_writes_json=mem_writes_json, args_json=args_json,
+            max_steps=max_steps, timeout_sec=timeout_sec,
+        )
+        res["function"] = fn_name
+        res["language_id"] = lang
+        applied = False
+        if apply_comment:
+            strs = [s["text"] for s in (res.get("decoded_strings") or [])[:5]]
+            note = f"Emu ({res['stop_reason']}, {res['steps']} steps): ret={res.get('return_value')}"
+            if strs:
+                note += f" | strings={strs!r}"
+            pr = safe_patch(ghidra_port, f"functions/{quote(fn_addr, safe='')}", {"comment": note})
+            applied = isinstance(pr, dict) and pr.get("success", True) is not False and not pr.get("error")
+        res["comment_applied"] = applied
+        return {"success": True, "result": res}
+    except _EmuFailure as exc:
+        return _emu_error(str(exc), code=exc.code)
+
+
+@mcp.tool()
+@text_output
+def emu_trace_values(
+    address: str,
+    watch_regs_csv: str = "",
+    regs_json: EmuJsonArg = "",
+    max_bytes: int = 4096,
+    max_steps: int = 10000,
+    timeout_sec: float = 5.0,
+    port: int | None = None,
+) -> dict:
+    """Trace register state transitions per instruction across a Ghidra function slice.
+
+    Args:
+        address: Starting hex address in the active Ghidra program
+        watch_regs_csv: Comma-separated register names to record (default: ABI return + arg regs)
+        regs_json: Optional JSON object of initial registers
+        max_bytes: Maximum instruction bytes to fetch from Ghidra (default: 4096)
+        max_steps: Maximum instruction steps (default: 10000)
+        timeout_sec: Wall-clock timeout in seconds (default: 5.0)
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: Instruction trace table of PC and watched registers plus final state
+    """
+    try:
+        cfg = _emu_settings()
+        if not cfg["enabled"]:
+            raise _EmuFailure(
+                'Micro-emulator integration is disabled. Set GHYDRA_EMU=1 or {"emu": {"enabled": true}} in ~/.ghydra/config.json.',
+                "EMU_DISABLED",
+            )
+        ghidra_port = _get_instance_port(port)
+        lang, fn_addr, fn_name, hex_str = _emu_read_ghidra_slice(ghidra_port, address, max_bytes)
+        cc = _core_emu_calling_convention_for(lang)
+        watch = [w.strip() for w in str(watch_regs_csv or "").split(",") if w.strip()] or [cc["ret_reg"], *cc["arg_regs"][:3]]
+        res = _emu_execute(
+            hex_str, lang, fn_addr,
+            regs_json=regs_json, max_steps=max_steps, timeout_sec=timeout_sec, watch_regs=watch,
+        )
+        res["function"] = fn_name
+        res["watched_registers"] = watch
+        return {"success": True, "result": res}
+    except _EmuFailure as exc:
+        return _emu_error(str(exc), code=exc.code)
+
+
 # ================= Project Management =================
 
 @mcp.tool()
@@ -21683,6 +22553,7 @@ _TOOL_GROUPS = {
     "x64dbg": {"x64dbg"},
     "ida": {"ida"},
     "frida": {"frida"},
+    "emu": {"emu"},
     "runbook": {"runbook"},
     "fleet": {"fleet"},
 }

@@ -48,6 +48,7 @@ CORE_MODULES = (
     "ghydra/core/raw_import.py",
     "ghydra/core/ida_sync.py",
     "ghydra/core/frida_trace.py",
+    "ghydra/core/emu_core.py",
 )
 
 #: Per module, the public name -> the private name the bridge uses.
@@ -215,6 +216,26 @@ CORE_RENAMES = {
         "summarize_capture": "_core_frida_summarize_capture",
         "compare_process_captures": "_core_frida_compare_process_captures",
         "correlate_capture_with_static": "_core_frida_correlate_capture_with_static",
+    },
+    "ghydra/core/emu_core.py": {
+        "MAX_EMU_STEPS": "_CORE_EMU_MAX_STEPS",
+        "MAX_EMU_TIMEOUT_SEC": "_CORE_EMU_MAX_TIMEOUT_SEC",
+        "MAX_EMU_CODE_BYTES": "_CORE_EMU_MAX_CODE_BYTES",
+        "MAX_EMU_MEM_REGIONS": "_CORE_EMU_MAX_MEM_REGIONS",
+        "DEFAULT_STACK_ADDR": "_CORE_EMU_DEFAULT_STACK_ADDR",
+        "DEFAULT_STACK_SIZE": "_CORE_EMU_DEFAULT_STACK_SIZE",
+        "DEFAULT_HEAP_ADDR": "_CORE_EMU_DEFAULT_HEAP_ADDR",
+        "EMU_RETURN_SENTINEL": "_CORE_EMU_RETURN_SENTINEL",
+        "SUPPORTED_ARCHS": "_CORE_EMU_SUPPORTED_ARCHS",
+        "_HEX_EA_RE": "_CORE_EMU_HEX_EA_RE",
+        "_NON_IMAGE_SPACES": "_CORE_EMU_NON_IMAGE_SPACES",
+        "parse_emu_ea": "_core_emu_parse_ea",
+        "normalize_arch": "_core_emu_normalize_arch",
+        "calling_convention_for": "_core_emu_calling_convention_for",
+        "_decode_hex_blob": "_core_emu_decode_hex_blob",
+        "validate_emu_request": "_core_emu_validate_request",
+        "extract_readable_strings": "_core_emu_extract_readable_strings",
+        "summarize_emu_result": "_core_emu_summarize_result",
     },
 }
 
