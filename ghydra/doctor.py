@@ -352,15 +352,17 @@ def check_ida(config: GhidraConfig) -> Check:
         )
 
     url = str(settings.get("url") or "").strip()
-    raw_port: Any = ida_helper.raw_port_for_validation(raw_section)
-    try:
-        port = ida_helper.validate_raw_port(raw_port)
-    except ida_helper.IDAError:
-        return Check(
-            "ida", STATUS_FAIL,
-            f"IDA integration has invalid configured port {raw_port!r}",
-            "Update ida.port in ~/.ghydra/config.json to a valid TCP port (1-65535).",
-        )
+    port = 0
+    if not url:
+        raw_port: Any = ida_helper.raw_port_for_validation(raw_section)
+        try:
+            port = ida_helper.validate_raw_port(raw_port)
+        except ida_helper.IDAError:
+            return Check(
+                "ida", STATUS_FAIL,
+                f"IDA integration has invalid configured port {raw_port!r}",
+                "Update ida.port in ~/.ghydra/config.json to a valid TCP port (1-65535).",
+            )
     host = str(settings.get("host") or ida_helper.DEFAULT_HOST)
     allow_remote = bool(settings.get("allow_remote"))
     allow_unsafe = bool(settings.get("allow_unsafe"))
@@ -407,6 +409,15 @@ def check_ida(config: GhidraConfig) -> Check:
 
     instances = ida_helper.discover_instances(allow_remote=allow_remote, timeout=1.5)
     reachable = [inst for inst in instances if inst.get("reachable")]
+    configured_host = str(
+        raw_section.get("host") or os.environ.get(ida_helper.ENV_HOST) or ""
+    ).strip()
+    if configured_host:
+        want_host = ida_helper.connectable_host(configured_host).lower()
+        reachable = [
+            inst for inst in reachable
+            if ida_helper.connectable_host(inst.get("host")).lower() == want_host
+        ]
     if not reachable:
         idalib_info = ida_helper.check_idalib_available()
         if idalib_info.get("available"):

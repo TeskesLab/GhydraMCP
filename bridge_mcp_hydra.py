@@ -2440,7 +2440,7 @@ def _core_raw_import_arguments(options):
 # <<< end generated from ghydra/core/raw_import.py
 
 
-# >>> generated from ghydra/core/ida_sync.py (152b464ae3c5ec20) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/ida_sync.py (eb399e3d3c50b9ab) — edit the core, then run scripts/gen_core.py
 _CORE_IDA_SYNC_DIRECTIONS = ('ghidra-to-ida', 'ida-to-ghidra')
 
 _CORE_IDA_MAX_EXPORT_STEM_LEN = 120
@@ -2451,7 +2451,7 @@ _CORE_IDA_GENERIC_NAME_RE = re.compile('^(?:FUN_|sub_|LAB_|loc_|j_sub_|nullsub_)
 
 _CORE_IDA_PATH_DRIVE_RE = re.compile('^[A-Za-z]:')
 
-_CORE_IDALIB_EXPORT_SCRIPT = '\nimport hashlib, json, os, re, sys\ntarget, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]\nclaim_token = sys.argv[6] if len(sys.argv) > 6 else ""\n\ndef _atomically_write_text(dest_path, content):\n    if os.path.islink(dest_path):\n        raise OSError(f"Refusing to overwrite symlink {dest_path}")\n    tmp_path = f"{dest_path}.tmp.{os.getpid()}"\n    try:\n        with open(tmp_path, "w", encoding="utf-8") as fh:\n            fh.write(content)\n        os.replace(tmp_path, dest_path)\n    except Exception:\n        try:\n            if os.path.lexists(tmp_path):\n                os.remove(tmp_path)\n        except OSError:\n            pass\n        raise\n\ndef _record_attempt(filename):\n    try:\n        with open(os.path.join(out_dir, ".ghydra_attempt"), "a", encoding="utf-8") as fh:\n            fh.write(filename + "\\n")\n    except OSError:\n        pass\n\ndef _verify_claim(record_worker=False):\n    if not claim_token:\n        return\n    marker_path = os.path.join(out_dir, ".streaming")\n    lock_path = os.path.join(out_dir, ".streaming.lock")\n    os.makedirs(out_dir, exist_ok=True)\n    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)\n    locked = False\n    try:\n        if os.name == "nt":\n            import msvcrt\n            if os.fstat(fd).st_size == 0:\n                os.write(fd, b"\\0")\n            os.lseek(fd, 0, os.SEEK_SET)\n            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)\n        else:\n            import fcntl\n            fcntl.flock(fd, fcntl.LOCK_EX)\n        locked = True\n        with open(marker_path, "r", encoding="utf-8") as mf:\n            raw = json.load(mf)\n        if not isinstance(raw, dict) or raw.get("token") != claim_token:\n            sys.stderr.write("CLAIM_LOST: streaming claim replaced\\n")\n            sys.exit(14)\n        if record_worker and raw.get("worker_pid") != os.getpid():\n            raw["worker_pid"] = os.getpid()\n            tmp_marker = marker_path + f".tmp.{os.getpid()}"\n            with open(tmp_marker, "w", encoding="utf-8") as mf:\n                json.dump(raw, mf)\n                mf.write("\\n")\n            os.replace(tmp_marker, marker_path)\n    except SystemExit:\n        raise\n    except Exception:\n        sys.stderr.write("CLAIM_LOST: unable to verify streaming claim\\n")\n        sys.exit(14)\n    finally:\n        if locked:\n            try:\n                if os.name == "nt":\n                    import msvcrt\n                    os.lseek(fd, 0, os.SEEK_SET)\n                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)\n                else:\n                    import fcntl\n                    fcntl.flock(fd, fcntl.LOCK_UN)\n            except OSError:\n                pass\n        try:\n            os.close(fd)\n        except OSError:\n            pass\n\n_verify_claim(record_worker=True)\nwanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]\nwanted_set = set(wanted)\nwanted_lower = {w.lower() for w in wanted}\nmax_count = int(max_fns)\nwant_asm = include_disasm == "1"\ntry:\n    import idapro\nexcept ImportError as exc:\n    sys.stderr.write("MISSING_IDAPRO: " + str(exc) + "\\n")\n    sys.exit(12)\n\nrc = idapro.open_database(target, run_auto_analysis=True)\nif rc:\n    sys.stderr.write(f"OPEN_FAILED ({rc}): {target}\\n")\n    sys.exit(13)\n\ntry:\n    import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt\n    idaapi.auto_wait()\n    has_hexrays = bool(ida_hexrays.init_hexrays_plugin())\n    md5_hex = ""\n    try:\n        raw_md5 = ida_nalt.retrieve_input_file_md5()\n        if isinstance(raw_md5, (bytes, bytearray)):\n            md5_hex = raw_md5.hex().lower()\n        else:\n            md5_hex = str(raw_md5 or "").strip().lower()\n        if md5_hex:\n            _atomically_write_text(os.path.join(out_dir, ".idalib_md5"), md5_hex)\n    except Exception:\n        pass\n    all_eas = list(idautils.Functions())\n    total_functions = len(all_eas)\n    selected_entries = []\n    if wanted:\n        all_entries = [(ea, ida_funcs.get_func_name(ea) or hex(ea), hex(ea)) for ea in all_eas]\n        seen_eas = set()\n        exact_targets = set()\n        for target in wanted:\n            t_low = target.lower()\n            t_ea = None\n            if t_low.startswith("0x"):\n                try:\n                    t_ea = int(target, 16)\n                except ValueError:\n                    t_ea = None\n            exact_hits = [item for item in all_entries if item[1] == target]\n            if not exact_hits:\n                exact_hits = [\n                    item for item in all_entries\n                    if item[2].lower() == t_low or (t_ea is not None and item[0] == t_ea)\n                ]\n            if exact_hits:\n                exact_targets.add(target)\n                for item in exact_hits:\n                    if item[0] not in seen_eas:\n                        seen_eas.add(item[0])\n                        selected_entries.append(item)\n        for target in wanted:\n            if target in exact_targets:\n                continue\n            t_low = target.lower()\n            ci_hits = [item for item in all_entries if item[1].lower() == t_low]\n            if len(ci_hits) == 1 and ci_hits[0][0] not in seen_eas:\n                seen_eas.add(ci_hits[0][0])\n                selected_entries.append(ci_hits[0])\n        if max_count >= 0:\n            selected_entries = selected_entries[:max_count]\n    else:\n        for ea in all_eas:\n            if max_count >= 0 and len(selected_entries) >= max_count:\n                break\n            selected_entries.append((ea, ida_funcs.get_func_name(ea) or hex(ea), hex(ea)))\n\n    reserved_stems = (\n        "con", "prn", "aux", "nul",\n        "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",\n        "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",\n    )\n    records = []\n    failed = 0\n    seen_slugs = set()\n    try:\n        for _existing in os.listdir(out_dir):\n            _low = _existing.lower()\n            if _low.endswith(".asm"):\n                seen_slugs.add(_low[:-4])\n            elif _low.endswith(".c"):\n                seen_slugs.add(_low[:-2])\n    except OSError:\n        pass\n    _verify_claim()\n    for ea, name, addr_hex in selected_entries:\n        max_stem = 120\n        cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "")).strip("._-")\n        if not cleaned or cleaned in (".", ".."):\n            cleaned = f"fn_{ea:x}"\n        if cleaned.split(".", 1)[0].lower() in reserved_stems:\n            cleaned = f"fn_{cleaned}"\n        if len(cleaned) > max_stem:\n            digest8 = hashlib.sha256(name.encode("utf-8", errors="replace")).hexdigest()[:8]\n            prefix = cleaned[:max_stem - 9].rstrip("._-") or "fn"\n            cleaned = f"{prefix}_{digest8}"\n        base_slug = cleaned\n\n        def _with_suffix(stem, suffix):\n            room = max(1, max_stem - len(suffix))\n            head = stem[:room].rstrip("._-") or "fn"\n            return f"{head}{suffix}"\n\n        slug = base_slug\n        if slug.lower() in seen_slugs:\n            slug = _with_suffix(base_slug, f"_{ea:x}")\n            suffix_idx = 1\n            while slug.lower() in seen_slugs:\n                slug = _with_suffix(base_slug, f"_{suffix_idx}")\n                suffix_idx += 1\n        seen_slugs.add(slug.lower())\n        c_file = f"{slug}.c"\n        asm_file = f"{slug}.asm"\n        c_ok = False\n        if has_hexrays:\n            try:\n                cfunc = ida_hexrays.decompile(ea)\n                if cfunc:\n                    _atomically_write_text(os.path.join(out_dir, c_file), str(cfunc) + "\\n")\n                    _record_attempt(c_file)\n                    c_ok = True\n            except Exception:\n                c_ok = False\n        asm_ok = False\n        if want_asm:\n            try:\n                lines = []\n                for item_ea in idautils.FuncItems(ea):\n                    dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")\n                    lines.append(f"{hex(item_ea)}: {dis}")\n                if lines:\n                    _atomically_write_text(os.path.join(out_dir, asm_file), "\\n".join(lines) + "\\n")\n                    _record_attempt(asm_file)\n                    asm_ok = True\n            except Exception:\n                asm_ok = False\n        if not c_ok or (want_asm and not asm_ok):\n            failed += 1\n        records.append({\n            "addr": addr_hex,\n            "name": name,\n            "slug": slug,\n            "file_c": c_file if c_ok else None,\n            "file_asm": asm_file if asm_ok else None,\n        })\n    _verify_claim()\n    _atomically_write_text(\n        os.path.join(out_dir, "index.jsonl"),\n        "".join(json.dumps(rec) + "\\n" for rec in records),\n    )\n    complete = (not wanted_lower) and (len(records) >= total_functions)\n    try:\n        _atomically_write_text(\n            os.path.join(out_dir, ".idalib_meta.json"),\n            json.dumps({"md5": md5_hex, "total_functions": total_functions, "complete": complete}),\n        )\n    except Exception:\n        pass\nfinally:\n    idapro.close_database(save=False)\n'
+_CORE_IDALIB_EXPORT_SCRIPT = '\nimport hashlib, json, os, re, sys\ntarget, out_dir, funcs_json, max_fns, include_disasm = sys.argv[1:6]\nclaim_token = sys.argv[6] if len(sys.argv) > 6 else ""\n\ndef _atomically_write_text(dest_path, content):\n    if os.path.islink(dest_path):\n        raise OSError(f"Refusing to overwrite symlink {dest_path}")\n    tmp_path = f"{dest_path}.tmp.{os.getpid()}"\n    try:\n        with open(tmp_path, "w", encoding="utf-8") as fh:\n            fh.write(content)\n        os.replace(tmp_path, dest_path)\n    except Exception:\n        try:\n            if os.path.lexists(tmp_path):\n                os.remove(tmp_path)\n        except OSError:\n            pass\n        raise\n\ndef _record_attempt(filename):\n    try:\n        with open(os.path.join(out_dir, ".ghydra_attempt"), "a", encoding="utf-8") as fh:\n            fh.write(filename + "\\n")\n    except OSError:\n        pass\n\ndef _verify_claim(record_worker=False):\n    if not claim_token:\n        return\n    marker_path = os.path.join(out_dir, ".streaming")\n    lock_path = os.path.join(out_dir, ".streaming.lock")\n    os.makedirs(out_dir, exist_ok=True)\n    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o644)\n    locked = False\n    try:\n        if os.name == "nt":\n            import msvcrt\n            if os.fstat(fd).st_size == 0:\n                os.write(fd, b"\\0")\n            os.lseek(fd, 0, os.SEEK_SET)\n            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)\n        else:\n            import fcntl\n            fcntl.flock(fd, fcntl.LOCK_EX)\n        locked = True\n        with open(marker_path, "r", encoding="utf-8") as mf:\n            raw = json.load(mf)\n        if not isinstance(raw, dict) or raw.get("token") != claim_token:\n            sys.stderr.write("CLAIM_LOST: streaming claim replaced\\n")\n            sys.exit(14)\n        if record_worker and raw.get("worker_pid") != os.getpid():\n            raw["worker_pid"] = os.getpid()\n            tmp_marker = marker_path + f".tmp.{os.getpid()}"\n            with open(tmp_marker, "w", encoding="utf-8") as mf:\n                json.dump(raw, mf)\n                mf.write("\\n")\n            os.replace(tmp_marker, marker_path)\n    except SystemExit:\n        raise\n    except Exception:\n        sys.stderr.write("CLAIM_LOST: unable to verify streaming claim\\n")\n        sys.exit(14)\n    finally:\n        if locked:\n            try:\n                if os.name == "nt":\n                    import msvcrt\n                    os.lseek(fd, 0, os.SEEK_SET)\n                    msvcrt.locking(fd, msvcrt.LK_UNLCK, 1)\n                else:\n                    import fcntl\n                    fcntl.flock(fd, fcntl.LOCK_UN)\n            except OSError:\n                pass\n        try:\n            os.close(fd)\n        except OSError:\n            pass\n\n_verify_claim(record_worker=True)\nwanted = [str(f).strip() for f in json.loads(funcs_json) if str(f).strip()]\nwanted_set = set(wanted)\nwanted_lower = {w.lower() for w in wanted}\nmax_count = int(max_fns)\nwant_asm = include_disasm == "1"\ntry:\n    import idapro\nexcept ImportError as exc:\n    sys.stderr.write("MISSING_IDAPRO: " + str(exc) + "\\n")\n    sys.exit(12)\n\nrc = idapro.open_database(target, run_auto_analysis=True)\nif rc:\n    sys.stderr.write(f"OPEN_FAILED ({rc}): {target}\\n")\n    sys.exit(13)\n\ntry:\n    import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt\n    idaapi.auto_wait()\n    has_hexrays = bool(ida_hexrays.init_hexrays_plugin())\n    md5_hex = ""\n    ida_base_hex = ""\n    try:\n        ida_base_hex = hex(int(idaapi.get_imagebase()))\n    except Exception:\n        ida_base_hex = ""\n    try:\n        raw_md5 = ida_nalt.retrieve_input_file_md5()\n        if isinstance(raw_md5, (bytes, bytearray)):\n            md5_hex = raw_md5.hex().lower()\n        else:\n            md5_hex = str(raw_md5 or "").strip().lower()\n        if md5_hex:\n            _atomically_write_text(os.path.join(out_dir, ".idalib_md5"), md5_hex)\n    except Exception:\n        pass\n    all_eas = list(idautils.Functions())\n    total_functions = len(all_eas)\n    selected_entries = []\n    if wanted:\n        all_entries = [(ea, ida_funcs.get_func_name(ea) or hex(ea), hex(ea)) for ea in all_eas]\n        seen_eas = set()\n        exact_targets = set()\n        for target in wanted:\n            t_low = target.lower()\n            t_ea = None\n            if t_low.startswith("0x"):\n                try:\n                    t_ea = int(target, 16)\n                except ValueError:\n                    t_ea = None\n            exact_hits = [item for item in all_entries if item[1] == target]\n            if not exact_hits:\n                exact_hits = [\n                    item for item in all_entries\n                    if item[2].lower() == t_low or (t_ea is not None and item[0] == t_ea)\n                ]\n            if exact_hits:\n                exact_targets.add(target)\n                for item in exact_hits:\n                    if item[0] not in seen_eas:\n                        seen_eas.add(item[0])\n                        selected_entries.append(item)\n        for target in wanted:\n            if target in exact_targets:\n                continue\n            t_low = target.lower()\n            ci_hits = [item for item in all_entries if item[1].lower() == t_low]\n            if len(ci_hits) == 1 and ci_hits[0][0] not in seen_eas:\n                seen_eas.add(ci_hits[0][0])\n                selected_entries.append(ci_hits[0])\n        if max_count >= 0:\n            selected_entries = selected_entries[:max_count]\n    else:\n        for ea in all_eas:\n            if max_count >= 0 and len(selected_entries) >= max_count:\n                break\n            selected_entries.append((ea, ida_funcs.get_func_name(ea) or hex(ea), hex(ea)))\n\n    reserved_stems = (\n        "con", "prn", "aux", "nul",\n        "com1", "com2", "com3", "com4", "com5", "com6", "com7", "com8", "com9",\n        "lpt1", "lpt2", "lpt3", "lpt4", "lpt5", "lpt6", "lpt7", "lpt8", "lpt9",\n    )\n    records = []\n    failed = 0\n    seen_slugs = set()\n    try:\n        for _existing in os.listdir(out_dir):\n            _low = _existing.lower()\n            if _low.endswith(".asm"):\n                seen_slugs.add(_low[:-4])\n            elif _low.endswith(".c"):\n                seen_slugs.add(_low[:-2])\n    except OSError:\n        pass\n    _verify_claim()\n    for ea, name, addr_hex in selected_entries:\n        max_stem = 120\n        cleaned = re.sub(r"[^A-Za-z0-9._-]+", "_", str(name or "")).strip("._-")\n        if not cleaned or cleaned in (".", ".."):\n            cleaned = f"fn_{ea:x}"\n        if cleaned.split(".", 1)[0].lower() in reserved_stems:\n            cleaned = f"fn_{cleaned}"\n        if len(cleaned) > max_stem:\n            digest8 = hashlib.sha256(name.encode("utf-8", errors="replace")).hexdigest()[:8]\n            prefix = cleaned[:max_stem - 9].rstrip("._-") or "fn"\n            cleaned = f"{prefix}_{digest8}"\n        base_slug = cleaned\n\n        def _with_suffix(stem, suffix):\n            room = max(1, max_stem - len(suffix))\n            head = stem[:room].rstrip("._-") or "fn"\n            return f"{head}{suffix}"\n\n        slug = base_slug\n        if slug.lower() in seen_slugs:\n            slug = _with_suffix(base_slug, f"_{ea:x}")\n            suffix_idx = 1\n            while slug.lower() in seen_slugs:\n                slug = _with_suffix(base_slug, f"_{suffix_idx}")\n                suffix_idx += 1\n        seen_slugs.add(slug.lower())\n        c_file = f"{slug}.c"\n        asm_file = f"{slug}.asm"\n        c_ok = False\n        if has_hexrays:\n            try:\n                cfunc = ida_hexrays.decompile(ea)\n                if cfunc:\n                    _record_attempt(c_file)\n                    _atomically_write_text(os.path.join(out_dir, c_file), str(cfunc) + "\\n")\n                    c_ok = True\n            except Exception:\n                c_ok = False\n        asm_ok = False\n        if want_asm:\n            try:\n                lines = []\n                for item_ea in idautils.FuncItems(ea):\n                    dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")\n                    lines.append(f"{hex(item_ea)}: {dis}")\n                if lines:\n                    _record_attempt(asm_file)\n                    _atomically_write_text(os.path.join(out_dir, asm_file), "\\n".join(lines) + "\\n")\n                    asm_ok = True\n            except Exception:\n                asm_ok = False\n        if not c_ok or (want_asm and not asm_ok):\n            failed += 1\n        records.append({\n            "addr": addr_hex,\n            "name": name,\n            "slug": slug,\n            "file_c": c_file if c_ok else None,\n            "file_asm": asm_file if asm_ok else None,\n        })\n    _verify_claim()\n    _atomically_write_text(\n        os.path.join(out_dir, "index.jsonl"),\n        "".join(json.dumps(rec) + "\\n" for rec in records),\n    )\n    complete = (not wanted_lower) and (len(records) >= total_functions)\n    try:\n        _atomically_write_text(\n            os.path.join(out_dir, ".idalib_meta.json"),\n            json.dumps({\n                "md5": md5_hex,\n                "image_base": ida_base_hex or None,\n                "total_functions": total_functions,\n                "complete": complete,\n            }),\n        )\n    except Exception:\n        pass\nfinally:\n    idapro.close_database(save=False)\n'
 
 def _core_ida_is_generic_name(name):
     """Return True if *name* is empty or an auto-generated placeholder name."""
@@ -2548,7 +2548,7 @@ def _core_ida_parse_ea_with_space(value):
         text = rest.strip()
     elif ':' in text:
         sp, rest = text.split(':', 1)
-        space = sp.strip() or None
+        space = sp.strip()
         text = rest.strip()
     if not text or text.startswith(('-', '+')) or '_' in text or any((c.isspace() for c in text)):
         return (space, None)
@@ -2570,6 +2570,13 @@ def _core_ida_parse_ea(value):
     if offset is None or offset < 0 or (not _core_ida_is_image_address_space(space)):
         return None
     return offset
+
+def _core_ida_is_valid_md5(value):
+    """Return lowercase 32-char non-zero hex MD5 digest if valid, else empty string."""
+    clean = str(value or '').strip().lower()
+    if len(clean) != 32 or not re.fullmatch('[0-9a-f]+', clean) or set(clean) == {'0'}:
+        return ''
+    return clean
 
 def _core_ida_normalize_binary_path(path):
     """Normalize Windows and POSIX executable paths consistently across platforms."""
@@ -2659,9 +2666,9 @@ def _core_ida_verify_binary_identity(ghidra_info, ida_metadata, ida_health=None)
         return {'ok': False, 'code': 'IDA_ERROR', 'message': 'Missing image base on Ghidra or IDA metadata; cannot correlate addresses.'}
     g_space, g_base = _core_ida_parse_ea_with_space(g_base_raw)
     i_space, i_base = _core_ida_parse_ea_with_space(i_base_raw)
-    if g_base is None or i_base is None or g_base < 0 or (i_base < 0) or (g_space is not None and ('::' in g_space or g_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)) or (i_space is not None and ('::' in i_space or i_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)):
+    if g_base is None or i_base is None or g_base < 0 or (i_base < 0) or (g_space is not None and (not g_space or '::' in g_space or g_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)) or (i_space is not None and (not i_space or '::' in i_space or i_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)):
         return {'ok': False, 'code': 'IDA_ERROR', 'message': 'Invalid image base on Ghidra or IDA metadata; cannot correlate addresses.'}
-    return {'ok': True, 'matched_by': matched_by, 'ghidra_base': g_base, 'ida_base': i_base}
+    return {'ok': True, 'matched_by': matched_by, 'ghidra_base': g_base, 'ida_base': i_base, 'ghidra_base_space': g_space, 'ida_base_space': i_space}
 
 def _core_ida_render_export_readme(source_binary, md5, backend, records, failed):
     """Render Markdown summary table for a completed IDA export bundle."""
@@ -2687,13 +2694,19 @@ def _core_ida_tally_ida_mutations(kind, payload, expected, *, truncated=False):
 
     def _unwrap(data):
         if isinstance(data, list):
-            return [i for i in data if isinstance(i, dict)]
+            return ([i for i in data if isinstance(i, dict)], False)
         if isinstance(data, dict):
+            nested_trunc = bool(data.get('truncated'))
             for key in ('result', 'data'):
                 val = data.get(key)
                 if isinstance(val, list):
-                    return [i for i in val if isinstance(i, dict)]
-        return []
+                    return ([i for i in val if isinstance(i, dict)], nested_trunc)
+                if isinstance(val, dict):
+                    val_trunc = nested_trunc or bool(val.get('truncated'))
+                    inner = val.get('data') if isinstance(val.get('data'), list) else val.get('result')
+                    if isinstance(inner, list):
+                        return ([i for i in inner if isinstance(i, dict)], val_trunc)
+        return ([], False)
     if kind == 'rename':
         data = payload if isinstance(payload, dict) else {}
         if 'func' not in data and 'summary' not in data and isinstance(data.get('result'), dict):
@@ -2738,8 +2751,8 @@ def _core_ida_tally_ida_mutations(kind, payload, expected, *, truncated=False):
                 applied = max(0, exp - failed)
             elif exp > 0 and applied + failed < exp:
                 failed += exp - (applied + failed)
-            if is_truncated and failed > item_fail:
-                outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {failed - item_fail} rename failure(s) or unverified item(s) omitted from preview'})
+            if failed > item_fail:
+                outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {failed - item_fail} rename failure(s) or unverified item(s) omitted from preview' if is_truncated else f'Mutation response omitted {failed - item_fail} rename failure(s) from item entries'})
             return (outcomes, applied, failed)
         if summary_ok is not None or summary_failed is not None:
             failed = summary_failed or 0
@@ -2747,12 +2760,12 @@ def _core_ida_tally_ida_mutations(kind, payload, expected, *, truncated=False):
                 applied = summary_ok
             else:
                 applied = 0 if is_truncated else max(0, exp - failed)
-            if is_truncated and applied + failed < exp:
+            if exp > 0 and applied + failed < exp:
                 failed += exp - (applied + failed)
             if exp > 0 and applied + failed > exp:
                 applied = max(0, exp - failed)
-            if is_truncated and failed > 0:
-                outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {failed} rename failure(s) or unverified item(s) omitted from preview'})
+            if failed > 0:
+                outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {failed} rename failure(s) or unverified item(s) omitted from preview' if is_truncated else f'Mutation summary reported {failed} rename failure(s) or unverified item(s)'})
             return (outcomes, applied, failed)
         explicit_empty_rename = isinstance(data.get('func'), list) and len(data.get('func') or []) == 0 or (isinstance(payload, list) and len(payload) == 0)
         if is_truncated or (explicit_empty_rename and exp > 0):
@@ -2760,7 +2773,8 @@ def _core_ida_tally_ida_mutations(kind, payload, expected, *, truncated=False):
                 outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {exp} rename outcome(s) unverified' if is_truncated else f'Mutation response returned an empty batch; {exp} rename outcome(s) unverified'})
             return (outcomes, 0, exp)
         return (outcomes, exp, 0)
-    entries = _unwrap(payload)
+    entries, nested_trunc = _unwrap(payload)
+    is_truncated = is_truncated or nested_trunc
     if entries:
         for entry in entries:
             outcomes.append(entry)
@@ -2773,7 +2787,8 @@ def _core_ida_tally_ida_mutations(kind, payload, expected, *, truncated=False):
             failed += unresolved
             outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {unresolved} {kind} outcome(s) unverified' if is_truncated else f'Mutation response incomplete; {unresolved} {kind} outcome(s) missing'})
         return (outcomes, applied, failed)
-    explicit_empty_list = isinstance(payload, list) or (isinstance(payload, dict) and (isinstance(payload.get('result'), list) or isinstance(payload.get('data'), list)))
+    raw_res_obj = payload.get('result') if isinstance(payload, dict) else None
+    explicit_empty_list = isinstance(payload, list) or (isinstance(payload, dict) and (isinstance(raw_res_obj, list) or isinstance(payload.get('data'), list) or (isinstance(raw_res_obj, dict) and (isinstance(raw_res_obj.get('data'), list) or isinstance(raw_res_obj.get('result'), list)))))
     if is_truncated or (explicit_empty_list and exp > 0):
         if exp > 0:
             outcomes.append({'addr': '?', 'ok': False, 'error': f'Mutation response truncated; {exp} {kind} outcome(s) unverified' if is_truncated else f'Mutation response returned an empty batch; {exp} {kind} outcome(s) unverified'})
@@ -2784,7 +2799,7 @@ def _core_ida_matched_pairs(ghidra_functions, ida_functions, ghidra_base, ida_ba
     """Pair Ghidra and IDA function records aligned by identical image-space RVA."""
     g_base_space, g_base = _core_ida_parse_ea_with_space(ghidra_base)
     i_base_space, i_base = _core_ida_parse_ea_with_space(ida_base)
-    if g_base is None or i_base is None or g_base < 0 or (i_base < 0) or (g_base_space is not None and ('::' in g_base_space or g_base_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)) or (i_base_space is not None and ('::' in i_base_space or i_base_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)):
+    if g_base is None or i_base is None or g_base < 0 or (i_base < 0) or (g_base_space is not None and (not g_base_space or '::' in g_base_space or g_base_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)) or (i_base_space is not None and (not i_base_space or '::' in i_base_space or i_base_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)):
         raise ValueError('Both ghidra_base and ida_base must be valid addresses.')
     g_by_rva: Dict[int, Dict[str, Any]] = {}
     g_dups: set = set()
@@ -2823,9 +2838,14 @@ def _core_ida_matched_pairs(ghidra_functions, ida_functions, ghidra_base, ida_ba
             i_dups.add(rva)
             continue
         i_by_rva[rva] = item
+
+    def _fmt_addr(ea_val, space_name):
+        if space_name and space_name.lower() != 'ram':
+            return f'{space_name}:{ea_val:x}'
+        return hex(ea_val)
     pairs: List[Dict[str, Any]] = []
     for rva in sorted(set(g_by_rva) & set(i_by_rva)):
-        pairs.append({'rva': rva, 'ghidra_addr': hex(g_base + rva), 'ida_addr': hex(i_base + rva), 'ghidra': g_by_rva[rva], 'ida': i_by_rva[rva]})
+        pairs.append({'rva': rva, 'ghidra_addr': _fmt_addr(g_base + rva, g_base_space), 'ida_addr': _fmt_addr(i_base + rva, i_base_space), 'ghidra': g_by_rva[rva], 'ida': i_by_rva[rva]})
     return pairs
 
 def _core_ida_extract_disasm_entry_comment(payload):
@@ -2834,10 +2854,14 @@ def _core_ida_extract_disasm_entry_comment(payload):
         return ''
     if 'comment' not in payload and 'asm' not in payload and ('lines' not in payload) and isinstance(payload.get('result'), dict):
         payload = payload['result']
+    asm_obj = payload.get('asm')
     top_cmt = str(payload.get('comment') or '').strip()
     if top_cmt:
         return top_cmt
-    asm_obj = payload.get('asm')
+    if isinstance(asm_obj, dict):
+        asm_cmt = str(asm_obj.get('comment') or '').strip()
+        if asm_cmt:
+            return asm_cmt
     if isinstance(asm_obj, dict) and asm_obj.get('lines') is not None:
         lines = asm_obj.get('lines')
     else:
@@ -2845,14 +2869,23 @@ def _core_ida_extract_disasm_entry_comment(payload):
     if isinstance(lines, list) and lines:
         first = lines[0]
         if isinstance(first, dict):
-            cmts = first.get('comments')
-            if isinstance(cmts, list):
-                joined = '\n'.join((str(c).strip() for c in cmts if str(c or '').strip()))
-                if joined:
-                    return joined
+            notes: List[str] = []
+            seen_notes = set()
             single = str(first.get('comment') or '').strip()
             if single:
-                return single
+                seen_notes.add(single)
+                notes.append(single)
+            cmts = first.get('comments')
+            if isinstance(cmts, str):
+                cmts = [cmts]
+            if isinstance(cmts, (list, tuple)):
+                for item in cmts:
+                    txt = str(item or '').strip()
+                    if txt and txt not in seen_notes:
+                        seen_notes.add(txt)
+                        notes.append(txt)
+            if notes:
+                return '\n'.join(notes)
         elif isinstance(first, str) and ';' in first:
             inline_cmt = first.split(';', 1)[1].strip()
             if inline_cmt:
@@ -2910,6 +2943,8 @@ def _core_ida_cursor_incomplete(payload, current_offset):
             except (TypeError, ValueError):
                 return True
             return False
+        if cursor.get('more') is True:
+            return True
     if payload.get('more') is True or asm_obj.get('more') is True:
         if _core_ida_next_disasm_offset(payload, current_offset) is None:
             return True
@@ -2947,6 +2982,8 @@ def _core_ida_disasm_comment_hydration_incomplete(payload):
     if isinstance(cursor, dict) and cursor.get('cancelled') is True:
         return True
     if payload.get('comment') is not None and str(payload.get('comment') or '').strip():
+        return False
+    if isinstance(asm_obj, dict) and asm_obj.get('comment') is not None and str(asm_obj.get('comment') or '').strip():
         return False
     if isinstance(asm_obj, dict) and asm_obj.get('lines') is not None:
         lines = asm_obj.get('lines')
@@ -3011,14 +3048,20 @@ def _core_ida_export_session_matches(state, *, idb_path='', image_base=None):
     if not isinstance(state, dict):
         return False
     want_idb = _core_ida_normalize_binary_path(idb_path)
-    want_ea = _core_ida_parse_ea(image_base)
+    want_space, want_ea = _core_ida_parse_ea_with_space(image_base)
     rec_idb = _core_ida_normalize_binary_path(state.get('idb_path'))
-    rec_ea = _core_ida_parse_ea(state.get('image_base'))
+    rec_space, rec_ea = _core_ida_parse_ea_with_space(state.get('image_base'))
     if want_idb or rec_idb:
         if want_idb != rec_idb:
             return False
-    if want_ea is not None or rec_ea is not None:
+    want_has_base = want_ea is not None or want_space is not None
+    rec_has_base = rec_ea is not None or rec_space is not None
+    if want_has_base or rec_has_base:
         if want_ea != rec_ea:
+            return False
+        want_sp_norm = '' if want_space is None or want_space.lower() == 'ram' else want_space.lower()
+        rec_sp_norm = '' if rec_space is None or rec_space.lower() == 'ram' else rec_space.lower()
+        if want_sp_norm != rec_sp_norm:
             return False
     return True
 
@@ -3185,11 +3228,11 @@ def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base,
     """Build a non-mutating RVA-aligned rename, comment, and signature sync plan."""
     if direction not in _CORE_IDA_SYNC_DIRECTIONS:
         raise ValueError(f'Unsupported sync direction {direction!r}; expected one of {_CORE_IDA_SYNC_DIRECTIONS}.')
-    g_base = _core_ida_parse_ea(ghidra_base)
-    i_base = _core_ida_parse_ea(ida_base)
-    if g_base is None or i_base is None:
+    g_base_space, g_base = _core_ida_parse_ea_with_space(ghidra_base)
+    i_base_space, i_base = _core_ida_parse_ea_with_space(ida_base)
+    if g_base is None or i_base is None or g_base < 0 or (i_base < 0) or (g_base_space is not None and (not g_base_space or '::' in g_base_space or g_base_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)) or (i_base_space is not None and (not i_base_space or '::' in i_base_space or i_base_space.lower() in _CORE_IDA_NON_IMAGE_SPACES)):
         raise ValueError('Both ghidra_base and ida_base must be valid addresses.')
-    pairs = _core_ida_matched_pairs(ghidra_functions, ida_functions, g_base, i_base)
+    pairs = _core_ida_matched_pairs(ghidra_functions, ida_functions, ghidra_base, ida_base)
     renames: List[Dict[str, Any]] = []
     comments: List[Dict[str, Any]] = []
     signatures: List[Dict[str, Any]] = []
@@ -5026,6 +5069,7 @@ def format_ida_result(response: dict, **kwargs) -> str:
         if not isinstance(cursor, dict) and isinstance(asm_root.get("cursor"), dict):
             cursor = asm_root.get("cursor")
         cancelled = isinstance(cursor, dict) and bool(cursor.get("cancelled"))
+        more = isinstance(cursor, dict) and cursor.get("more") is True
         cur_offset = _safe_int(kwargs.get("offset"), 0)
         if isinstance(cursor, dict) and cursor.get("done") is True:
             nxt = None
@@ -5041,7 +5085,9 @@ def format_ida_result(response: dict, **kwargs) -> str:
                         nxt = parsed_nxt
                 except (TypeError, ValueError):
                     nxt = None
-        incomplete = isinstance(cursor, dict) and cursor.get("done") is False and nxt is None and not cancelled
+        done_false = isinstance(cursor, dict) and cursor.get("done") is False
+        done_true = isinstance(cursor, dict) and cursor.get("done") is True
+        incomplete = (done_false or (more and not done_true)) and nxt is None and not cancelled
         return nxt, cancelled, incomplete
 
     def _next_call(tool_name: str, **call_args: Any) -> str:
@@ -5179,6 +5225,8 @@ def format_ida_result(response: dict, **kwargs) -> str:
                     break
             if results.get("truncated"):
                 lines.append("  [truncated; mutation output limit reached]")
+        if result.get("truncated") or summary.get("ghidra_truncated") or summary.get("ida_truncated"):
+            lines.append("  [truncated; function listing capped by max_functions or server limit]")
         for op in (result.get("renames") or [])[:20]:
             if isinstance(op, dict):
                 lines.append(
@@ -12139,6 +12187,80 @@ _IDA_FATAL_TRANSPORT_CODES = frozenset({
 
 IdaArguments = Annotated[str, BeforeValidator(_x64dbg_arguments_text)]
 
+_IDA_ORIG_REQUESTS_POST = requests.post
+_IDA_ORIG_REQUESTS_GET = requests.get
+_IDA_NO_ENV_LOCAL = threading.local()
+
+
+def _ida_no_env_session() -> requests.Session:
+    """Thread-local requests Session ignoring proxy/netrc env vars for loopback calls."""
+    sess = getattr(_IDA_NO_ENV_LOCAL, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        sess.trust_env = False
+        _IDA_NO_ENV_LOCAL.session = sess
+    return sess
+
+
+def _ida_norm_addr(raw: Any) -> str:
+    """Normalize string or non-negative integer IDA address fields."""
+    if raw is None or isinstance(raw, bool):
+        return ""
+    if isinstance(raw, int):
+        return hex(raw) if raw >= 0 else ""
+    return str(raw).strip()
+
+
+def _ida_format_spaced_addr(ea: int, base_space: Optional[str]) -> str:
+    if base_space and base_space.lower() != "ram":
+        return f"{base_space}:{ea:x}"
+    return hex(ea)
+
+
+def _ida_safe_lexical_export_entry(dest: str, rel: Any) -> Optional[str]:
+    """Return a path lexically confined under *dest* (with existing parents resolved inside *dest*)."""
+    rel_str = str(rel or "").strip()
+    if (
+        not rel_str
+        or os.path.isabs(rel_str)
+        or rel_str.startswith(("/", "\\"))
+        or (len(rel_str) >= 2 and rel_str[1] == ":" and rel_str[0].isalpha())
+        or any(ord(c) < 0x20 or ord(c) == 0x7F for c in rel_str)
+    ):
+        return None
+    norm_parts = [p for p in rel_str.replace("\\", "/").split("/") if p]
+    if not norm_parts or any(p in (".", "..") for p in norm_parts):
+        return None
+    try:
+        root_real = os.path.realpath(dest)
+        parent = os.path.join(dest, *norm_parts[:-1]) if len(norm_parts) > 1 else dest
+        parent_real = os.path.realpath(parent)
+        if parent_real != root_real and not parent_real.startswith(root_real + os.sep):
+            return None
+    except OSError:
+        return None
+    return os.path.join(dest, *norm_parts)
+
+
+def _ida_is_contained_export_file(dest: str, rel: Any) -> bool:
+    """True when *rel* names a regular, non-symlink file strictly inside *dest*."""
+    cand = _ida_safe_lexical_export_entry(dest, rel)
+    if cand is None or os.path.islink(cand):
+        return False
+    root_real = os.path.realpath(dest)
+    cur = dest
+    for part in str(rel).strip().replace("\\", "/").split("/"):
+        if not part:
+            continue
+        cur = os.path.join(cur, part)
+        if os.path.islink(cur):
+            return False
+    try:
+        target_real = os.path.realpath(cand)
+    except OSError:
+        return False
+    return target_real.startswith(root_real + os.sep) and os.path.isfile(target_real)
+
 
 class _IdaFailure(Exception):
     """Typed failure inside the standalone IDA bridge client."""
@@ -12264,11 +12386,14 @@ def _ida_raw_port_for_validation(section: Optional[dict] = None):
         except (TypeError, ValueError):
             return 0
 
+    has_cfg_raw = isinstance(cfg_raw, bool) or (
+        cfg_raw not in (None, "") and not (isinstance(cfg_raw, int) and cfg_raw == 0)
+    )
     if _to_int(cfg_raw):
         return cfg_raw
     if _to_int(env_raw):
         return env_raw.strip() if isinstance(env_raw, str) else env_raw
-    if cfg_raw not in (None, ""):
+    if has_cfg_raw:
         return cfg_raw
     if env_raw is not None and str(env_raw).strip() != "":
         return env_raw.strip() if isinstance(env_raw, str) else env_raw
@@ -12300,7 +12425,9 @@ def _ida_settings() -> dict:
     else:
         enabled = False
 
-    host = str(section.get("host") or os.environ.get("GHYDRA_IDA_HOST") or _IDA_DEFAULT_HOST)
+    cfg_host = str(section.get("host") or "").strip()
+    env_host = str(os.environ.get("GHYDRA_IDA_HOST") or "").strip()
+    host = cfg_host or env_host or _IDA_DEFAULT_HOST
     cfg_raw_port = section.get("port")
     if isinstance(cfg_raw_port, bool):
         cfg_port = 0
@@ -12316,9 +12443,13 @@ def _ida_settings() -> dict:
         env_port = 0
     port = cfg_port if cfg_port else env_port
     cfg_url = str(section.get("url") or "").strip()
+    has_cfg_port = isinstance(cfg_raw_port, bool) or (
+        cfg_raw_port not in (None, "")
+        and not (isinstance(cfg_raw_port, int) and cfg_raw_port == 0)
+    )
     has_cfg_endpoint = (
-        bool(str(section.get("host") or "").strip())
-        or cfg_raw_port not in (None, "", 0)
+        bool(cfg_host)
+        or has_cfg_port
         or bool(cfg_url)
     )
     env_url = "" if has_cfg_endpoint else str(os.environ.get("GHYDRA_IDA_URL") or "").strip()
@@ -12405,15 +12536,21 @@ def _ida_post(endpoint: str, method: str, params: Optional[dict] = None,
         ep_host = urlparse(endpoint).hostname
     except ValueError:
         ep_host = ""
-    if _ida_is_loopback(ep_host):
+    ep_is_loopback = _ida_is_loopback(ep_host)
+    if ep_is_loopback:
         # "all" must be cleared too: requests otherwise merges ALL_PROXY /
         # all_proxy from the environment and sends the RPC body to it.
         req_kwargs["proxies"] = {"http": None, "https": None, "all": None}
+    post_fn = (
+        _ida_no_env_session().post
+        if ep_is_loopback and requests.post is _IDA_ORIG_REQUESTS_POST
+        else requests.post
+    )
 
     attempts = 2
     for attempt in range(attempts):
         try:
-            response = requests.post(endpoint, **req_kwargs)
+            response = post_fn(endpoint, **req_kwargs)
         except requests.exceptions.Timeout as exc:
             if attempt + 1 < attempts and read_only:
                 continue
@@ -12446,9 +12583,10 @@ def _ida_post(endpoint: str, method: str, params: Optional[dict] = None,
             raise _IdaFailure(f"Invalid JSON from IDA MCP: {exc}", "IDA_ERROR") from None
         if not isinstance(payload, dict):
             raise _IdaFailure("Unexpected non-object JSON-RPC response from IDA MCP.", "IDA_ERROR")
-        if "id" in payload and payload.get("id") != req_id:
+        resp_id = payload.get("id")
+        if "id" in payload and (isinstance(resp_id, bool) or resp_id != req_id):
             raise _IdaFailure(
-                f"IDA MCP JSON-RPC response id mismatch (expected {req_id!r}, got {payload.get('id')!r}).",
+                f"IDA MCP JSON-RPC response id mismatch (expected {req_id!r}, got {resp_id!r}).",
                 "IDA_ERROR",
             )
         rpc_error = payload.get("error")
@@ -12516,7 +12654,7 @@ def _ida_schema_for(endpoint: str, tool_name: str, args: dict) -> Optional[dict]
             if t_name in _IDA_UNSAFE_TOOLS or t_name in _IDA_MUTATING_TOOLS:
                 ro_mapping[t_name] = False
             else:
-                ro_mapping[t_name] = bool(annotations["readOnlyHint"])
+                ro_mapping[t_name] = annotations["readOnlyHint"] is True
     if mapping or ro_mapping:
         with _IDA_SCHEMAS_LOCK:
             if len(_IDA_SCHEMAS) > 64:
@@ -12602,27 +12740,37 @@ def _ida_call_tool(endpoint: str, tool_name: str, args: Optional[dict] = None,
         unquoted_path = raw_path
         has_backslash = "\\" in raw_path
         has_dotdot = ".." in raw_path.split("/")
+        has_ctrl = any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw_path)
         for _ in range(3):
             nxt_unq = unquote(unquoted_path)
             if "\\" in nxt_unq:
                 has_backslash = True
             if ".." in nxt_unq.split("/"):
                 has_dotdot = True
+            if any(ord(c) < 0x20 or ord(c) == 0x7F for c in nxt_unq):
+                has_ctrl = True
             if nxt_unq == unquoted_path:
                 break
             unquoted_path = nxt_unq
         if (
             has_backslash
             or has_dotdot
+            or has_ctrl
             or "%" in unquoted_path
             or not posixpath.normpath(unquoted_path).startswith("/output/")
         ):
             raise _IdaFailure("Unexpected overflow download path.", "IDA_TRUNCATED")
         try:
             dl_kwargs: Dict[str, Any] = {"timeout": _IDA_READ_TIMEOUT, "allow_redirects": False}
-            if not allow_remote:
+            dl_is_loopback = _ida_is_loopback(t_parsed.hostname)
+            if not allow_remote or dl_is_loopback:
                 dl_kwargs["proxies"] = {"http": None, "https": None, "all": None}
-            resp = requests.get(target, **dl_kwargs)
+            get_fn = (
+                _ida_no_env_session().get
+                if dl_is_loopback and requests.get is _IDA_ORIG_REQUESTS_GET
+                else requests.get
+            )
+            resp = get_fn(target, **dl_kwargs)
             if 300 <= resp.status_code < 400:
                 raise _IdaFailure("Refusing redirect on IDA overflow download.", "IDA_TRUNCATED")
             resp.raise_for_status()
@@ -12710,14 +12858,16 @@ def _ida_discover_instances(*, allow_remote: bool = False) -> list:
             continue
         try:
             endpoint = _ida_validate_url(_core_ida_format_endpoint_url(host, port), allow_remote=allow_remote)
-            health = _ida_call_tool(endpoint, "server_health", {}, allow_remote=allow_remote, timeout=1.5).get("data") or {}
+            health = _ida_call_tool(endpoint, "server_health", {}, allow_remote=allow_remote, timeout=1.5).get("data")
         except (ValueError, _IdaFailure):
+            continue
+        if not isinstance(health, dict):
             continue
         found.append({
             "host": host, "port": port, "endpoint": endpoint,
             "health": health, "binary": raw.get("binary", ""),
             "pid": pid_int,
-            "backend": raw.get("backend") or (health.get("backend") if isinstance(health, dict) else None) or "gui",
+            "backend": raw.get("backend") or health.get("backend") or "gui",
         })
     return found
 
@@ -12733,17 +12883,7 @@ def _ida_select_endpoint(ida_port: int | None = None, ida_url: str = "",
     allow_remote = bool(settings["allow_remote"])
     allow_unsafe = bool(settings["allow_unsafe"])
     explicit_url = (ida_url or "").strip()
-    if ida_port is not None:
-        if isinstance(ida_port, bool):
-            raise _IdaFailure(f"Invalid IDA port {ida_port!r}.", "IDA_ERROR")
-        try:
-            explicit_port = int(ida_port) if ida_port not in ("", 0) else 0
-        except (TypeError, ValueError) as exc:
-            raise _IdaFailure(f"Invalid IDA port {ida_port!r}.", "IDA_ERROR") from exc
-        if explicit_port and not (1 <= explicit_port <= 65535):
-            raise _IdaFailure(f"Invalid IDA port {explicit_port}; expected 1-65535.", "IDA_ERROR")
-    else:
-        explicit_port = 0
+    explicit_port = _ida_validate_raw_port(ida_port) if ida_port is not None else 0
     cfg_url = (settings["url"] or "").strip()
     cfg_port = int(settings["port"] or 0)
     if explicit_url:
@@ -12779,7 +12919,7 @@ def _ida_select_endpoint(ida_port: int | None = None, ida_url: str = "",
     if not instances:
         raise _IdaFailure("No running ida-pro-mcp instances found; pass ida_port or ida_url.", "IDA_MISSING")
     if len(instances) > 1:
-        want_md5 = str(md5 or "").strip().lower()
+        want_md5 = _core_ida_is_valid_md5(md5)
         want_path = _core_ida_normalize_binary_path(binary_path) if binary_path else ""
         for inst in instances:
             if inst.get("metadata") is None and (inst.get("health") or {}).get("status") != "busy":
@@ -12790,14 +12930,14 @@ def _ida_select_endpoint(ida_port: int | None = None, ida_url: str = "",
         if want_md5:
             md5_matches = [
                 inst for inst in instances
-                if str((inst.get("metadata") or {}).get("md5") or "").strip().lower() == want_md5
+                if _core_ida_is_valid_md5((inst.get("metadata") or {}).get("md5")) == want_md5
             ]
             if len(md5_matches) == 1:
                 return _ida_validate_url(md5_matches[0]["endpoint"], allow_remote=allow_remote, allow_unsafe=allow_unsafe), settings
             if len(md5_matches) > 1:
                 ports = ", ".join(str(i["port"]) for i in md5_matches)
                 raise _IdaFailure(f"Multiple IDA instances match MD5 {want_md5} ({ports}); pass ida_port.", "IDA_AMBIGUOUS_INSTANCE")
-            if any((inst.get("metadata") or {}).get("md5") for inst in instances):
+            if any(_core_ida_is_valid_md5((inst.get("metadata") or {}).get("md5")) for inst in instances):
                 raise _IdaFailure(f"No open IDA instance matches MD5 {want_md5}.", "IDA_NOT_SAME_BINARY")
         if want_path:
             path_matches = []
@@ -12829,8 +12969,9 @@ def _ida_resolve_target(endpoint: str, target: str, settings: dict) -> str:
     explicit_addr = lowered.startswith("0x") or (":" in text and "::" not in text)
     if explicit_addr:
         parsed_ea = _core_ida_parse_ea(text)
-        if parsed_ea is not None:
-            return hex(parsed_ea)
+        if parsed_ea is None:
+            raise _IdaFailure(f"Invalid IDA address {target!r}.", "IDA_ERROR")
+        return hex(parsed_ea)
     bare_hex = any(c.isdigit() for c in text) and bool(re.fullmatch(r"[0-9a-fA-F]+", text))
 
     def _fallback_bare_hex() -> Optional[str]:
@@ -12980,7 +13121,10 @@ def ida_survey(detail_level: str = "standard", fetch_full: bool = False,
             allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
             fetch_full=fetch_full, timeout=120.0,
         )
-        return {"success": True, "result": _ida_attach_overflow(res.get("data") or {}, res)}
+        s_data = res.get("data") or {}
+        if isinstance(s_data, dict) and "metadata" not in s_data and "statistics" not in s_data and isinstance(s_data.get("result"), dict):
+            s_data = s_data["result"]
+        return {"success": True, "result": _ida_attach_overflow(s_data, res)}
     except _IdaFailure as exc:
         return _ida_error(str(exc), code=exc.code)
 
@@ -13048,7 +13192,10 @@ def ida_decompile(target: str, include_addresses: bool = True,
             allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
             fetch_full=fetch_full,
         )
-        return {"success": True, "result": _ida_attach_overflow(res.get("data") or {}, res, always_truncated=True)}
+        d_data = res.get("data") or {}
+        if isinstance(d_data, dict) and "code" not in d_data and isinstance(d_data.get("result"), dict):
+            d_data = d_data["result"]
+        return {"success": True, "result": _ida_attach_overflow(d_data, res, always_truncated=True)}
     except _IdaFailure as exc:
         return _ida_error(str(exc), code=exc.code)
 
@@ -13079,7 +13226,10 @@ def ida_disasm(target: str, max_instructions: int = 200, offset: int = 0,
             allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
             fetch_full=fetch_full,
         )
-        return {"success": True, "result": _ida_attach_overflow(res.get("data") or {}, res)}
+        asm_data = res.get("data") or {}
+        if isinstance(asm_data, dict) and "lines" not in asm_data and "asm" not in asm_data and isinstance(asm_data.get("result"), dict):
+            asm_data = asm_data["result"]
+        return {"success": True, "result": _ida_attach_overflow(asm_data, res)}
     except _IdaFailure as exc:
         return _ida_error(str(exc), code=exc.code)
 
@@ -13196,30 +13346,34 @@ def ida_correlate(ida_addr: str = "", ghidra_addr: str = "",
         ver = _ida_correlate_binary(ghidra_info, meta, health if isinstance(health, dict) else {})
         g_base = int(ver["ghidra_base"])
         i_base = int(ver["ida_base"])
+        g_space = ver.get("ghidra_base_space")
+        i_space = ver.get("ida_base_space")
         out: Dict[str, Any] = {
             "ghidra_program": ghidra_info.get("name") or os.path.basename(str(ghidra_info.get("executablePath") or ghidra_info.get("path") or "")) or "?",
             "ida_module": meta.get("module") or (health.get("module") if isinstance(health, dict) else "") or "?",
             "matched_by": str(ver["matched_by"]),
-            "ghidra_image_base": hex(g_base),
-            "ida_image_base": hex(i_base),
+            "ghidra_image_base": _ida_format_spaced_addr(g_base, g_space),
+            "ida_image_base": _ida_format_spaced_addr(i_base, i_space),
+            "ghidra_base_space": g_space,
+            "ida_base_space": i_space,
             "delta": hex(g_base - i_base),
         }
         if ida_addr:
             sp, ea = _core_ida_parse_ea_with_space(ida_addr)
-            if ea is None or ea < 0 or not _core_ida_is_image_address_space(sp):
+            if ea is None or ea < 0 or not _core_ida_is_image_address_space(sp, i_space):
                 return _ida_error(f"Invalid or non-image IDA address {ida_addr!r}.", code="IDA_ERROR")
             rva = ea - i_base
             if rva < 0 or (g_base + rva) < 0:
-                return _ida_error(f"IDA address {ida_addr!r} falls below image base {hex(i_base)}.", code="IDA_ERROR")
-            out["translated_ghidra_address"] = hex(g_base + rva)
+                return _ida_error(f"IDA address {ida_addr!r} falls below image base {_ida_format_spaced_addr(i_base, i_space)}.", code="IDA_ERROR")
+            out["translated_ghidra_address"] = _ida_format_spaced_addr(g_base + rva, g_space)
         if ghidra_addr:
             sp, ea = _core_ida_parse_ea_with_space(ghidra_addr)
-            if ea is None or ea < 0 or not _core_ida_is_image_address_space(sp):
+            if ea is None or ea < 0 or not _core_ida_is_image_address_space(sp, g_space):
                 return _ida_error(f"Invalid or non-image Ghidra address {ghidra_addr!r}.", code="IDA_ERROR")
             rva = ea - g_base
             if rva < 0 or (i_base + rva) < 0:
-                return _ida_error(f"Ghidra address {ghidra_addr!r} falls below image base {hex(g_base)}.", code="IDA_ERROR")
-            out["translated_ida_address"] = hex(i_base + rva)
+                return _ida_error(f"Ghidra address {ghidra_addr!r} falls below image base {_ida_format_spaced_addr(g_base, g_space)}.", code="IDA_ERROR")
+            out["translated_ida_address"] = _ida_format_spaced_addr(i_base + rva, i_space)
         return {"success": True, "result": out}
     except _IdaFailure as exc:
         return _ida_error(str(exc), code=exc.code)
@@ -13267,7 +13421,7 @@ def _ida_collect_ghidra_functions(ghidra_port: int, max_functions: int) -> tuple
             has_more = (
                 has_next_link
                 or (total_reported is not None and len(collected) < total_reported)
-                or (page_limit > 0 and len(page_items) >= page_limit and len(page_items) > 0)
+                or (total_reported is None and page_limit > 0 and len(page_items) >= page_limit)
             )
             break
         if not page_items or added == 0:
@@ -13280,6 +13434,8 @@ def _ida_collect_ghidra_functions(ghidra_port: int, max_functions: int) -> tuple
         if not has_next_link and (total_reported is None or offset >= total_reported) and len(page_items) < page_limit:
             has_more = False
             break
+    else:
+        has_more = True
 
     return collected[:limit], total_reported, bool(has_more)
 
@@ -13313,6 +13469,7 @@ def _ida_collect_ida_sync_functions(endpoint: str, settings: dict, max_functions
                 "IDA_TRUNCATED",
             )
         ida_cursor = ida_page.get("cursor")
+        cursor_done = isinstance(ida_cursor, dict) and ida_cursor.get("done") is True
         nxt = _core_ida_next_disasm_offset(ida_page, offset)
         if (
             (isinstance(ida_cursor, dict) and ida_cursor.get("cancelled") is True)
@@ -13329,7 +13486,8 @@ def _ida_collect_ida_sync_functions(endpoint: str, settings: dict, max_functions
         added = 0
         for item in page_items:
             raw_addr = item.get("addr") if item.get("addr") is not None else item.get("address")
-            key = (str(raw_addr).strip().lower() if raw_addr not in (None, "") else "") or str(item.get("name") or "")
+            norm_addr = _ida_norm_addr(raw_addr)
+            key = norm_addr.lower() or str(item.get("name") or "")
             if key and key in seen_keys:
                 continue
             if key:
@@ -13350,11 +13508,13 @@ def _ida_collect_ida_sync_functions(endpoint: str, settings: dict, max_functions
                 )
             offset = nxt
             continue
-        if total_reported is not None and offset + len(page_items) < total_reported and page_items and added > 0:
+        if not cursor_done and total_reported is not None and offset + len(page_items) < total_reported and page_items and added > 0:
             offset += len(page_items)
             continue
-        has_more = total_reported is not None and len(collected) < total_reported
+        has_more = (not cursor_done) and total_reported is not None and len(collected) < total_reported
         break
+    else:
+        has_more = True
 
     return collected[:limit], total_reported, bool(has_more)
 
@@ -13416,11 +13576,13 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
             allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
         ).get("data") or {}
         meta = _ida_read_metadata(endpoint)
-        g_base, i_base = _ida_verify_binary(ghidra_info, meta, health if isinstance(health, dict) else {})
+        ver = _ida_correlate_binary(ghidra_info, meta, health if isinstance(health, dict) else {})
+        g_base_arg = _ida_format_spaced_addr(int(ver["ghidra_base"]), ver.get("ghidra_base_space"))
+        i_base_arg = _ida_format_spaced_addr(int(ver["ida_base"]), ver.get("ida_base_space"))
 
         ghidra_funcs, ghidra_total, ghidra_truncated = _ida_collect_ghidra_functions(ghidra_port, max_fns)
         ida_funcs, ida_total, ida_truncated = _ida_collect_ida_sync_functions(endpoint, settings, max_fns)
-        pairs = _core_ida_matched_pairs(ghidra_funcs, ida_funcs, g_base, i_base)
+        pairs = _core_ida_matched_pairs(ghidra_funcs, ida_funcs, g_base_arg, i_base_arg)
         if pairs and (include_comments or include_signatures):
             for pair in pairs:
                 g_fn = pair.get("ghidra")
@@ -13471,8 +13633,9 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                 if fn.get("signature") or fn.get("prototype") or fn.get("type"):
                     continue
                 raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
-                if raw_addr not in (None, ""):
-                    need_addrs.append(str(raw_addr))
+                norm_addr = _ida_norm_addr(raw_addr)
+                if norm_addr:
+                    need_addrs.append(norm_addr)
             by_name = {}
             by_addr = {}
             resolved_addrs = set()
@@ -13519,7 +13682,8 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                     if not isinstance(entry, dict):
                         continue
                     if entry.get("error") or entry.get("truncated"):
-                        e_addr = str(entry.get("addr") if entry.get("addr") is not None else "").strip()
+                        raw_e = entry.get("addr") if entry.get("addr") is not None else entry.get("address")
+                        e_addr = _ida_norm_addr(raw_e)
                         if e_addr:
                             failed_addrs.add(e_addr.lower())
                             ea = _core_ida_parse_ea(e_addr)
@@ -13531,7 +13695,7 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                     has_proto_key = any(k in entry for k in ("prototype", "signature", "type"))
                     proto = str(entry.get("prototype") or entry.get("signature") or entry.get("type") or "").strip()
                     e_addr_raw = entry.get("addr") if entry.get("addr") is not None else entry.get("address")
-                    e_addr_str = str(e_addr_raw).strip() if e_addr_raw not in (None, "") else ""
+                    e_addr_str = _ida_norm_addr(e_addr_raw)
                     e_name_str = str(entry.get("name") or "")
                     if has_proto_key:
                         if e_addr_str:
@@ -13554,7 +13718,7 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                 if not isinstance(fn, dict) or (fn.get("signature") or fn.get("prototype") or fn.get("type")):
                     continue
                 raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
-                addr_key = str(raw_addr).strip().lower() if raw_addr not in (None, "") else ""
+                addr_key = _ida_norm_addr(raw_addr).lower()
                 name_key = str(fn.get("name") or "")
                 addr_ea = _core_ida_parse_ea(addr_key) if addr_key else None
                 unique_name = bool(name_key) and name_counts.get(name_key) == 1
@@ -13588,7 +13752,7 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                 i_fn = pair.get("ida")
                 if not isinstance(i_fn, dict) or i_fn.get("comment") is not None:
                     continue
-                target_ea = str(pair.get("ida_addr") or i_fn.get("addr") or "")
+                target_ea = str(pair.get("ida_addr") or _ida_norm_addr(i_fn.get("addr") if i_fn.get("addr") is not None else i_fn.get("address")) or "")
                 if not target_ea:
                     continue
                 try:
@@ -13597,7 +13761,12 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                         {"addr": target_ea, "max_instructions": 1, "offset": 0},
                         allow_remote=settings["allow_remote"], allow_unsafe=settings["allow_unsafe"],
                     )
-                except (_IdaFailure, OSError):
+                except _IdaFailure as exc:
+                    if exc.code in _IDA_FATAL_TRANSPORT_CODES:
+                        raise
+                    i_fn["_comment_unknown"] = True
+                    continue
+                except OSError:
                     i_fn["_comment_unknown"] = True
                     continue
                 if (
@@ -13611,7 +13780,7 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                 if cmt:
                     i_fn["comment"] = cmt
         plan = _core_ida_plan_sync(
-            direction, ghidra_funcs, ida_funcs, g_base, i_base,
+            direction, ghidra_funcs, ida_funcs, g_base_arg, i_base_arg,
             include_comments=bool(include_comments),
             include_signatures=bool(include_signatures),
             overwrite_named=bool(overwrite_named),
@@ -13666,7 +13835,8 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                         failed += len(ops_chunk)
                         continue
                     r_data = r_res.get("data")
-                    r_trunc = bool(r_res.get("truncated")) or (isinstance(r_data, dict) and bool(r_data.get("truncated")))
+                    r_inner = r_data.get("result") if isinstance(r_data, dict) and isinstance(r_data.get("result"), dict) else {}
+                    r_trunc = bool(r_res.get("truncated")) or (isinstance(r_data, dict) and bool(r_data.get("truncated"))) or bool(r_inner.get("truncated"))
                     mutation_truncated = mutation_truncated or r_trunc
                     r_out, r_ok, r_fail = _core_ida_tally_ida_mutations("rename", r_data, len(ops_chunk), truncated=r_trunc)
                     rename_outcomes.extend(r_out)
@@ -13688,7 +13858,8 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                         failed += len(ops_chunk)
                         continue
                     c_data = c_res.get("data")
-                    c_trunc = bool(c_res.get("truncated")) or (isinstance(c_data, dict) and bool(c_data.get("truncated")))
+                    c_inner = c_data.get("result") if isinstance(c_data, dict) and isinstance(c_data.get("result"), dict) else {}
+                    c_trunc = bool(c_res.get("truncated")) or (isinstance(c_data, dict) and bool(c_data.get("truncated"))) or bool(c_inner.get("truncated"))
                     mutation_truncated = mutation_truncated or c_trunc
                     c_out, c_ok, c_fail = _core_ida_tally_ida_mutations("comment", c_data, len(ops_chunk), truncated=c_trunc)
                     comment_outcomes.extend(c_out)
@@ -13710,7 +13881,8 @@ def ida_sync(direction: str = "ghidra-to-ida", apply: bool = False,
                         failed += len(ops_chunk)
                         continue
                     s_data = s_res.get("data")
-                    s_trunc = bool(s_res.get("truncated")) or (isinstance(s_data, dict) and bool(s_data.get("truncated")))
+                    s_inner = s_data.get("result") if isinstance(s_data, dict) and isinstance(s_data.get("result"), dict) else {}
+                    s_trunc = bool(s_res.get("truncated")) or (isinstance(s_data, dict) and bool(s_data.get("truncated"))) or bool(s_inner.get("truncated"))
                     mutation_truncated = mutation_truncated or s_trunc
                     s_out, s_ok, s_fail = _core_ida_tally_ida_mutations("signature", s_data, len(ops_chunk), truncated=s_trunc)
                     signature_outcomes.extend(s_out)
@@ -13853,16 +14025,32 @@ def _ida_atomic_write_text(dest: str, filename: str, content: str) -> None:
         raise
 
 
-def _ida_export_digest(binary_path: str, *, md5: str = "") -> str:
-    clean_md5 = str(md5 or "").strip().lower()
-    if clean_md5 and set(clean_md5) != {"0"}:
-        return hashlib.sha256(clean_md5.encode("utf-8")).hexdigest()[:12]
+def _ida_export_digest(binary_path: str, *, md5: str = "",
+                       idb_path: str = "", image_base: Any = None) -> str:
+    clean_md5 = _core_ida_is_valid_md5(md5)
+    norm_idb = _core_ida_normalize_binary_path(idb_path) if idb_path else ""
+    b_space, b_ea = (
+        _core_ida_parse_ea_with_space(image_base)
+        if image_base not in (None, "")
+        else (None, None)
+    )
+    has_scope = bool(norm_idb) or (b_ea is not None) or (b_space is not None)
+    scope_sp = "" if (b_space is None or b_space.lower() == "ram") else b_space.lower()
+    scope_ea = "" if b_ea is None else hex(b_ea)
+    if clean_md5:
+        key_text = f"{clean_md5}|{norm_idb}|{scope_sp}|{scope_ea}" if has_scope else clean_md5
+        return hashlib.sha256(key_text.encode("utf-8")).hexdigest()[:12]
     path = os.path.abspath(os.path.expanduser(str(binary_path or "")))
     try:
         mtime = os.path.getmtime(path)
     except OSError:
         mtime = 0.0
-    return hashlib.sha256(f"{path}|{mtime}".encode("utf-8")).hexdigest()[:12]
+    key_text = (
+        f"{path}|{mtime}|{norm_idb}|{scope_sp}|{scope_ea}"
+        if has_scope
+        else f"{path}|{mtime}"
+    )
+    return hashlib.sha256(key_text.encode("utf-8")).hexdigest()[:12]
 
 
 def _ida_safe_slug(name: str, addr: str = "") -> str:
@@ -13928,14 +14116,14 @@ def _ida_export_state(directory: str) -> Optional[dict]:
         isinstance(r, dict)
         and bool(r.get("file_asm"))
         and not bool(r.get("asm_truncated"))
-        and os.path.isfile(os.path.join(directory, str(r["file_asm"])))
+        and _ida_is_contained_export_file(directory, r.get("file_asm"))
         for r in records
     )
     all_c_written = bool(records) and all(
         isinstance(r, dict)
         and bool(r.get("file_c"))
         and not bool(r.get("c_truncated"))
-        and os.path.isfile(os.path.join(directory, str(r["file_c"])))
+        and _ida_is_contained_export_file(directory, r.get("file_c"))
         for r in records
     )
     include_disasm = (
@@ -13972,12 +14160,8 @@ def _ida_export_state(directory: str) -> Optional[dict]:
 
 
 def _ida_export_matches(state: dict, binary: str, *, md5: str = "") -> bool:
-    req_md5 = str(md5 or "").strip().lower()
-    rec_md5 = str(state.get("md5") or "").strip().lower()
-    if req_md5 and set(req_md5) == {"0"}:
-        req_md5 = ""
-    if rec_md5 and set(rec_md5) == {"0"}:
-        rec_md5 = ""
+    req_md5 = _core_ida_is_valid_md5(md5)
+    rec_md5 = _core_ida_is_valid_md5(state.get("md5"))
     if req_md5 and rec_md5:
         return req_md5 == rec_md5
     if req_md5 and not rec_md5 and state.get("mtime") is None:
@@ -14076,7 +14260,7 @@ def _ida_format_disasm_lines(payload: Any) -> list:
         label = str(entry.get("label") or "").strip()
         if label:
             out.append(f"{label}:")
-        ea = str(entry.get("addr") or "").strip()
+        ea = _ida_norm_addr(entry.get("addr"))
         if ea and not ea.lower().startswith("0x") and all(c in "0123456789abcdefABCDEF" for c in ea):
             ea = "0x" + ea
         insn = str(entry.get("instruction") or entry.get("text") or "").strip()
@@ -14145,7 +14329,7 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
 
     def _fn_key(fn: dict) -> str:
         raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
-        addr = str(raw_addr).strip().lower() if raw_addr not in (None, "") else ""
+        addr = _ida_norm_addr(raw_addr).lower()
         return addr or str(fn.get("name") or "").strip().lower()
 
     def _matches(fn: dict) -> bool:
@@ -14153,7 +14337,7 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
             return True
         name = str(fn.get("name") or "").strip()
         raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
-        addr = str(raw_addr).strip() if raw_addr not in (None, "") else ""
+        addr = _ida_norm_addr(raw_addr)
         if (
             name in wanted_set
             or name.lower() in wanted_lower
@@ -14192,6 +14376,7 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
                 "IDA_TRUNCATED",
             )
         fn_cursor = fn_page.get("cursor")
+        cursor_done = isinstance(fn_cursor, dict) and fn_cursor.get("done") is True
         if isinstance(fn_cursor, dict) and fn_cursor.get("cancelled") is True:
             raise _IdaFailure(
                 "IDA list_funcs returned an incomplete or cancelled cursor.",
@@ -14219,7 +14404,7 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
             selected.append(fn)
             name = str(fn.get("name") or "").strip()
             raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
-            addr = str(raw_addr).strip() if raw_addr not in (None, "") else ""
+            addr = _ida_norm_addr(raw_addr)
             fn_ea = _core_ida_parse_ea(addr) if addr else None
             if name:
                 matched_targets.add(name.lower())
@@ -14248,7 +14433,7 @@ def _ida_collect_mcp_export_functions(endpoint: str, settings: dict, wanted: lis
                 "IDA_TRUNCATED",
             )
         if nxt_int is None:
-            if total_functions is not None and fn_items and (offset + len(fn_items)) < total_functions:
+            if not cursor_done and total_functions is not None and fn_items and (offset + len(fn_items)) < total_functions:
                 offset += len(fn_items)
                 continue
             has_more = False
@@ -14423,23 +14608,31 @@ def _ida_claim_export_marker(dest: str, job_id: str = "") -> tuple[str, str]:
             try:
                 fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
             except FileExistsError:
+                dangling_link = os.path.islink(marker) and not os.path.exists(marker)
+                if dangling_link:
+                    try:
+                        os.unlink(marker)
+                    except OSError:
+                        pass
+                    continue
                 owner_pid = None
                 worker_pid = None
                 empty_stale = False
-                try:
-                    with open(marker, "r", encoding="utf-8") as handle:
-                        raw_text = handle.read()
-                    if not raw_text.strip():
-                        empty_stale = True
-                    else:
-                        raw = json.loads(raw_text)
-                        if isinstance(raw, dict):
-                            if isinstance(raw.get("pid"), int) and not isinstance(raw.get("pid"), bool):
-                                owner_pid = int(raw["pid"])
-                            if isinstance(raw.get("worker_pid"), int) and not isinstance(raw.get("worker_pid"), bool):
-                                worker_pid = int(raw["worker_pid"])
-                except (OSError, ValueError):
-                    pass
+                if not os.path.islink(marker):
+                    try:
+                        with open(marker, "r", encoding="utf-8") as handle:
+                            raw_text = handle.read()
+                        if not raw_text.strip():
+                            empty_stale = True
+                        else:
+                            raw = json.loads(raw_text)
+                            if isinstance(raw, dict):
+                                if isinstance(raw.get("pid"), int) and not isinstance(raw.get("pid"), bool):
+                                    owner_pid = int(raw["pid"])
+                                if isinstance(raw.get("worker_pid"), int) and not isinstance(raw.get("worker_pid"), bool):
+                                    worker_pid = int(raw["worker_pid"])
+                    except (OSError, ValueError):
+                        pass
                 owner_dead = owner_pid is not None and owner_pid != os.getpid() and not _ida_pid_alive(owner_pid)
                 worker_alive = worker_pid is not None and (worker_pid == os.getpid() or _ida_pid_alive(worker_pid))
                 if (empty_stale and os.path.exists(marker)) or (owner_dead and not worker_alive):
@@ -14449,10 +14642,21 @@ def _ida_claim_export_marker(dest: str, job_id: str = "") -> tuple[str, str]:
                         pass
                     continue
                 raise _IdaFailure(f"An IDA export is already in progress for {dest}.", "IDA_BUSY") from None
-            with os.fdopen(fd, "w", encoding="utf-8") as handle:
-                handle.write(json.dumps({
+            payload_bytes = (
+                json.dumps({
                     "pid": os.getpid(), "token": token, "job_id": job_id, "started_at": time.time(),
-                }) + "\n")
+                }) + "\n"
+            ).encode("utf-8")
+            try:
+                view = memoryview(payload_bytes)
+                written = 0
+                while written < len(payload_bytes):
+                    n_written = os.write(fd, view[written:])
+                    if n_written <= 0:
+                        raise OSError("short write on .streaming marker")
+                    written += n_written
+            finally:
+                os.close(fd)
             return marker, token
     raise _IdaFailure(f"An IDA export is already in progress for {dest}.", "IDA_BUSY")
 
@@ -14567,14 +14771,16 @@ def _ida_invalidate_export_bundle(dest: str, *, attempt_files=()) -> None:
                 rels.append(str(rel))
     rels.extend(str(rel) for rel in attempt_files if rel)
     for rel in rels:
-        raw_path = os.path.join(dest, rel)
-        if os.path.islink(raw_path):
+        safe_cand = _ida_safe_lexical_export_entry(dest, rel)
+        if safe_cand is None:
+            continue
+        if os.path.islink(safe_cand):
             try:
-                os.unlink(raw_path)
+                os.unlink(safe_cand)
             except OSError:
                 pass
             continue
-        candidate = os.path.realpath(os.path.join(root_real, rel))
+        candidate = os.path.realpath(safe_cand)
         if candidate.startswith(root_real + os.sep) and os.path.isfile(candidate):
             try:
                 os.remove(candidate)
@@ -14611,12 +14817,12 @@ def _ida_guard_unowned_export_dir(dest: str, *, force: bool = False) -> None:
     """
     if force or not os.path.isdir(dest) or _ida_export_dir_owned(dest):
         return
-    if os.path.exists(os.path.join(dest, ".streaming")) or os.path.exists(os.path.join(dest, ".streaming.lock")):
+    if os.path.lexists(os.path.join(dest, ".streaming")):
         return
     try:
         stray = sorted(
             entry for entry in os.listdir(dest)
-            if (entry.lower().endswith((".c", ".asm")) or entry == "README.md")
+            if (entry.lower().endswith((".c", ".asm")) or entry.lower() == "readme.md")
             and (os.path.isfile(os.path.join(dest, entry)) or os.path.islink(os.path.join(dest, entry)))
         )
     except OSError:
@@ -14635,8 +14841,17 @@ def _ida_preserve_unowned_readme(dest: str) -> None:
     """Move an unowned user ``README.md`` aside before the bundle publishes its own."""
     if not os.path.isdir(dest) or _ida_export_dir_owned(dest):
         return
-    readme = os.path.join(dest, "README.md")
-    if not (os.path.isfile(readme) or os.path.islink(readme)):
+    readme = None
+    try:
+        for entry in sorted(os.listdir(dest)):
+            if entry.lower() == "readme.md":
+                cand = os.path.join(dest, entry)
+                if os.path.isfile(cand) or os.path.islink(cand):
+                    readme = cand
+                    break
+    except OSError:
+        return
+    if readme is None:
         return
     target = os.path.join(dest, "README.md.user")
     counter = 2
@@ -14676,9 +14891,10 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
     seen_slugs = set()
     batch_map: Dict[str, dict] = {}
     batch_addrs = [
-        str(fn.get("addr") if fn.get("addr") is not None else fn.get("address"))
+        addr_str
         for fn in selected
-        if (fn.get("addr") if fn.get("addr") is not None else fn.get("address")) not in (None, "")
+        for addr_str in (_ida_norm_addr(fn.get("addr") if fn.get("addr") is not None else fn.get("address")),)
+        if addr_str
     ]
     try:
         _ida_preserve_unowned_readme(dest)
@@ -14730,7 +14946,9 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
                     or _core_ida_next_disasm_offset(asm_entry, 0) is not None
                 ):
                     continue
-                e_str = str(raw_e_addr).strip()
+                e_str = _ida_norm_addr(raw_e_addr)
+                if not e_str:
+                    continue
                 batch_map[e_str.lower()] = entry
                 e_ea = _core_ida_parse_ea(e_str)
                 if e_ea is not None:
@@ -14738,7 +14956,7 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
 
         for fn in selected:
             raw_addr = fn.get("addr") if fn.get("addr") is not None else fn.get("address")
-            addr = str(raw_addr).strip() if raw_addr not in (None, "") else ""
+            addr = _ida_norm_addr(raw_addr)
             name = str(fn.get("name") or addr)
             slug = _core_ida_allocate_unique_slug(name, addr, seen_slugs)
             fn_failed = False
@@ -14894,13 +15112,13 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
         actual_disasm = bool(include_disasm) and bool(records) and all(
             bool(r.get("file_asm"))
             and not bool(r.get("asm_truncated"))
-            and os.path.isfile(os.path.join(dest, str(r["file_asm"])))
+            and _ida_is_contained_export_file(dest, r.get("file_asm"))
             for r in records
         )
         actual_c = bool(records) and all(
             bool(r.get("file_c"))
             and not bool(r.get("c_truncated"))
-            and os.path.isfile(os.path.join(dest, str(r["file_c"])))
+            and _ida_is_contained_export_file(dest, r.get("file_c"))
             for r in records
         )
         _ida_atomic_write_text(dest, "index.jsonl", "".join(json.dumps(rec) + "\n" for rec in records))
@@ -14939,6 +15157,9 @@ def _ida_run_mcp_export(endpoint: str, settings: dict, dest: str, source_binary:
 def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: int,
                            include_disasm: bool, *, marker_claimed: bool = False,
                            claim_token: str = "", idb_identity: str = "") -> tuple[int, int]:
+    if isinstance(max_functions, bool):
+        raise _IdaFailure(f"Invalid max_functions {max_functions!r}.", "IDA_ERROR")
+    limit_n = int(max_functions)
     if marker_claimed:
         marker = os.path.join(dest, ".streaming")
     else:
@@ -14951,7 +15172,7 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
             proc = _ida_run_idalib_subprocess(
                 [
                     py_exe, "-c", _CORE_IDALIB_EXPORT_SCRIPT,
-                    target, dest, json.dumps(wanted), str(int(max_functions)),
+                    target, dest, json.dumps(wanted), str(limit_n),
                     "1" if include_disasm else "0", claim_token,
                 ],
                 dest,
@@ -14990,25 +15211,29 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
         actual_disasm = bool(include_disasm) and bool(records) and all(
             bool(r.get("file_asm"))
             and not bool(r.get("asm_truncated"))
-            and os.path.isfile(os.path.join(dest, str(r["file_asm"])))
+            and _ida_is_contained_export_file(dest, r.get("file_asm"))
             for r in records
         )
         actual_c = bool(records) and all(
             bool(r.get("file_c"))
             and not bool(r.get("c_truncated"))
-            and os.path.isfile(os.path.join(dest, str(r["file_c"])))
+            and _ida_is_contained_export_file(dest, r.get("file_c"))
             for r in records
         )
         md5 = ""
+        image_base = None
         total_functions = None
-        complete = (not wanted) and (len(records) < int(max_functions))
+        complete = (not wanted) and (limit_n < 0 or len(records) < limit_n)
         meta_file = os.path.join(dest, ".idalib_meta.json")
         try:
             if os.path.isfile(meta_file):
                 with open(meta_file, "r", encoding="utf-8") as mf:
                     meta_extra = json.load(mf)
                 if isinstance(meta_extra, dict):
-                    md5 = str(meta_extra.get("md5") or "").strip().lower()
+                    md5 = _core_ida_is_valid_md5(meta_extra.get("md5"))
+                    raw_base = meta_extra.get("image_base")
+                    if raw_base not in (None, ""):
+                        image_base = str(raw_base).strip()
                     if meta_extra.get("total_functions") is not None:
                         total_functions = int(meta_extra["total_functions"])
                     if "complete" in meta_extra:
@@ -15021,7 +15246,7 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
             if os.path.isfile(md5_file):
                 if not md5:
                     with open(md5_file, "r", encoding="utf-8") as mf:
-                        md5 = mf.read().strip().lower()
+                        md5 = _core_ida_is_valid_md5(mf.read())
                 os.remove(md5_file)
         except OSError:
             pass
@@ -15031,11 +15256,12 @@ def _ida_run_idalib_export(target: str, dest: str, wanted: list, max_functions: 
             "binary": os.path.abspath(str(target)),
             "md5": md5,
             "idb_path": idb_identity,
+            "image_base": image_base,
             "backend": "idalib",
             "created": time.time(),
             "failed": failed,
             "filtered": bool(wanted),
-            "max_functions": int(max_functions),
+            "max_functions": limit_n,
             "total_functions": total_functions,
             "complete": complete,
             "c_complete": actual_c,
@@ -15092,6 +15318,14 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
         mode = str(backend or "mcp").strip().lower()
         if mode not in ("mcp", "idalib"):
             return _ida_error(f"Unsupported backend {backend!r}; expected 'mcp' or 'idalib'.", code="IDA_ERROR")
+        if isinstance(max_functions, bool):
+            return _ida_error(f"Invalid max_functions {max_functions!r}; expected positive integer.", code="IDA_ERROR")
+        try:
+            max_fn_int = int(max_functions)
+        except (TypeError, ValueError) as exc:
+            return _ida_error(f"Invalid max_functions {max_functions!r}: {exc}", code="IDA_ERROR")
+        if max_fn_int <= 0:
+            return _ida_error(f"Invalid max_functions {max_fn_int}; expected > 0.", code="IDA_ERROR")
         wanted = [p.strip() for p in str(functions or "").split(",") if p.strip()]
         settings = _ida_settings()
         if not settings["enabled"]:
@@ -15111,10 +15345,10 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
             md5 = ""
             idb_identity = target
             image_base = None
-            digest = _ida_export_digest(source_binary)
+            digest = _ida_export_digest(source_binary, idb_path=idb_identity)
             dest = os.path.join(_ida_export_root(), digest)
             runner = lambda tok: _ida_run_idalib_export(
-                target, dest, wanted, max_functions, include_disasm,
+                target, dest, wanted, max_fn_int, include_disasm,
                 marker_claimed=True, claim_token=tok, idb_identity=idb_identity,
             )
         else:
@@ -15130,7 +15364,7 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
                 or (health.get("idb_path") if isinstance(health, dict) else "")
                 or "ida"
             )
-            md5 = str(meta.get("md5") or "").strip().lower()
+            md5 = _core_ida_is_valid_md5(meta.get("md5"))
             idb_identity = str(
                 (health.get("idb_path") if isinstance(health, dict) else "")
                 or meta.get("idb_path")
@@ -15139,13 +15373,13 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
                 or ""
             )
             image_base = meta.get("base")
-            if image_base is None and isinstance(health, dict):
+            if image_base in (None, "") and isinstance(health, dict):
                 image_base = health.get("imagebase")
-            digest = _ida_export_digest(source_binary, md5=md5)
+            digest = _ida_export_digest(source_binary, md5=md5, idb_path=idb_identity, image_base=image_base)
             dest = os.path.join(_ida_export_root(), digest)
             runner = lambda _tok: _ida_run_mcp_export(
                 endpoint, settings, dest, source_binary, md5,
-                wanted, max_functions, include_disasm, marker_claimed=True,
+                wanted, max_fn_int, include_disasm, marker_claimed=True,
                 idb_identity=idb_identity, image_base=image_base,
             )
 
@@ -15183,7 +15417,7 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
                 and _core_ida_export_covers(
                     state,
                     wanted,
-                    max_functions=max_functions,
+                    max_functions=max_fn_int,
                     include_disasm=include_disasm,
                 )
             )
@@ -15226,12 +15460,14 @@ def ida_export_start(functions: str | None = None, max_functions: int = 500,
         def _worker():
             try:
                 count, failed = runner(claim_token)
+                _ida_release_export_marker(marker, claim_token)
                 with _IDA_JOBS_LOCK:
                     job["status"] = "done"
                     job["functions"] = count
                     job["failed"] = failed
                     job["finished_at"] = time.time()
             except Exception as exc:  # noqa: BLE001
+                _ida_release_export_marker(marker, claim_token)
                 with _IDA_JOBS_LOCK:
                     job["status"] = "failed"
                     job["error"] = str(exc)

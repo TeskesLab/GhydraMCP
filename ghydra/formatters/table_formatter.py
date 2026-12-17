@@ -2018,7 +2018,10 @@ class TableFormatter(BaseFormatter):
             cursor = payload.get("cursor")
             if not isinstance(cursor, dict) and isinstance(asm_root.get("cursor"), dict):
                 cursor = asm_root.get("cursor")
-            incomplete = isinstance(cursor, dict) and cursor.get("done") is False and nxt is None and not cancelled
+            done_false = isinstance(cursor, dict) and cursor.get("done") is False
+            done_true = isinstance(cursor, dict) and cursor.get("done") is True
+            more = isinstance(cursor, dict) and cursor.get("more") is True
+            incomplete = (done_false or (more and not done_true)) and nxt is None and not cancelled
             out_banners: list[str] = []
             if nxt is not None:
                 out_banners.append(f"[dim]Next offset: {escape(str(nxt))} (re-run with --offset {escape(str(nxt))})[/dim]")
@@ -2137,12 +2140,13 @@ class TableFormatter(BaseFormatter):
             addr = payload.get("addr", "?")
             lines_meta = payload.get("lines")
             nxt, cancelled = _next_cursor()
+            incomplete = core_ida_sync.cursor_incomplete(payload, 0)
             header = f"[cyan]Hex-Rays decompilation:[/cyan] {escape(str(addr))}"
             if lines_meta is not None:
                 header += f"  [dim]({escape(str(lines_meta))} lines)[/dim]"
             if payload.get("truncated"):
                 header += "  [yellow](truncated)[/yellow]"
-            elif nxt is not None or cancelled:
+            elif nxt is not None or cancelled or incomplete:
                 header += "  [yellow](partial)[/yellow]"
             code = str(payload.get("code") or "")
             out = self._capture(header)
@@ -2305,6 +2309,8 @@ class TableFormatter(BaseFormatter):
                         break
                 if results.get("truncated"):
                     lines.append("  [yellow]truncated; mutation output limit reached[/yellow]")
+            if payload.get("truncated") or summary.get("ghidra_truncated") or summary.get("ida_truncated"):
+                lines.append("  [yellow]truncated; function listing capped by max_functions or server limit[/yellow]")
             raw_renames = payload.get("renames")
             renames = [op for op in raw_renames if isinstance(op, dict)] if isinstance(raw_renames, list) else []
             if not renames:

@@ -128,17 +128,24 @@ class TargetDescriptor:
                              session: Optional[Dict[str, Any]] = None,
                              source: Optional[Dict[str, Any]] = None):
         """Build one from Ghidra ``/program`` and IDA Pro MCP metadata/health."""
+        from .core.ida_sync import is_image_address_space
+
         program = program or {}
         ida_metadata = ida_metadata or {}
         ida_health = ida_health or {}
-        image_base = _ghidra_int(program.get("imageBase"))
-        if image_base is None:
-            image_base = _ghidra_int(program.get("image_base"))
-        ida_base = _ghidra_int(ida_metadata.get("base"))
-        if ida_base is None:
-            ida_base = _ghidra_int(ida_health.get("imagebase"))
+        g_base_raw = program.get("imageBase")
+        if g_base_raw is None:
+            g_base_raw = program.get("image_base")
+        g_space = _ghidra_space(g_base_raw)
+        image_base = _ghidra_int(g_base_raw) if is_image_address_space(g_space, g_space) else None
+
+        i_base_raw = ida_metadata.get("base")
+        if i_base_raw in (None, ""):
+            i_base_raw = ida_health.get("imagebase")
+        i_space = _ghidra_space(i_base_raw)
+        ida_base = _ghidra_int(i_base_raw) if is_image_address_space(i_space, i_space) else None
         return cls(
-            binary=str(program.get("executablePath") or program.get("path") or program.get("name") or ""),
+            binary=str(program.get("executablePath") or program.get("path") or ""),
             arch=str(program.get("language") or program.get("architecture") or ""),
             image_base=image_base or 0,
             module_base=ida_base,
@@ -152,30 +159,30 @@ class TargetDescriptor:
             source=dict(source or {}),
         )
 
+    @staticmethod
+    def _valid_digest(raw: Any, expected_len: int) -> str:
+        clean = str(raw or "").strip().lower()
+        if len(clean) != expected_len or not re.fullmatch(r"[0-9a-f]+", clean):
+            return ""
+        if set(clean) == {"0"}:
+            return ""
+        return clean
+
+    @staticmethod
+    def _is_full_path(norm: str) -> bool:
+        return bool(norm) and (norm.startswith("/") or bool(_DRIVE.match(norm)))
+
     # ------------------------------------------------------------------ identity
     def same_binary(self) -> bool:
-        """True when both sides agree on MD5, SHA-256, or normalized full path."""
-        g_md5 = self.md5.strip().lower()
-        p_md5 = self.peer_md5.strip().lower()
-        if g_md5 and p_md5:
-            if g_md5 != p_md5:
-                return False
-        g_sha = self.sha256.strip().lower()
-        p_sha = self.peer_sha256.strip().lower()
-        if g_sha and p_sha:
-            return g_sha == p_sha
-        if g_md5 and p_md5:
-            return True
-        left = normalize_path(self.binary)
-        right = normalize_path(self.module_path)
-        return bool(left) and left == right
+        """True when both sides agree on valid MD5, SHA-256, or normalized full path."""
+        return bool(self.identity().get("same_binary"))
 
     def identity(self) -> Dict[str, Any]:
         """What the two sides say about binary identity, with the reason."""
-        g_md5 = self.md5.strip().lower()
-        p_md5 = self.peer_md5.strip().lower()
-        g_sha = self.sha256.strip().lower()
-        p_sha = self.peer_sha256.strip().lower()
+        g_md5 = self._valid_digest(self.md5, 32)
+        p_md5 = self._valid_digest(self.peer_md5, 32)
+        g_sha = self._valid_digest(self.sha256, 64)
+        p_sha = self._valid_digest(self.peer_sha256, 64)
         if g_md5 and p_md5 and g_md5 != p_md5:
             return {"same_binary": False, "match": "different",
                     "reason": "the two sides report different binary MD5 digests"}
@@ -194,7 +201,7 @@ class TargetDescriptor:
         if not right:
             return {"same_binary": False, "match": "unknown",
                     "reason": "the debugger did not report a module path"}
-        if left == right:
+        if self._is_full_path(left) and self._is_full_path(right) and left == right:
             return {"same_binary": True, "match": "path", "reason": None}
         if path_name(left).lower() == path_name(right).lower():
             return {"same_binary": False, "match": "name-only",

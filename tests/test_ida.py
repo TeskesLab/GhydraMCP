@@ -1647,7 +1647,13 @@ class CodexReviewRegressionTests(unittest.TestCase):
                     self.assertFalse(os.path.isfile(marker))
 
                 # Pre-existing external .streaming marker also blocks both CLI and bridge with IDA_BUSY without unlinking it.
-                digest_dir = os.path.join(tmp, "ida", bridge._ida_export_digest(state.input_path, md5=state.md5))
+                digest_dir = os.path.join(
+                    tmp,
+                    "ida",
+                    bridge._ida_export_digest(
+                        state.input_path, md5=state.md5, idb_path=state.idb_path, image_base=state.imagebase
+                    ),
+                )
                 os.makedirs(digest_dir, exist_ok=True)
                 ext_marker = os.path.join(digest_dir, ".streaming")
                 Path(ext_marker).write_text("external\n", encoding="utf-8")
@@ -1727,7 +1733,10 @@ class CodexReviewRegressionTests(unittest.TestCase):
         self.assertEqual(3, counts["failed"])
 
         # summary-only ok=0 must not fall back to len(batch).
-        self.assertEqual(([], 0, 2), ida_sync_core.tally_ida_mutations("rename", {"summary": {"ok": 0, "failed": 2}}, 2))
+        sum_out, sum_ok, sum_fail = ida_sync_core.tally_ida_mutations("rename", {"summary": {"ok": 0, "failed": 2}}, 2)
+        self.assertEqual((0, 2), (sum_ok, sum_fail))
+        self.assertEqual(1, len(sum_out))
+        self.assertIs(False, sum_out[0].get("ok"))
 
     def test_bundle_invalidation_marker_ownership_dead_pid_and_slug_collisions(self):
         import time
@@ -1827,7 +1836,9 @@ class CodexReviewRegressionTests(unittest.TestCase):
 
             with mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": tmp, "GHYDRA_IDA": "1"}, clear=False), \
                     _ServerFixture(state_a) as srv_a:
-                b_digest = bridge._ida_export_digest(state_a.input_path, md5=state_a.md5)
+                b_digest = bridge._ida_export_digest(
+                    state_a.input_path, md5=state_a.md5, idb_path=state_a.idb_path, image_base=state_a.imagebase
+                )
                 b_dir = Path(tmp, "ida", b_digest)
                 b_dir.mkdir(parents=True, exist_ok=True)
                 b_marker = b_dir / ".streaming"
@@ -4184,7 +4195,7 @@ class CodexReviewRegressionTests(unittest.TestCase):
             tpath = tf.name
         try:
             td_bad = TargetDescriptor.from_program_and_ida(
-                {"executablePath": tpath, "executableMD5": "aa" * 16, "executableSHA256": "0" * 64, "imageBase": "10000000"},
+                {"executablePath": tpath, "executableMD5": "aa" * 16, "executableSHA256": "2" * 64, "imageBase": "10000000"},
                 {"path": tpath, "md5": "aa" * 16, "sha256": "1" * 64, "base": "0x140000000"},
             )
             self.assertFalse(td_bad.same_binary())
@@ -5002,6 +5013,7 @@ class CodexReviewRegressionTests(unittest.TestCase):
                         st = bridge.ida_export_status.__wrapped__(job_id="r23-b1")
                     self.assertEqual("done", st["result"]["status"])
                     b_digest = b1["result"]["digest"]
+                    self.assertNotEqual(a1["result"]["digest"], b_digest)
                     b_meta = json.loads(Path(tmp, "ida", b_digest, ".ghydra.json").read_text(encoding="utf-8"))
                     self.assertEqual(state_b.idb_path, b_meta["idb_path"])
                     self.assertEqual("0x180000000", b_meta["image_base"])
@@ -5014,6 +5026,222 @@ class CodexReviewRegressionTests(unittest.TestCase):
             self.assertFalse(bridge._core_ida_export_session_matches(
                 legacy, idb_path=state_a.idb_path, image_base="0x140000000"
             ))
+
+    def test_round24_post_merge_hardening(self):
+        import time
+        from ghydra.formatters.table_formatter import TableFormatter
+
+        # 1. Custom non-ram image spaces (e.g. CODE:0000, rom:0000) and empty-space rejection
+        sp_empty, ea_empty = ida_sync_core.parse_ea_with_space(":00401000")
+        self.assertEqual("", sp_empty)
+        self.assertEqual(0x401000, ea_empty)
+        self.assertFalse(ida_sync_core.is_image_address_space(sp_empty))
+        self.assertTrue(ida_sync_core.is_image_address_space("CODE", "CODE"))
+        self.assertFalse(ida_sync_core.is_image_address_space("STACK", "CODE"))
+        self.assertFalse(ida_sync_core.is_image_address_space("CODE", "ram"))
+
+        gh_custom = {"executablePath": "/fw/rom.bin", "executableMD5": "ab" * 16, "imageBase": "CODE:0000"}
+        ida_custom_meta = {"path": "/fw/rom.bin", "md5": "ab" * 16, "base": "CODE:0000"}
+        ver_custom = ida_sync_core.verify_binary_identity(gh_custom, ida_custom_meta, {})
+        self.assertTrue(ver_custom["ok"], ver_custom)
+        self.assertEqual("CODE", ver_custom["ghidra_base_space"])
+        corr_custom = ida_helper.correlate_target(gh_custom, ida_custom_meta, {})
+        self.assertEqual("CODE:0", corr_custom["ghidra_image_base"])
+        self.assertEqual("CODE:0", corr_custom["ida_image_base"])
+        translated_g = ida_helper.ida_to_ghidra_address(
+            "CODE:100", corr_custom["ida_image_base"], corr_custom["ghidra_image_base"],
+            ida_base_space=corr_custom["ida_base_space"], ghidra_base_space=corr_custom["ghidra_base_space"],
+        )
+        self.assertEqual("CODE:100", translated_g)
+        cmp_custom = report_module.compare_ghidra_ida(
+            {"functions": [{"address": "CODE:0100", "name": "entry"}, {"address": "ram:0100", "name": "wrong"}]},
+            {"enabled": True, "correlation": corr_custom, "functions": [{"addr": "CODE:100", "name": "entry"}]},
+        )
+        self.assertEqual(1, cmp_custom["both_count"])
+        self.assertEqual([], cmp_custom["only_ghidra"])
+        self.assertEqual([], cmp_custom["only_ida"])
+
+        # 2. Zero/placeholder hashes and bare names rejected cleanly
+        self.assertEqual("", ida_sync_core.is_valid_md5("0" * 32))
+        self.assertEqual("", ida_sync_core.is_valid_md5("not-an-md5"))
+        self.assertEqual("aa" * 16, ida_sync_core.is_valid_md5("AA" * 16))
+        td_zero = TargetDescriptor.from_program_and_ida(
+            {"executablePath": "sample.exe", "executableMD5": "0" * 32, "executableSHA256": "0" * 64, "imageBase": "0x1000"},
+            {"path": "sample.exe", "md5": "0" * 32, "sha256": "0" * 64, "base": "0x1000"},
+        )
+        self.assertFalse(td_zero.same_binary())
+        with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False):
+            s1 = _FakeIDAState(module="a.exe", md5="0" * 32, base="0x140000000")
+            s1.input_path = "/bins/a.exe"
+            s2 = _FakeIDAState(module="b.exe", md5="0" * 32, base="0x140000000")
+            s2.input_path = "/bins/b.exe"
+            with _ServerFixture(s1) as srv1, _ServerFixture(s2) as srv2:
+                ep1 = f"http://127.0.0.1:{srv1.port}/mcp"
+                ep2 = f"http://127.0.0.1:{srv2.port}/mcp"
+                with mock.patch.object(bridge, "_ida_discover_instances", return_value=[
+                    {"host": "127.0.0.1", "port": srv1.port, "endpoint": ep1, "health": {"status": "ok"}, "metadata": {"md5": "0" * 32, "path": "/bins/a.exe"}},
+                    {"host": "127.0.0.1", "port": srv2.port, "endpoint": ep2, "health": {"status": "ok"}, "metadata": {"md5": "0" * 32, "path": "/bins/b.exe"}},
+                ]):
+                    ep_sel, _ = bridge._ida_select_endpoint(md5="0" * 32, binary_path="/bins/b.exe")
+                    self.assertEqual(ep2, ep_sel)
+
+        # 3. Config precedence, port:0 / port:false / "0", and doctor checks
+        with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1", "GHYDRA_IDA_PORT": "badport", "GHYDRA_IDA_URL": "http://127.0.0.1:13337/mcp"}, clear=False):
+            raw0 = GhidraConfig.from_dict({"ida": {"enabled": True, "port": 0}}).ida_section()
+            self.assertEqual("badport", ida_helper.raw_port_for_validation(raw0))
+            self.assertEqual("badport", bridge._ida_raw_port_for_validation(raw0))
+            raw_false = {"enabled": True, "port": False}
+            self.assertEqual("", ida_helper.resolve_config(raw_false)["url"])
+            with mock.patch.object(bridge, "_ida_config_raw_section", return_value=raw_false):
+                self.assertEqual("", bridge._ida_settings()["url"])
+            with self.assertRaises(ida_helper.IDAError):
+                ida_helper.validate_raw_port("0")
+            with self.assertRaises(bridge._IdaFailure):
+                bridge._ida_validate_raw_port("0")
+            with mock.patch.object(ida_helper.Client, "health", return_value={"status": "ok", "module": "ok.exe"}):
+                cfg_url_win = type("Cfg", (), {"ida_section": lambda self: {"enabled": True, "url": "http://127.0.0.1:13337/mcp"}})()
+                self.assertEqual(doctor.STATUS_OK, doctor.check_ida(cfg_url_win).status)
+
+        with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1", "GHYDRA_IDA_HOST": "127.0.0.2"}, clear=False):
+            cfg_host = type("Cfg", (), {"ida_section": lambda self: {"enabled": True, "host": "127.0.0.2"}})()
+            with mock.patch.object(ida_helper, "discover_instances", return_value=[{"host": "127.0.0.1", "port": 13337, "reachable": True}]), \
+                 mock.patch.object(ida_helper, "check_idalib_available", return_value={"available": False}):
+                self.assertEqual(doctor.STATUS_WARN, doctor.check_ida(cfg_host).status)
+
+        # 4. RPC boolean id, readOnlyHint strict bool, overflow control chars, and {"result": {...}} unwrap
+        with mock.patch.dict(os.environ, {"GHYDRA_IDA": "1"}, clear=False):
+            class _Resp:
+                status_code = 200
+                text = "{}"
+
+                def __init__(self, payload):
+                    self._p = payload
+
+                def json(self):
+                    return self._p
+
+            with mock.patch.object(ida_helper.requests, "post", return_value=_Resp({"jsonrpc": "2.0", "id": True, "result": {}})):
+                with self.assertRaises(ida_helper.IDAError):
+                    ida_helper.Client(port=13337)._post("tools/call", {"name": "server_health"})
+            with mock.patch.object(bridge.requests, "post", return_value=_Resp({"jsonrpc": "2.0", "id": True, "result": {}})):
+                with self.assertRaises(bridge._IdaFailure):
+                    bridge._ida_post("http://127.0.0.1:13337/mcp", "tools/call", {"name": "server_health"})
+
+            with mock.patch.object(
+                ida_helper.Client, "_post",
+                return_value={"tools": [{"name": "custom_rw", "annotations": {"readOnlyHint": "false"}, "inputSchema": {}}]},
+            ):
+                cl = ida_helper.Client(port=19999)
+                cl.list_tools()
+                self.assertFalse(cl._read_only["custom_rw"])
+            with mock.patch.object(
+                bridge, "_ida_post",
+                return_value={"tools": [{"name": "custom_rw", "annotations": {"readOnlyHint": "false"}, "inputSchema": {}}]},
+            ):
+                bridge._ida_schema_for("http://127.0.0.1:19998/mcp", "custom_rw", {"x": "1"})
+                self.assertFalse(bridge._IDA_READ_ONLY_CACHE["http://127.0.0.1:19998/mcp"]["custom_rw"])
+
+            with self.assertRaises(ida_helper.IDAError) as cm_dl:
+                ida_helper.Client(port=13337).download_output("http://127.0.0.1:13337/output/foo%0abar.json")
+            self.assertEqual("IDA_TRUNCATED", cm_dl.exception.code)
+
+            wrapped_dec = {"structuredContent": {"result": {"addr": "0x1000", "code": "int f() {}"}}}
+            with mock.patch.object(bridge, "_ida_call_tool", return_value={"data": {"result": {"addr": "0x1000", "code": "int f() {}"}}, "truncated": False, "download_url": None}):
+                res_bdec = bridge.ida_decompile.__wrapped__(target="0x1000", ida_port=13337)
+                self.assertEqual("int f() {}", res_bdec["result"]["code"])
+            with mock.patch.object(ida_helper.Client, "call_tool", return_value={"data": {"result": {"addr": "0x1000", "code": "int f() {}"}}, "truncated": False}):
+                res_cdec = ida_helper.Client(port=13337).decompile("0x1000")
+                self.assertEqual("int f() {}", res_cdec["data"]["code"])
+            _ = wrapped_dec
+
+        # 5. Sync tally nested envelope/truncation, asm.comment extraction, more:True incomplete, and CLI/bridge banners
+        out_c, ok_c, fail_c = ida_sync_core.tally_ida_mutations(
+            "comment",
+            {"result": {"data": [{"ok": True, "addr": "0x1000"}], "truncated": True}},
+            3,
+        )
+        self.assertEqual(1, ok_c)
+        self.assertEqual(2, fail_c)
+        self.assertEqual(2, len(out_c))
+        self.assertIs(False, out_c[1].get("ok"))
+        out_t, ok_t, fail_t = ida_sync_core.tally_ida_mutations(
+            "rename",
+            {"result": {"func": [{"ok": True, "addr": "0x1000"}], "truncated": True}},
+            3,
+        )
+        self.assertEqual(1, ok_t)
+        self.assertEqual(2, fail_t)
+        self.assertEqual(2, len(out_t))
+        self.assertEqual("asm note", ida_sync_core.extract_disasm_entry_comment({"asm": {"comment": "asm note"}}))
+        self.assertEqual("asm note\nextra", ida_sync_core.extract_disasm_entry_comment({"asm": {"lines": [{"comment": "asm note", "comments": ["extra"]}]}}))
+        more_payload = {"addr": "0x1000", "code": "int f() {}", "cursor": {"more": True}}
+        raw_fmt = bridge.FORMATTERS["ida_decompile"]({"success": True, "result": more_payload}, target="0x1000")
+        self.assertIn("(partial)", raw_fmt)
+        self.assertIn("stopped early", raw_fmt)
+        cli_dec_more = TableFormatter(use_colors=False).format_ida({"kind": "decompile", "data": more_payload})
+        self.assertIn("(partial)", cli_dec_more)
+        sync_trunc = {"direction": "ghidra-to-ida", "applied": False, "truncated": True, "summary": {"ghidra_truncated": True}, "results": {}, "renames": []}
+        self.assertIn("truncated", bridge.FORMATTERS["ida_sync"]({"success": True, "result": sync_trunc}).lower())
+        self.assertIn("truncated", TableFormatter(use_colors=False).format_ida({"kind": "sync", "data": sync_trunc}).lower())
+
+        # 6. Export containment, dangling .streaming symlink reclaim, case-insensitive readme, .streaming.lock, marker ordering, max_functions validation
+        with tempfile.TemporaryDirectory() as tmp:
+            outside = os.path.join(tmp, "outside.c")
+            Path(outside).write_text("secret\n", encoding="utf-8")
+            bundle = os.path.join(tmp, "bundle")
+            os.makedirs(bundle, exist_ok=True)
+            link_c = os.path.join(bundle, "bad.c")
+            try:
+                os.symlink(outside, link_c)
+            except OSError:
+                link_c = None
+            Path(bundle, ".ghydra.json").write_text(json.dumps({"binary": outside, "complete": True}), encoding="utf-8")
+            if link_c is not None:
+                Path(bundle, "index.jsonl").write_text(json.dumps({"addr": "0x1000", "name": "f", "file_c": "bad.c"}) + "\n", encoding="utf-8")
+                st_b = bridge._ida_export_state(bundle)
+                self.assertIsNotNone(st_b)
+                self.assertFalse(st_b["c_complete"])
+
+            # .streaming.lock does not bypass unowned dir check; lowercase readme.md is preserved
+            unowned_dir = os.path.join(tmp, "unowned")
+            os.makedirs(unowned_dir, exist_ok=True)
+            Path(unowned_dir, ".streaming.lock").write_text("x", encoding="utf-8")
+            Path(unowned_dir, "readme.md").write_text("# user readme\n", encoding="utf-8")
+            with self.assertRaises(bridge._IdaFailure):
+                bridge._ida_guard_unowned_export_dir(unowned_dir, force=False)
+            bridge._ida_preserve_unowned_readme(unowned_dir)
+            self.assertTrue(os.path.isfile(os.path.join(unowned_dir, "README.md.user")))
+
+            # Dangling .streaming symlink is reclaimed cleanly
+            dang_dir = os.path.join(tmp, "dangling")
+            os.makedirs(dang_dir, exist_ok=True)
+            try:
+                os.symlink(os.path.join(tmp, "missing_target"), os.path.join(dang_dir, ".streaming"))
+                marker_path, claim_tok = bridge._ida_claim_export_marker(dang_dir, "job-dang")
+                self.assertTrue(os.path.isfile(marker_path))
+                bridge._ida_release_export_marker(marker_path, claim_tok)
+            except OSError:
+                pass
+
+            # Synchronous validation & worker marker release ordering
+            with mock.patch.dict(os.environ, {"GHYDRA_STATE_DIR": tmp, "GHYDRA_IDA": "1"}, clear=False):
+                bad_max = bridge.ida_export_start.__wrapped__(max_functions=False)
+                self.assertFalse(bad_max["success"])
+                self.assertEqual("IDA_ERROR", bad_max["error"]["code"])
+
+                state_ok = _FakeIDAState(module="ord.exe", md5="44" * 16, base="0x140000000")
+                with _ServerFixture(state_ok) as srv_ok:
+                    started = bridge.ida_export_start.__wrapped__(ida_port=srv_ok.port, job_id="r24-ord")
+                    self.assertTrue(started["success"], started)
+                    st_ord = started
+                    deadline = time.time() + 5.0
+                    while st_ord["result"]["status"] == "running" and time.time() < deadline:
+                        time.sleep(0.05)
+                        st_ord = bridge.ida_export_status.__wrapped__(job_id="r24-ord")
+                    self.assertEqual("done", st_ord["result"]["status"])
+                    # As soon as job transitions to done, .streaming is already released
+                    self.assertFalse(os.path.lexists(os.path.join(st_ord["result"]["dir"], ".streaming")))
+                    self.assertIsNotNone(bridge._ida_export_state(st_ord["result"]["dir"]))
 
 
 if __name__ == "__main__":

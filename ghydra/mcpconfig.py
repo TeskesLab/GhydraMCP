@@ -124,19 +124,16 @@ def ida_entry(settings: Optional[dict] = None) -> Tuple[Optional[Dict[str, Any]]
             '"ida": {"enabled": true} in ~/.ghydra/config.json'
         )
     raw_url = resolved.get("url")
-    if not raw_url:
-        raw_port: Any = ida_helper.raw_port_for_validation(settings)
-        try:
-            port_num = ida_helper.validate_raw_port(raw_port)
-        except ida_helper.IDAError as exc:
-            return None, str(exc)
-        if port_num == 0:
-            port_num = ida_helper.DEFAULT_PORT
-        raw_url = ida_helper.core_ida_sync.format_endpoint_url(
-            ida_helper.connectable_host(resolved.get("host")),
-            port_num,
-        )
     try:
+        if not raw_url:
+            raw_port: Any = ida_helper.raw_port_for_validation(settings)
+            port_num = ida_helper.validate_raw_port(raw_port)
+            if port_num == 0:
+                port_num = ida_helper.DEFAULT_PORT
+            raw_url = ida_helper.core_ida_sync.format_endpoint_url(
+                ida_helper.connectable_host(resolved.get("host")),
+                port_num,
+            )
         endpoint = ida_helper.validate_endpoint_url(
             raw_url,
             allow_remote=bool(resolved.get("allow_remote")),

@@ -130,6 +130,11 @@ try:
     idaapi.auto_wait()
     has_hexrays = bool(ida_hexrays.init_hexrays_plugin())
     md5_hex = ""
+    ida_base_hex = ""
+    try:
+        ida_base_hex = hex(int(idaapi.get_imagebase()))
+    except Exception:
+        ida_base_hex = ""
     try:
         raw_md5 = ida_nalt.retrieve_input_file_md5()
         if isinstance(raw_md5, (bytes, bytearray)):
@@ -234,8 +239,8 @@ try:
             try:
                 cfunc = ida_hexrays.decompile(ea)
                 if cfunc:
-                    _atomically_write_text(os.path.join(out_dir, c_file), str(cfunc) + "\n")
                     _record_attempt(c_file)
+                    _atomically_write_text(os.path.join(out_dir, c_file), str(cfunc) + "\n")
                     c_ok = True
             except Exception:
                 c_ok = False
@@ -247,8 +252,8 @@ try:
                     dis = ida_lines.tag_remove(idaapi.generate_disasm_line(item_ea, 0) or "")
                     lines.append(f"{hex(item_ea)}: {dis}")
                 if lines:
-                    _atomically_write_text(os.path.join(out_dir, asm_file), "\n".join(lines) + "\n")
                     _record_attempt(asm_file)
+                    _atomically_write_text(os.path.join(out_dir, asm_file), "\n".join(lines) + "\n")
                     asm_ok = True
             except Exception:
                 asm_ok = False
@@ -270,7 +275,12 @@ try:
     try:
         _atomically_write_text(
             os.path.join(out_dir, ".idalib_meta.json"),
-            json.dumps({"md5": md5_hex, "total_functions": total_functions, "complete": complete}),
+            json.dumps({
+                "md5": md5_hex,
+                "image_base": ida_base_hex or None,
+                "total_functions": total_functions,
+                "complete": complete,
+            }),
         )
     except Exception:
         pass
@@ -386,7 +396,7 @@ def parse_ea_with_space(value: Any) -> Tuple[Optional[str], Optional[int]]:
         text = rest.strip()
     elif ":" in text:
         sp, rest = text.split(":", 1)
-        space = sp.strip() or None
+        space = sp.strip()
         text = rest.strip()
     if not text or text.startswith(("-", "+")) or "_" in text or any(c.isspace() for c in text):
         return space, None
@@ -409,6 +419,14 @@ def parse_ea(value: Any) -> Optional[int]:
     if offset is None or offset < 0 or not is_image_address_space(space):
         return None
     return offset
+
+
+def is_valid_md5(value: Any) -> str:
+    """Return lowercase 32-char non-zero hex MD5 digest if valid, else empty string."""
+    clean = str(value or "").strip().lower()
+    if len(clean) != 32 or not re.fullmatch(r"[0-9a-f]+", clean) or set(clean) == {"0"}:
+        return ""
+    return clean
 
 
 def normalize_binary_path(path: Any) -> str:
@@ -535,8 +553,8 @@ def verify_binary_identity(
     if (
         g_base is None or i_base is None
         or g_base < 0 or i_base < 0
-        or (g_space is not None and ("::" in g_space or g_space.lower() in _NON_IMAGE_SPACES))
-        or (i_space is not None and ("::" in i_space or i_space.lower() in _NON_IMAGE_SPACES))
+        or (g_space is not None and (not g_space or "::" in g_space or g_space.lower() in _NON_IMAGE_SPACES))
+        or (i_space is not None and (not i_space or "::" in i_space or i_space.lower() in _NON_IMAGE_SPACES))
     ):
         return {
             "ok": False,
@@ -548,6 +566,8 @@ def verify_binary_identity(
         "matched_by": matched_by,
         "ghidra_base": g_base,
         "ida_base": i_base,
+        "ghidra_base_space": g_space,
+        "ida_base_space": i_space,
     }
 
 
@@ -599,15 +619,21 @@ def tally_ida_mutations(
     exp = max(0, int(expected))
     is_truncated = bool(truncated) or (isinstance(payload, dict) and bool(payload.get("truncated")))
 
-    def _unwrap(data: Any) -> List[Dict[str, Any]]:
+    def _unwrap(data: Any) -> Tuple[List[Dict[str, Any]], bool]:
         if isinstance(data, list):
-            return [i for i in data if isinstance(i, dict)]
+            return [i for i in data if isinstance(i, dict)], False
         if isinstance(data, dict):
+            nested_trunc = bool(data.get("truncated"))
             for key in ("result", "data"):
                 val = data.get(key)
                 if isinstance(val, list):
-                    return [i for i in val if isinstance(i, dict)]
-        return []
+                    return [i for i in val if isinstance(i, dict)], nested_trunc
+                if isinstance(val, dict):
+                    val_trunc = nested_trunc or bool(val.get("truncated"))
+                    inner = val.get("data") if isinstance(val.get("data"), list) else val.get("result")
+                    if isinstance(inner, list):
+                        return [i for i in inner if isinstance(i, dict)], val_trunc
+        return [], False
 
     if kind == "rename":
         data = payload if isinstance(payload, dict) else {}
@@ -655,11 +681,15 @@ def tally_ida_mutations(
                 applied = max(0, exp - failed)
             elif exp > 0 and (applied + failed) < exp:
                 failed += exp - (applied + failed)
-            if is_truncated and failed > item_fail:
+            if failed > item_fail:
                 outcomes.append({
                     "addr": "?",
                     "ok": False,
-                    "error": f"Mutation response truncated; {failed - item_fail} rename failure(s) or unverified item(s) omitted from preview",
+                    "error": (
+                        f"Mutation response truncated; {failed - item_fail} rename failure(s) or unverified item(s) omitted from preview"
+                        if is_truncated
+                        else f"Mutation response omitted {failed - item_fail} rename failure(s) from item entries"
+                    ),
                 })
             return outcomes, applied, failed
 
@@ -669,15 +699,19 @@ def tally_ida_mutations(
                 applied = summary_ok
             else:
                 applied = 0 if is_truncated else max(0, exp - failed)
-            if is_truncated and (applied + failed) < exp:
+            if exp > 0 and (applied + failed) < exp:
                 failed += exp - (applied + failed)
             if exp > 0 and (applied + failed) > exp:
                 applied = max(0, exp - failed)
-            if is_truncated and failed > 0:
+            if failed > 0:
                 outcomes.append({
                     "addr": "?",
                     "ok": False,
-                    "error": f"Mutation response truncated; {failed} rename failure(s) or unverified item(s) omitted from preview",
+                    "error": (
+                        f"Mutation response truncated; {failed} rename failure(s) or unverified item(s) omitted from preview"
+                        if is_truncated
+                        else f"Mutation summary reported {failed} rename failure(s) or unverified item(s)"
+                    ),
                 })
             return outcomes, applied, failed
 
@@ -698,7 +732,8 @@ def tally_ida_mutations(
             return outcomes, 0, exp
         return outcomes, exp, 0
 
-    entries = _unwrap(payload)
+    entries, nested_trunc = _unwrap(payload)
+    is_truncated = is_truncated or nested_trunc
     if entries:
         for entry in entries:
             outcomes.append(entry)
@@ -720,11 +755,16 @@ def tally_ida_mutations(
             })
         return outcomes, applied, failed
 
+    raw_res_obj = payload.get("result") if isinstance(payload, dict) else None
     explicit_empty_list = isinstance(payload, list) or (
         isinstance(payload, dict)
         and (
-            isinstance(payload.get("result"), list)
+            isinstance(raw_res_obj, list)
             or isinstance(payload.get("data"), list)
+            or (
+                isinstance(raw_res_obj, dict)
+                and (isinstance(raw_res_obj.get("data"), list) or isinstance(raw_res_obj.get("result"), list))
+            )
         )
     )
     if is_truncated or (explicit_empty_list and exp > 0):
@@ -755,8 +795,8 @@ def matched_pairs(
     if (
         g_base is None or i_base is None
         or g_base < 0 or i_base < 0
-        or (g_base_space is not None and ("::" in g_base_space or g_base_space.lower() in _NON_IMAGE_SPACES))
-        or (i_base_space is not None and ("::" in i_base_space or i_base_space.lower() in _NON_IMAGE_SPACES))
+        or (g_base_space is not None and (not g_base_space or "::" in g_base_space or g_base_space.lower() in _NON_IMAGE_SPACES))
+        or (i_base_space is not None and (not i_base_space or "::" in i_base_space or i_base_space.lower() in _NON_IMAGE_SPACES))
     ):
         raise ValueError("Both ghidra_base and ida_base must be valid addresses.")
 
@@ -799,12 +839,17 @@ def matched_pairs(
             continue
         i_by_rva[rva] = item
 
+    def _fmt_addr(ea_val: int, space_name: Optional[str]) -> str:
+        if space_name and space_name.lower() != "ram":
+            return f"{space_name}:{ea_val:x}"
+        return hex(ea_val)
+
     pairs: List[Dict[str, Any]] = []
     for rva in sorted(set(g_by_rva) & set(i_by_rva)):
         pairs.append({
             "rva": rva,
-            "ghidra_addr": hex(g_base + rva),
-            "ida_addr": hex(i_base + rva),
+            "ghidra_addr": _fmt_addr(g_base + rva, g_base_space),
+            "ida_addr": _fmt_addr(i_base + rva, i_base_space),
             "ghidra": g_by_rva[rva],
             "ida": i_by_rva[rva],
         })
@@ -817,10 +862,14 @@ def extract_disasm_entry_comment(payload: Any) -> str:
         return ""
     if "comment" not in payload and "asm" not in payload and "lines" not in payload and isinstance(payload.get("result"), dict):
         payload = payload["result"]
+    asm_obj = payload.get("asm")
     top_cmt = str(payload.get("comment") or "").strip()
     if top_cmt:
         return top_cmt
-    asm_obj = payload.get("asm")
+    if isinstance(asm_obj, dict):
+        asm_cmt = str(asm_obj.get("comment") or "").strip()
+        if asm_cmt:
+            return asm_cmt
     if isinstance(asm_obj, dict) and asm_obj.get("lines") is not None:
         lines = asm_obj.get("lines")
     else:
@@ -828,14 +877,23 @@ def extract_disasm_entry_comment(payload: Any) -> str:
     if isinstance(lines, list) and lines:
         first = lines[0]
         if isinstance(first, dict):
-            cmts = first.get("comments")
-            if isinstance(cmts, list):
-                joined = "\n".join(str(c).strip() for c in cmts if str(c or "").strip())
-                if joined:
-                    return joined
+            notes: List[str] = []
+            seen_notes = set()
             single = str(first.get("comment") or "").strip()
             if single:
-                return single
+                seen_notes.add(single)
+                notes.append(single)
+            cmts = first.get("comments")
+            if isinstance(cmts, str):
+                cmts = [cmts]
+            if isinstance(cmts, (list, tuple)):
+                for item in cmts:
+                    txt = str(item or "").strip()
+                    if txt and txt not in seen_notes:
+                        seen_notes.add(txt)
+                        notes.append(txt)
+            if notes:
+                return "\n".join(notes)
         elif isinstance(first, str) and ";" in first:
             inline_cmt = first.split(";", 1)[1].strip()
             if inline_cmt:
@@ -895,6 +953,8 @@ def cursor_incomplete(payload: Any, current_offset: int) -> bool:
             except (TypeError, ValueError):
                 return True
             return False
+        if cursor.get("more") is True:
+            return True
     if payload.get("more") is True or asm_obj.get("more") is True:
         if next_disasm_offset(payload, current_offset) is None:
             return True
@@ -933,6 +993,8 @@ def disasm_comment_hydration_incomplete(payload: Any) -> bool:
     if isinstance(cursor, dict) and cursor.get("cancelled") is True:
         return True
     if payload.get("comment") is not None and str(payload.get("comment") or "").strip():
+        return False
+    if isinstance(asm_obj, dict) and asm_obj.get("comment") is not None and str(asm_obj.get("comment") or "").strip():
         return False
     if isinstance(asm_obj, dict) and asm_obj.get("lines") is not None:
         lines = asm_obj.get("lines")
@@ -1008,14 +1070,20 @@ def export_session_matches(
     if not isinstance(state, dict):
         return False
     want_idb = normalize_binary_path(idb_path)
-    want_ea = parse_ea(image_base)
+    want_space, want_ea = parse_ea_with_space(image_base)
     rec_idb = normalize_binary_path(state.get("idb_path"))
-    rec_ea = parse_ea(state.get("image_base"))
+    rec_space, rec_ea = parse_ea_with_space(state.get("image_base"))
     if want_idb or rec_idb:
         if want_idb != rec_idb:
             return False
-    if want_ea is not None or rec_ea is not None:
+    want_has_base = want_ea is not None or (want_space is not None)
+    rec_has_base = rec_ea is not None or (rec_space is not None)
+    if want_has_base or rec_has_base:
         if want_ea != rec_ea:
+            return False
+        want_sp_norm = "" if (want_space is None or want_space.lower() == "ram") else want_space.lower()
+        rec_sp_norm = "" if (rec_space is None or rec_space.lower() == "ram") else rec_space.lower()
+        if want_sp_norm != rec_sp_norm:
             return False
     return True
 
@@ -1223,12 +1291,17 @@ def plan_sync(
         raise ValueError(
             f"Unsupported sync direction {direction!r}; expected one of {SYNC_DIRECTIONS}."
         )
-    g_base = parse_ea(ghidra_base)
-    i_base = parse_ea(ida_base)
-    if g_base is None or i_base is None:
+    g_base_space, g_base = parse_ea_with_space(ghidra_base)
+    i_base_space, i_base = parse_ea_with_space(ida_base)
+    if (
+        g_base is None or i_base is None
+        or g_base < 0 or i_base < 0
+        or (g_base_space is not None and (not g_base_space or "::" in g_base_space or g_base_space.lower() in _NON_IMAGE_SPACES))
+        or (i_base_space is not None and (not i_base_space or "::" in i_base_space or i_base_space.lower() in _NON_IMAGE_SPACES))
+    ):
         raise ValueError("Both ghidra_base and ida_base must be valid addresses.")
 
-    pairs = matched_pairs(ghidra_functions, ida_functions, g_base, i_base)
+    pairs = matched_pairs(ghidra_functions, ida_functions, ghidra_base, ida_base)
     renames: List[Dict[str, Any]] = []
     comments: List[Dict[str, Any]] = []
     signatures: List[Dict[str, Any]] = []
