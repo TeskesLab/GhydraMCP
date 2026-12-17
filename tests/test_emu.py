@@ -44,20 +44,36 @@ class _FakeUc:
         self.mem[addr] = bytearray(size)
 
     def mem_write(self, addr: int, data: bytes) -> None:
-        for base, buf in self.mem.items():
-            if base <= addr < base + len(buf):
-                off = addr - base
-                end = min(len(buf), off + len(data))
-                buf[off:end] = data[:end - off]
-                return
-        raise RuntimeError(f"Unmapped write at {hex(addr)}")
+        pos = 0
+        while pos < len(data):
+            cur = addr + pos
+            written = False
+            for base, buf in self.mem.items():
+                if base <= cur < base + len(buf):
+                    off = cur - base
+                    chunk = min(len(buf) - off, len(data) - pos)
+                    buf[off : off + chunk] = data[pos : pos + chunk]
+                    pos += chunk
+                    written = True
+                    break
+            if not written:
+                raise RuntimeError(f"Unmapped write at {hex(cur)}")
 
     def mem_read(self, addr: int, size: int) -> bytes:
-        for base, buf in self.mem.items():
-            if base <= addr < base + len(buf):
-                off = addr - base
-                return bytes(buf[off:off + size])
-        raise RuntimeError(f"Unmapped read at {hex(addr)}")
+        out = bytearray()
+        while len(out) < size:
+            cur = addr + len(out)
+            read_any = False
+            for base, buf in self.mem.items():
+                if base <= cur < base + len(buf):
+                    off = cur - base
+                    chunk = min(len(buf) - off, size - len(out))
+                    out.extend(buf[off : off + chunk])
+                    read_any = True
+                    break
+            if not read_any:
+                raise RuntimeError(f"Unmapped read at {hex(cur)}")
+        return bytes(out)
 
     def reg_write(self, reg_id: int, value: int) -> None:
         self.regs[reg_id] = int(value)
@@ -344,6 +360,95 @@ class EmuAbiAndBoundingTests(unittest.TestCase):
             )
         self.assertEqual("step_limit", res["stop_reason"])
         self.assertGreaterEqual(res["steps"], 7)
+
+    def test_pe_ghidra_function_uses_windows_x64_abi_and_shadow_space(self):
+        win_cc = emu_core.calling_convention_for("x86_64", os_hint="windows")
+        self.assertEqual(["rcx", "rdx", "r8", "r9"], win_cc["arg_regs"])
+        self.assertEqual(40, emu_core.stack_arg_offset(0, win_cc, "x86_64", 8))
+
+        uc_mod, x86_const, _arm64_const = _make_fake_unicorn({})
+        created = []
+        orig_uc = uc_mod.Uc
+
+        def _capture_uc(arch, mode):
+            inst = orig_uc(arch, mode)
+            created.append(inst)
+            return inst
+
+        uc_mod.Uc = _capture_uc
+
+        class _CaptureClient:
+            def get(self, endpoint, params=None):
+                if endpoint == "program":
+                    return {
+                        "success": True,
+                        "result": {
+                            "languageId": "x86:LE:64:default",
+                            "executableFormat": "Portable Executable (PE)",
+                            "compilerSpecId": "windows",
+                        },
+                    }
+                if endpoint.startswith("functions/"):
+                    return {
+                        "success": True,
+                        "result": {"name": "win_fn", "address": "0x140003000", "size": 32},
+                    }
+                if endpoint.startswith("memory/0x140003000"):
+                    return {"success": True, "result": {"hexBytes": "4889c8c3"}}
+                raise AssertionError(f"unexpected endpoint {endpoint}")
+
+        with mock.patch.dict(os.environ, {"GHYDRA_EMU": "1"}, clear=False), \
+             mock.patch.dict(sys.modules, {"unicorn": uc_mod, "unicorn.x86_const": x86_const}):
+            emu_helper.emulate_ghidra_function(
+                _CaptureClient(), "0x140003000", args=[123, 456], max_steps=10
+            )
+            self.assertEqual(123, created[-1].regs.get(x86_const.UC_X86_REG_RCX))
+            self.assertEqual(456, created[-1].regs.get(x86_const.UC_X86_REG_RDX))
+
+            def _fake_get(port, endpoint, params=None):
+                return _CaptureClient().get(endpoint, params)
+
+            with mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+                 mock.patch.object(bridge, "safe_get", side_effect=_fake_get):
+                bres = bridge.emu_function.__wrapped__(
+                    address="0x140003000", args_json="[123, 456]", max_steps=10
+                )
+                self.assertTrue(bres["success"], bres)
+                self.assertEqual(123, created[-1].regs.get(x86_const.UC_X86_REG_RCX))
+                self.assertEqual(456, created[-1].regs.get(x86_const.UC_X86_REG_RDX))
+
+                t_res = bridge.emu_trace_values.__wrapped__(address="0x140003000", max_steps=5)
+                self.assertTrue(t_res["success"], t_res)
+                self.assertEqual(["rax", "rcx", "rdx", "r8"], t_res["result"]["watched_registers"])
+
+    def test_long_string_arguments_advance_heap_cursor_by_page_rounded_size(self):
+        uc_mod, x86_const, _arm64_const = _make_fake_unicorn({})
+        created = []
+        orig_uc = uc_mod.Uc
+
+        def _capture_uc(arch, mode):
+            inst = orig_uc(arch, mode)
+            created.append(inst)
+            return inst
+
+        uc_mod.Uc = _capture_uc
+        first_str = "A" * 5000
+        with mock.patch.dict(os.environ, {"GHYDRA_EMU": "1"}, clear=False), \
+             mock.patch.dict(sys.modules, {"unicorn": uc_mod, "unicorn.x86_const": x86_const}):
+            emu_helper.emulate_bytes(
+                "c3", "x86_64", "0x140001000", args=[first_str, "SECOND_ARG"], max_steps=10
+            )
+            uc_inst = created[-1]
+            self.assertEqual(emu_core.DEFAULT_HEAP_ADDR, uc_inst.regs.get(x86_const.UC_X86_REG_RDI))
+            self.assertEqual(emu_core.DEFAULT_HEAP_ADDR + 0x2000, uc_inst.regs.get(x86_const.UC_X86_REG_RSI))
+            self.assertEqual(
+                b"A" * 904 + b"\x00",
+                uc_inst.mem_read(emu_core.DEFAULT_HEAP_ADDR + 0x1000, 905),
+            )
+            self.assertEqual(
+                b"SECOND_ARG\x00",
+                uc_inst.mem_read(emu_core.DEFAULT_HEAP_ADDR + 0x2000, 11),
+            )
 
 
 if __name__ == "__main__":

@@ -236,6 +236,7 @@ CORE_RENAMES = {
         "normalize_arch": "_core_emu_normalize_arch",
         "calling_convention_for": "_core_emu_calling_convention_for",
         "stack_arg_offset": "_core_emu_stack_arg_offset",
+        "infer_os_hint": "_core_emu_infer_os_hint",
         "_decode_hex_blob": "_core_emu_decode_hex_blob",
         "validate_emu_request": "_core_emu_validate_request",
         "extract_readable_strings": "_core_emu_extract_readable_strings",

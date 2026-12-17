@@ -395,6 +395,111 @@ class BridgeExtractionIsolationTests(unittest.TestCase):
         self.assertIn("_triage_lief_endianness(binary_path)", source)
         self.assertNotIn('"endian": "little",', source)
 
+    def test_fifo_or_non_regular_entry_is_skipped_without_opening(self):
+        if not hasattr(os, "mkfifo"):
+            self.skipTest("mkfifo unavailable on this platform")
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = os.path.join(tmp, "firmware.bin")
+            out_dir = os.path.join(tmp, "out")
+            os.makedirs(out_dir)
+            with open(artifact, "wb") as fh:
+                fh.write(b"hsqs" + b"\x00" * 64)
+
+            def fake_run(cmd, **_kwargs):
+                os.mkfifo(os.path.join(out_dir, "pipe.fifo"))
+                with open(os.path.join(out_dir, "real.elf"), "wb") as ef:
+                    ef.write(_make_minimal_elf64())
+                return types.SimpleNamespace(returncode=0, stdout="", stderr="")
+
+            with mock.patch("shutil.which", side_effect=lambda name: "/usr/bin/unblob" if name == "unblob" else None), mock.patch(
+                "subprocess.run", side_effect=fake_run
+            ):
+                res = deep_triage.extract_artifact(artifact, output_dir=out_dir)
+
+            self.assertEqual(1, res["total_files"])
+            self.assertEqual("real.elf", res["executables"][0]["path"])
+            self.assertTrue(any("pipe.fifo" in item for item in res["unsafe_entries"]))
+
+        source = self._repo_file("bridge_mcp_hydra.py")
+        self.assertIn("stat.S_ISREG(st.st_mode)", source)
+
+    def test_lief_bitness_reads_real_elf_and_pe_headers_without_is_64(self):
+        with tempfile.NamedTemporaryFile(suffix=".bin", delete=False) as tf:
+            tf.write(_make_minimal_elf64())
+            elf_path = tf.name
+        with tempfile.NamedTemporaryFile(suffix=".exe", delete=False) as tf:
+            tf.write(_make_minimal_pe64())
+            pe_path = tf.name
+        try:
+            elf_bin = types.SimpleNamespace(
+                format="FORMATS.ELF",
+                header=types.SimpleNamespace(identity_class="CLASS.ELF64", machine_type="ARCH.X86_64"),
+                entrypoint=0x401000,
+                imagebase=0,
+                sections=[],
+                libraries=[],
+                has_nx=True,
+                is_pie=False,
+                imported_functions=[],
+                exported_functions=[],
+                overlay=None,
+            )
+            pe_bin = types.SimpleNamespace(
+                format="FORMATS.PE",
+                header=types.SimpleNamespace(machine_type="MACHINE_TYPES.AMD64"),
+                optional_header=types.SimpleNamespace(magic="PE_TYPE.PE32_PLUS"),
+                entrypoint=0x140001000,
+                imagebase=0x140000000,
+                sections=[],
+                libraries=[],
+                has_nx=True,
+                is_pie=True,
+                imported_functions=[],
+                exported_functions=[],
+                overlay=None,
+            )
+            fake_lief = types.SimpleNamespace(
+                __version__="0.15.1",
+                parse=lambda p: elf_bin if p == elf_path else pe_bin,
+            )
+            with mock.patch("importlib.util.find_spec", return_value=object()), mock.patch(
+                "importlib.import_module", return_value=fake_lief
+            ):
+                r_elf = deep_triage.inspect_layout(elf_path)
+                r_pe = deep_triage.inspect_layout(pe_path)
+                b_elf = bridge.triage_layout.__wrapped__(elf_path)
+                b_pe = bridge.triage_layout.__wrapped__(pe_path)
+
+            self.assertEqual(64, r_elf["bits"])
+            self.assertEqual(64, r_pe["bits"])
+            self.assertEqual(64, b_elf["result"]["bits"])
+            self.assertEqual(64, b_pe["result"]["bits"])
+        finally:
+            os.unlink(elf_path)
+            os.unlink(pe_path)
+
+    def test_missing_parent_package_in_find_spec_yields_tool_missing(self):
+        with tempfile.NamedTemporaryFile(suffix=".exe", delete=False) as tf:
+            tf.write(_make_minimal_pe64())
+            path = tf.name
+        try:
+            def raising_find_spec(name):
+                if "." in name:
+                    raise ModuleNotFoundError(f"No module named {name.split('.')[0]!r}")
+                return None
+
+            with mock.patch("shutil.which", return_value=None), mock.patch(
+                "importlib.util.find_spec", side_effect=raising_find_spec
+            ):
+                with self.assertRaises(deep_triage.DeepTriageError) as ctx:
+                    deep_triage.scan_capa(path)
+                self.assertEqual(deep_triage.TRIAGE_TOOL_MISSING, ctx.exception.code)
+                res_b = bridge.triage_capa.__wrapped__(path)
+                self.assertFalse(res_b["success"])
+                self.assertEqual("TRIAGE_TOOL_MISSING", res_b["code"])
+        finally:
+            os.unlink(path)
+
 
 if __name__ == "__main__":
     unittest.main()

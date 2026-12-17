@@ -3636,7 +3636,7 @@ def _core_frida_correlate_capture_with_static(capture, ghidra_image_base, ghidra
             cov_static.append(hex(g_base + rva))
     return {'capture_id': str(capture.get('id') or ''), 'ghidra_image_base': hex(g_base), 'runtime_module_base': hex(mod_base) if mod_base is not None else None, 'matched_annotations': len(ann_rows), 'annotations': ann_rows, 'coverage_block_count': len(set(cov_static)), 'coverage_static_addrs': sorted(set(cov_static))[:200]}
 # <<< end generated from ghydra/core/frida_trace.py
-# >>> generated from ghydra/core/emu_core.py (f2c366a4c4e2fb3e) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/emu_core.py (5d030ade34927389) — edit the core, then run scripts/gen_core.py
 _CORE_EMU_MAX_STEPS = 100000
 
 _CORE_EMU_MAX_TIMEOUT_SEC = 10.0
@@ -3725,11 +3725,12 @@ def _core_emu_calling_convention_for(arch, os_hint=''):
     canon = norm['arch']
     os_low = str(os_hint or '').strip().lower()
     if canon == 'x86_64':
-        if 'win' in os_low or 'pe' in os_low:
+        is_win = 'win' in os_low or 'pe' in os_low
+        if is_win:
             arg_regs = ['rcx', 'rdx', 'r8', 'r9']
         else:
             arg_regs = ['rdi', 'rsi', 'rdx', 'rcx', 'r8', 'r9']
-        return {'arg_regs': arg_regs, 'ret_reg': 'rax', 'sp_reg': 'rsp', 'pc_reg': 'rip', 'lr_reg': '', 'stack_args': True}
+        return {'arg_regs': arg_regs, 'ret_reg': 'rax', 'sp_reg': 'rsp', 'pc_reg': 'rip', 'lr_reg': '', 'stack_args': True, 'shadow_space': 32 if is_win else 0}
     if canon == 'x86':
         return {'arg_regs': [], 'ret_reg': 'eax', 'sp_reg': 'esp', 'pc_reg': 'eip', 'lr_reg': '', 'stack_args': True}
     if canon == 'arm64':
@@ -3748,8 +3749,25 @@ def _core_emu_stack_arg_offset(slot, cc, arch, ptr_size):
     has already pushed the sentinel there, so the arguments start one pointer on.
     """
     link_register = bool((cc or {}).get('lr_reg')) and str(arch or '') in ('arm', 'arm_thumb', 'arm64', 'mips32', 'mips64', 'riscv32', 'riscv64')
-    base = 0 if link_register else ptr_size
+    base = 0 if link_register else ptr_size + int((cc or {}).get('shadow_space') or 0)
     return base + max(0, int(slot)) * ptr_size
+
+def _core_emu_infer_os_hint(program_info, function_info=None):
+    """Derive an OS/ABI hint (for example ``'windows'``) from Ghidra metadata."""
+    pinfo = program_info if isinstance(program_info, dict) else {}
+    finfo = function_info if isinstance(function_info, dict) else {}
+    tokens: List[str] = []
+    for src, keys in ((pinfo, ('executableFormat', 'format', 'compiler', 'compilerSpec', 'compilerSpecId', 'language', 'languageId')), (finfo, ('callingConvention',))):
+        for key in keys:
+            val = src.get(key)
+            if isinstance(val, str) and val.strip():
+                tokens.append(val.strip().lower())
+    joined = ' '.join(tokens)
+    if any((marker in joined for marker in ('portable executable', '(pe)', 'windows', 'win64', 'win32', 'visual studio', ':windows', '__fastcall', '__stdcall', '__thiscall', '__vectorcall', 'msabi'))):
+        return 'windows'
+    if any((word == 'pe' for word in joined.replace('/', ' ').replace(':', ' ').split())):
+        return 'windows'
+    return ''
 
 def _core_emu_decode_hex_blob(raw_hex, *, field='code_hex', allow_empty=False):
     if isinstance(raw_hex, bool) or raw_hex is None:
@@ -17742,6 +17760,7 @@ def _emu_execute(
     args_json: str = "",
     max_steps: int = 10000,
     timeout_sec: float = 5.0,
+    os_hint: str = "",
     watch_regs: Optional[list] = None,
 ) -> dict:
     import importlib
@@ -17762,6 +17781,7 @@ def _emu_execute(
             args=args_json or None,
             max_steps=min(int(max_steps), int(cfg["max_steps"])) if not isinstance(max_steps, bool) else max_steps,
             timeout_sec=min(float(timeout_sec), float(cfg["timeout_sec"])) if not isinstance(timeout_sec, bool) else timeout_sec,
+            os_hint=os_hint,
         )
     except ValueError as exc:
         msg = str(exc)
@@ -17839,7 +17859,7 @@ def _emu_execute(
             mu.mem_write(heap_cur, blob)
             alloc_bufs.append((heap_cur, max(len(blob), 0x100)))
             arg_vals.append(heap_cur)
-            heap_cur += 0x1000
+            heap_cur += max(0x1000, ((len(blob) + 0xFFF) & ~0xFFF))
         elif isinstance(arg, dict):
             raw_hex = arg.get("bytes") or arg.get("data_hex") or ""
             try:
@@ -17995,7 +18015,7 @@ def _emu_execute(
     return result
 
 
-def _emu_read_ghidra_slice(ghidra_port: int, address: str, max_bytes: int) -> tuple[str, str, str, str]:
+def _emu_read_ghidra_slice(ghidra_port: int, address: str, max_bytes: int) -> tuple[str, str, str, str, str]:
     prog = safe_get(ghidra_port, "program")
     if not isinstance(prog, dict) or prog.get("success") is False or prog.get("error"):
         raise _EmuFailure("Failed to read Ghidra /program metadata.", "EMU_ERROR")
@@ -18020,7 +18040,8 @@ def _emu_read_ghidra_slice(ghidra_port: int, address: str, max_bytes: int) -> tu
     hex_str = str(minfo.get("hexBytes") or minfo.get("hex") or minfo.get("bytes") or "").strip()
     if not hex_str:
         raise _EmuFailure(f"Ghidra memory read returned no bytes at {hex(ea)}.", "EMU_ERROR")
-    return lang, hex(ea), fn_name, hex_str
+    os_hint = _core_emu_infer_os_hint(pinfo, fn_info)
+    return lang, hex(ea), fn_name, hex_str, os_hint
 
 
 @mcp.tool()
@@ -18111,11 +18132,11 @@ def emu_function(
                 "EMU_DISABLED",
             )
         ghidra_port = _get_instance_port(port)
-        lang, fn_addr, fn_name, hex_str = _emu_read_ghidra_slice(ghidra_port, address, max_bytes)
+        lang, fn_addr, fn_name, hex_str, os_hint = _emu_read_ghidra_slice(ghidra_port, address, max_bytes)
         res = _emu_execute(
             hex_str, lang, fn_addr,
             regs_json=regs_json, mem_writes_json=mem_writes_json, args_json=args_json,
-            max_steps=max_steps, timeout_sec=timeout_sec,
+            max_steps=max_steps, timeout_sec=timeout_sec, os_hint=os_hint,
         )
         res["function"] = fn_name
         res["language_id"] = lang
@@ -18166,12 +18187,12 @@ def emu_trace_values(
                 "EMU_DISABLED",
             )
         ghidra_port = _get_instance_port(port)
-        lang, fn_addr, fn_name, hex_str = _emu_read_ghidra_slice(ghidra_port, address, max_bytes)
-        cc = _core_emu_calling_convention_for(lang)
+        lang, fn_addr, fn_name, hex_str, os_hint = _emu_read_ghidra_slice(ghidra_port, address, max_bytes)
+        cc = _core_emu_calling_convention_for(lang, os_hint=os_hint)
         watch = [w.strip() for w in str(watch_regs_csv or "").split(",") if w.strip()] or [cc["ret_reg"], *cc["arg_regs"][:3]]
         res = _emu_execute(
             hex_str, lang, fn_addr,
-            regs_json=regs_json, max_steps=max_steps, timeout_sec=timeout_sec, watch_regs=watch,
+            regs_json=regs_json, max_steps=max_steps, timeout_sec=timeout_sec, os_hint=os_hint, watch_regs=watch,
         )
         res["function"] = fn_name
         res["watched_registers"] = watch
@@ -18228,12 +18249,23 @@ def _triage_bounded_timeout(timeout_sec: float) -> float:
     return min(max(1.0, val), _CORE_TRIAGE_MAX_TIMEOUT)
 
 
+def _triage_find_spec(module_name: str):
+    import importlib.util
+
+    top = str(module_name or "").split(".", 1)[0]
+    try:
+        if top and top != module_name and importlib.util.find_spec(top) is None:
+            return None
+        return importlib.util.find_spec(module_name)
+    except (ModuleNotFoundError, ValueError):
+        return None
+
+
 def _triage_backends() -> dict:
     import importlib
-    import importlib.util
     import shutil
 
-    lief_ok = importlib.util.find_spec("lief") is not None
+    lief_ok = _triage_find_spec("lief") is not None
     lief_version = None
     if lief_ok:
         try:
@@ -18243,9 +18275,9 @@ def _triage_backends() -> dict:
             lief_ok = False
 
     capa_bin = shutil.which("capa")
-    capa_mod = importlib.util.find_spec("capa") is not None
+    capa_mod = _triage_find_spec("capa") is not None
     floss_bin = shutil.which("floss")
-    floss_mod = importlib.util.find_spec("floss") is not None
+    floss_mod = _triage_find_spec("floss") is not None
     unblob_bin = shutil.which("unblob")
     binwalk_bin = shutil.which("binwalk")
     return {
@@ -18259,14 +18291,13 @@ def _triage_backends() -> dict:
 
 
 def _triage_resolve_cli(cli_name: str, module_name: str) -> list:
-    import importlib.util
     import shutil
     import sys
 
     cli = shutil.which(cli_name)
     if cli:
         return [cli]
-    if importlib.util.find_spec(module_name) is not None:
+    if _triage_find_spec(module_name) is not None:
         return [sys.executable, "-m", module_name]
     raise _TriageFailure(
         f"'{cli_name}' CLI or Python module '{module_name}' is not installed.",
@@ -18295,11 +18326,47 @@ def _triage_lief_endianness(binary_path: str) -> str:
     return "unknown"
 
 
+def _triage_lief_bits(parsed: object, binary_path: str, fmt_name: str) -> int:
+    header = getattr(parsed, "header", None)
+    fmt = str(fmt_name or "").lower()
+    if fmt == "elf" and header is not None:
+        id_class = str(getattr(header, "identity_class", "") or "").upper()
+        if "64" in id_class:
+            return 64
+        if "32" in id_class:
+            return 32
+    if fmt == "pe":
+        opt = getattr(parsed, "optional_header", None)
+        magic = getattr(opt, "magic", None) if opt is not None else None
+        if magic is not None:
+            magic_text = str(magic).upper()
+            if "PE32_PLUS" in magic_text or magic == 0x20B:
+                return 64
+            if "PE32" in magic_text or magic == 0x10B:
+                return 32
+    if fmt in ("macho", "mach-o") and header is not None:
+        magic = getattr(header, "magic", None)
+        if magic is not None:
+            magic_text = str(magic).upper()
+            if "64" in magic_text or magic in (0xFEEDFACF, 0xCFFAEDFE):
+                return 64
+            if magic in (0xFEEDFACE, 0xCEFAEDFE) or "MAGIC" in magic_text or "CIGAM" in magic_text:
+                return 32
+    is_64_attr = getattr(header, "is_64", None) if header is not None else None
+    if isinstance(is_64_attr, bool):
+        return 64 if is_64_attr else 32
+    try:
+        with open(binary_path, "rb") as handle:
+            head = handle.read(4096)
+        return int(_core_triage_parse_basic_header(head).get("bits") or 0)
+    except OSError:
+        return 0
+
+
 def _triage_extract_lief(binary_path: str) -> dict | None:
     import importlib
-    import importlib.util
 
-    if importlib.util.find_spec("lief") is None:
+    if _triage_find_spec("lief") is None:
         return None
     try:
         lief = importlib.import_module("lief")
@@ -18320,7 +18387,7 @@ def _triage_extract_lief(binary_path: str) -> dict | None:
     fmt_name = str(getattr(parsed, "format", "")).split(".")[-1].lower()
     header = getattr(parsed, "header", None)
     arch = "unknown"
-    bits = 64 if getattr(header, "is_64", False) else 32
+    bits = _triage_lief_bits(parsed, binary_path, fmt_name)
     entry = getattr(parsed, "entrypoint", 0) or 0
     image_base = getattr(parsed, "imagebase", 0) or 0
     libraries = [str(lib) for lib in (getattr(parsed, "libraries", []) or [])]
@@ -18634,6 +18701,7 @@ def triage_extract(
             raise _TriageFailure(f"{chosen} failed (exit={proc.returncode}): {stderr_tail}")
 
         entries: list[dict] = []
+        import stat
         for root, dirs, files in os.walk(dest, followlinks=False):
             safe_dirs: list[str] = []
             for dname in dirs:
@@ -18653,17 +18721,23 @@ def triage_extract(
                 rel = os.path.relpath(full, dest).replace("\\", "/")
                 if rel not in produced:
                     continue
-                if os.path.islink(full):
+                try:
+                    st = os.lstat(full)
+                except OSError:
+                    continue
+                if stat.S_ISLNK(st.st_mode):
                     entries.append({"path": rel, "is_symlink": True})
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    entries.append({"path": f"../non-regular/{rel}", "is_symlink": False})
                     continue
                 real_file = os.path.realpath(full)
                 if not (real_file == real_dest or real_file.startswith(real_dest + os.sep)):
                     entries.append({"path": f"../{rel}", "is_symlink": False})
                     continue
-                size = 0
+                size = int(st.st_size)
                 head = b""
                 try:
-                    size = os.path.getsize(full)
                     with open(full, "rb") as fh:
                         head = fh.read(64)
                 except OSError:

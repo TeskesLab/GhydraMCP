@@ -52,14 +52,14 @@ class GhidraConfig:
     ida_allow_remote: Optional[bool] = None
     ida_allow_unsafe: Optional[bool] = None
     frida_enabled: Optional[bool] = None
-    frida_device: str = "local"
+    frida_device: str = ""
     frida_allow_remote: Optional[bool] = None
     frida_allow_usb: Optional[bool] = None
     frida_allow_custom_script: Optional[bool] = None
     emu_enabled: Optional[bool] = None
-    emu_max_steps: int = 100000
-    emu_timeout_sec: float = 10.0
-    emu_backend: str = "auto"
+    emu_max_steps: int = 0
+    emu_timeout_sec: float = 0.0
+    emu_backend: str = ""
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert config to dictionary.

@@ -13,7 +13,7 @@ Configuration defaults and persistent `~/.ghydra/config.json` loader/saver share
 - ConfigManager.save(cls, config: GhidraConfig, verbose: bool = False) [ghydra/config/config_manager.py:ConfigManager.save]
 - ConfigManager.init_config(cls, force: bool = False) -> bool [ghydra/config/config_manager.py:ConfigManager.init_config]
 - ConfigManager.get_config_path(cls) -> Path [ghydra/config/config_manager.py:ConfigManager.get_config_path]
-- @dataclass class GhidraConfig(..., frida_enabled=None, frida_device='local', frida_allow_remote=None, frida_allow_usb=None, frida_allow_custom_script=None, emu_enabled=None, emu_max_steps=100000, emu_timeout_sec=10.0, emu_backend='auto') [ghydra/config/defaults.py:GhidraConfig]
+- @dataclass class GhidraConfig(..., frida_enabled=None, frida_device='', frida_allow_remote=None, frida_allow_usb=None, frida_allow_custom_script=None, emu_enabled=None, emu_max_steps=0, emu_timeout_sec=0.0, emu_backend='') [ghydra/config/defaults.py:GhidraConfig]
 - GhidraConfig.to_dict(self) -> Dict[str, Any] [ghydra/config/defaults.py:GhidraConfig.to_dict]
 - GhidraConfig.x64dbg_section(self), ida_section(self), frida_section(self), and emu_section(self) -> Dict[str, Any] [ghydra/config/defaults.py:GhidraConfig.x64dbg_section], [ghydra/config/defaults.py:GhidraConfig.ida_section], [ghydra/config/defaults.py:GhidraConfig.frida_section], [ghydra/config/defaults.py:GhidraConfig.emu_section]
 - GhidraConfig.from_dict(cls, data: Dict[str, Any]) -> GhidraConfig [ghydra/config/defaults.py:GhidraConfig.from_dict]

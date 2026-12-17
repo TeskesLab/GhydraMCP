@@ -276,7 +276,7 @@ def emulate_bytes(
             mu.mem_write(heap_cursor, data)
             allocated_buffers.append((heap_cursor, max(len(data), 0x100)))
             arg_values.append(heap_cursor)
-            heap_cursor += 0x1000
+            heap_cursor += max(0x1000, ((len(data) + 0xFFF) & ~0xFFF))
         elif isinstance(arg, dict):
             raw_hex = arg.get("bytes") or arg.get("data_hex") or ""
             try:
@@ -439,8 +439,8 @@ def emulate_bytes(
     return result
 
 
-def _read_ghidra_function_slice(ghidra_client: Any, address: str, max_bytes: int) -> tuple[str, str, str, str]:
-    """Fetch languageId, resolved function address, name, and hex machine bytes from Ghidra."""
+def _read_ghidra_function_slice(ghidra_client: Any, address: str, max_bytes: int) -> tuple[str, str, str, str, str]:
+    """Fetch languageId, resolved function address, name, hex bytes, and OS/ABI hint from Ghidra."""
     prog = ghidra_client.get("program")
     if not isinstance(prog, dict) or prog.get("success") is False or prog.get("error"):
         raise EmuError("Failed to read Ghidra /program metadata.", code="EMU_ERROR")
@@ -464,7 +464,8 @@ def _read_ghidra_function_slice(ghidra_client: Any, address: str, max_bytes: int
     hex_str = str(minfo.get("hexBytes") or minfo.get("hex") or minfo.get("bytes") or "").strip()
     if not hex_str:
         raise EmuError(f"Ghidra memory read returned no bytes at {hex(ea)}.", code="EMU_ERROR")
-    return lang, hex(ea), fn_name, hex_str
+    os_hint = core_emu.infer_os_hint(pinfo, fn_info)
+    return lang, hex(ea), fn_name, hex_str, os_hint
 
 
 def emulate_ghidra_function(
@@ -483,7 +484,7 @@ def emulate_ghidra_function(
     """Pull bytes & arch from Ghidra for *address*, emulate in Unicorn, and optionally annotate."""
     cfg = resolve_config(settings)
     require_enabled(cfg)
-    lang, fn_addr, fn_name, hex_str = _read_ghidra_function_slice(ghidra_client, address, max_bytes)
+    lang, fn_addr, fn_name, hex_str, os_hint = _read_ghidra_function_slice(ghidra_client, address, max_bytes)
     res = emulate_bytes(
         hex_str,
         lang,
@@ -493,6 +494,7 @@ def emulate_ghidra_function(
         mem_writes=mem_writes,
         max_steps=max_steps,
         timeout_sec=timeout_sec,
+        os_hint=os_hint,
         settings=cfg,
     )
     res["function"] = fn_name
@@ -523,8 +525,8 @@ def trace_ghidra_values(
     """Trace register state transitions across a Ghidra function slice inside Unicorn."""
     cfg = resolve_config(settings)
     require_enabled(cfg)
-    lang, fn_addr, fn_name, hex_str = _read_ghidra_function_slice(ghidra_client, address, max_bytes)
-    cc = core_emu.calling_convention_for(lang)
+    lang, fn_addr, fn_name, hex_str, os_hint = _read_ghidra_function_slice(ghidra_client, address, max_bytes)
+    cc = core_emu.calling_convention_for(lang, os_hint=os_hint)
     regs_to_watch = list(watch_regs or ([cc["ret_reg"], *cc["arg_regs"][:3]]))
     res = emulate_bytes(
         hex_str,
@@ -533,6 +535,7 @@ def trace_ghidra_values(
         regs=regs,
         max_steps=max_steps,
         timeout_sec=timeout_sec,
+        os_hint=os_hint,
         watch_regs=regs_to_watch,
         settings=cfg,
     )

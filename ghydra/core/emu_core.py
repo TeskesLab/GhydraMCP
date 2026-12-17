@@ -123,11 +123,12 @@ def calling_convention_for(arch: str, os_hint: str = "") -> Dict[str, Any]:
     canon = norm["arch"]
     os_low = str(os_hint or "").strip().lower()
     if canon == "x86_64":
-        if "win" in os_low or "pe" in os_low:
+        is_win = "win" in os_low or "pe" in os_low
+        if is_win:
             arg_regs = ["rcx", "rdx", "r8", "r9"]
         else:
             arg_regs = ["rdi", "rsi", "rdx", "rcx", "r8", "r9"]
-        return {"arg_regs": arg_regs, "ret_reg": "rax", "sp_reg": "rsp", "pc_reg": "rip", "lr_reg": "", "stack_args": True}
+        return {"arg_regs": arg_regs, "ret_reg": "rax", "sp_reg": "rsp", "pc_reg": "rip", "lr_reg": "", "stack_args": True, "shadow_space": 32 if is_win else 0}
     if canon == "x86":
         return {"arg_regs": [], "ret_reg": "eax", "sp_reg": "esp", "pc_reg": "eip", "lr_reg": "", "stack_args": True}
     if canon == "arm64":
@@ -155,8 +156,45 @@ def stack_arg_offset(slot: int, cc: Dict[str, Any], arch: str, ptr_size: int) ->
         "riscv32",
         "riscv64",
     )
-    base = 0 if link_register else ptr_size
+    base = 0 if link_register else ptr_size + int((cc or {}).get("shadow_space") or 0)
     return base + max(0, int(slot)) * ptr_size
+
+
+def infer_os_hint(program_info: Any, function_info: Any = None) -> str:
+    """Derive an OS/ABI hint (for example ``'windows'``) from Ghidra metadata."""
+    pinfo = program_info if isinstance(program_info, dict) else {}
+    finfo = function_info if isinstance(function_info, dict) else {}
+    tokens: List[str] = []
+    for src, keys in (
+        (pinfo, ("executableFormat", "format", "compiler", "compilerSpec", "compilerSpecId", "language", "languageId")),
+        (finfo, ("callingConvention",)),
+    ):
+        for key in keys:
+            val = src.get(key)
+            if isinstance(val, str) and val.strip():
+                tokens.append(val.strip().lower())
+    joined = " ".join(tokens)
+    if any(
+        marker in joined
+        for marker in (
+            "portable executable",
+            "(pe)",
+            "windows",
+            "win64",
+            "win32",
+            "visual studio",
+            ":windows",
+            "__fastcall",
+            "__stdcall",
+            "__thiscall",
+            "__vectorcall",
+            "msabi",
+        )
+    ):
+        return "windows"
+    if any(word == "pe" for word in joined.replace("/", " ").replace(":", " ").split()):
+        return "windows"
+    return ""
 
 
 def _decode_hex_blob(raw_hex: Any, *, field: str = "code_hex", allow_empty: bool = False) -> bytes:

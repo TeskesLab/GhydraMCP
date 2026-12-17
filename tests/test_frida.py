@@ -466,6 +466,41 @@ class ConfigLoaderAllowlistTests(unittest.TestCase):
         self.assertEqual("qiling", loaded.emu_backend)
         self.assertEqual(42, loaded.emu_max_steps)
 
+    def test_unset_defaults_let_env_select_usb_device_and_emu_limits(self):
+        from ghydra import emu as emu_helper
+        from ghydra.config.config_manager import ConfigManager
+
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "missing.json"
+            with mock.patch.object(ConfigManager, "CONFIG_DIR", Path(tmp)), \
+                 mock.patch.object(ConfigManager, "CONFIG_FILE", cfg_path):
+                loaded = ConfigManager.load()
+
+        self.assertEqual({}, loaded.frida_section())
+        self.assertEqual({}, loaded.emu_section())
+
+        with mock.patch.dict(
+            os.environ,
+            {
+                "GHYDRA_FRIDA": "1",
+                "GHYDRA_FRIDA_DEVICE": "usb",
+                "GHYDRA_FRIDA_ALLOW_USB": "1",
+                "GHYDRA_EMU": "1",
+                "GHYDRA_EMU_MAX_STEPS": "5000",
+                "GHYDRA_EMU_TIMEOUT": "3.5",
+                "GHYDRA_EMU_BACKEND": "unicorn",
+            },
+            clear=False,
+        ):
+            fcfg = frida_helper.resolve_config(loaded.frida_section())
+            ecfg = emu_helper.resolve_config(loaded.emu_section())
+
+        self.assertEqual("usb", fcfg["device"])
+        self.assertTrue(fcfg["allow_usb"])
+        self.assertEqual(5000, ecfg["max_steps"])
+        self.assertEqual(3.5, ecfg["timeout_sec"])
+        self.assertEqual("unicorn", ecfg["backend"])
+
 
 if __name__ == "__main__":
     unittest.main()

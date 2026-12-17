@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -60,9 +61,20 @@ def _bounded_timeout(timeout_sec: float) -> float:
     return min(max(1.0, val), _core.MAX_TRIAGE_TIMEOUT)
 
 
+def _safe_find_spec(module_name: str):
+    """Safely look up *module_name* without raising when parent packages are absent."""
+    top = str(module_name or "").split(".", 1)[0]
+    try:
+        if top and top != module_name and importlib.util.find_spec(top) is None:
+            return None
+        return importlib.util.find_spec(module_name)
+    except (ModuleNotFoundError, ValueError):
+        return None
+
+
 def check_backends() -> Dict[str, Any]:
     """Report availability of optional deep-triage backends and CLI tools."""
-    lief_ok = importlib.util.find_spec("lief") is not None
+    lief_ok = _safe_find_spec("lief") is not None
     lief_version = None
     if lief_ok:
         try:
@@ -72,9 +84,9 @@ def check_backends() -> Dict[str, Any]:
             lief_ok = False
 
     capa_bin = shutil.which("capa")
-    capa_mod = importlib.util.find_spec("capa") is not None
+    capa_mod = _safe_find_spec("capa") is not None
     floss_bin = shutil.which("floss")
-    floss_mod = importlib.util.find_spec("floss") is not None
+    floss_mod = _safe_find_spec("floss") is not None
     unblob_bin = shutil.which("unblob")
     binwalk_bin = shutil.which("binwalk")
 
@@ -109,8 +121,46 @@ def _lief_endianness(binary_path: str, fmt_name: str) -> str:
     return "unknown"
 
 
+def _lief_bits(parsed: Any, binary_path: str, fmt_name: str) -> int:
+    """Derive executable bitness (32, 64, or 0) from actual LIEF headers or magic bytes."""
+    header = getattr(parsed, "header", None)
+    fmt = str(fmt_name or "").lower()
+    if fmt == "elf" and header is not None:
+        id_class = str(getattr(header, "identity_class", "") or "").upper()
+        if "64" in id_class:
+            return 64
+        if "32" in id_class:
+            return 32
+    if fmt == "pe":
+        opt = getattr(parsed, "optional_header", None)
+        magic = getattr(opt, "magic", None) if opt is not None else None
+        if magic is not None:
+            magic_text = str(magic).upper()
+            if "PE32_PLUS" in magic_text or magic == 0x20B:
+                return 64
+            if "PE32" in magic_text or magic == 0x10B:
+                return 32
+    if fmt in ("macho", "mach-o") and header is not None:
+        magic = getattr(header, "magic", None)
+        if magic is not None:
+            magic_text = str(magic).upper()
+            if "64" in magic_text or magic in (0xFEEDFACF, 0xCFFAEDFE):
+                return 64
+            if magic in (0xFEEDFACE, 0xCEFAEDFE) or "MAGIC" in magic_text or "CIGAM" in magic_text:
+                return 32
+    is_64_attr = getattr(header, "is_64", None) if header is not None else None
+    if isinstance(is_64_attr, bool):
+        return 64 if is_64_attr else 32
+    try:
+        with open(binary_path, "rb") as handle:
+            head = handle.read(4096)
+        return int(_core.parse_basic_binary_header(head).get("bits") or 0)
+    except OSError:
+        return 0
+
+
 def _extract_lief_raw(binary_path: str) -> Optional[Dict[str, Any]]:
-    if importlib.util.find_spec("lief") is None:
+    if _safe_find_spec("lief") is None:
         return None
     try:
         lief = importlib.import_module("lief")
@@ -132,7 +182,7 @@ def _extract_lief_raw(binary_path: str) -> Optional[Dict[str, Any]]:
     fmt_name = str(getattr(parsed, "format", "")).split(".")[-1].lower()
     header = getattr(parsed, "header", None)
     arch = "unknown"
-    bits = 64 if getattr(header, "is_64", False) else 32
+    bits = _lief_bits(parsed, binary_path, fmt_name)
     endian = _lief_endianness(binary_path, fmt_name)
     entry = getattr(parsed, "entrypoint", 0) or 0
     image_base = getattr(parsed, "imagebase", 0) or 0
@@ -235,7 +285,7 @@ def _resolve_cli_or_module(cli_name: str, module_name: str) -> List[str]:
     cli = shutil.which(cli_name)
     if cli:
         return [cli]
-    if importlib.util.find_spec(module_name) is not None:
+    if _safe_find_spec(module_name) is not None:
         return [sys.executable, "-m", module_name]
     raise DeepTriageError(
         TRIAGE_TOOL_MISSING,
@@ -453,17 +503,23 @@ def extract_artifact(
             rel = os.path.relpath(full, dest).replace("\\", "/")
             if rel not in produced:
                 continue
-            if os.path.islink(full):
+            try:
+                st = os.lstat(full)
+            except OSError:
+                continue
+            if stat.S_ISLNK(st.st_mode):
                 entries.append({"path": rel, "is_symlink": True})
+                continue
+            if not stat.S_ISREG(st.st_mode):
+                entries.append({"path": f"../non-regular/{rel}", "is_symlink": False})
                 continue
             real_file = os.path.realpath(full)
             if not (real_file == real_dest or real_file.startswith(real_dest + os.sep)):
                 entries.append({"path": f"../{rel}", "is_symlink": False})
                 continue
-            size = 0
+            size = int(st.st_size)
             head = b""
             try:
-                size = os.path.getsize(full)
                 with open(full, "rb") as fh:
                     head = fh.read(64)
             except OSError:
