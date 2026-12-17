@@ -51,6 +51,11 @@ class GhidraConfig:
     ida_url: str = ""
     ida_allow_remote: Optional[bool] = None
     ida_allow_unsafe: Optional[bool] = None
+    frida_enabled: Optional[bool] = None
+    frida_device: str = "local"
+    frida_allow_remote: Optional[bool] = None
+    frida_allow_usb: Optional[bool] = None
+    frida_allow_custom_script: Optional[bool] = None
 
     def to_dict(self) -> Dict[str, Any]:
         """Convert config to dictionary.
@@ -76,6 +81,13 @@ class GhidraConfig:
             "allow_remote": data.pop("ida_allow_remote"),
             "allow_unsafe": data.pop("ida_allow_unsafe"),
         }
+        data["frida"] = {
+            "enabled": data.pop("frida_enabled"),
+            "device": data.pop("frida_device"),
+            "allow_remote": data.pop("frida_allow_remote"),
+            "allow_usb": data.pop("frida_allow_usb"),
+            "allow_custom_script": data.pop("frida_allow_custom_script"),
+        }
         return data
 
     def ida_section(self) -> Dict[str, Any]:
@@ -95,6 +107,21 @@ class GhidraConfig:
             section["allow_remote"] = self.ida_allow_remote
         if self.ida_allow_unsafe is not None:
             section["allow_unsafe"] = self.ida_allow_unsafe
+        return section
+
+    def frida_section(self) -> Dict[str, Any]:
+        """The Frida settings passed to `ghydra.frida.resolve_config`."""
+        section: Dict[str, Any] = {}
+        if self.frida_enabled is not None:
+            section["enabled"] = self.frida_enabled
+        if self.frida_device:
+            section["device"] = self.frida_device
+        if self.frida_allow_remote is not None:
+            section["allow_remote"] = self.frida_allow_remote
+        if self.frida_allow_usb is not None:
+            section["allow_usb"] = self.frida_allow_usb
+        if self.frida_allow_custom_script is not None:
+            section["allow_custom_script"] = self.frida_allow_custom_script
         return section
 
     def x64dbg_section(self) -> Dict[str, Any]:
@@ -128,6 +155,9 @@ class GhidraConfig:
         ida = values.pop("ida", None)
         if not isinstance(ida, dict):
             ida = {}
+        frida = values.pop("frida", None)
+        if not isinstance(frida, dict):
+            frida = {}
 
         known = {f for f in cls.__dataclass_fields__}
         config = cls(**{k: v for k, v in values.items() if k in known})
@@ -172,5 +202,16 @@ class GhidraConfig:
             config.ida_allow_remote = truthy(ida["allow_remote"])
         if ida.get("allow_unsafe") is not None:
             config.ida_allow_unsafe = truthy(ida["allow_unsafe"])
+
+        if frida.get("enabled") is not None:
+            config.frida_enabled = truthy(frida["enabled"])
+        if frida.get("device"):
+            config.frida_device = str(frida["device"])
+        if frida.get("allow_remote") is not None:
+            config.frida_allow_remote = truthy(frida["allow_remote"])
+        if frida.get("allow_usb") is not None:
+            config.frida_allow_usb = truthy(frida["allow_usb"])
+        if frida.get("allow_custom_script") is not None:
+            config.frida_allow_custom_script = truthy(frida["allow_custom_script"])
 
         return config

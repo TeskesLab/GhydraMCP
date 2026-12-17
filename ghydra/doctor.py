@@ -20,6 +20,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from . import frida as frida_helper
 from . import ida as ida_helper
 from . import kuna as kuna_helper
 from . import launcher as ghidra_launcher
@@ -50,6 +51,7 @@ CHECK_ORDER = (
     "kuna",
     "x64dbg",
     "ida",
+    "frida",
 )
 
 
@@ -448,6 +450,28 @@ def check_ida(config: GhidraConfig) -> Check:
     )
 
 
+def check_frida(config: GhidraConfig) -> Check:
+    """Is the optional Frida dynamic instrumentation backend configured and ready."""
+    settings = frida_helper.resolve_config(config.frida_section())
+    if not settings.get("enabled"):
+        return Check(
+            "frida", STATUS_WARN,
+            "the Frida integration is off",
+            'Opt in with GHYDRA_FRIDA=1 or "frida": {"enabled": true} in ~/.ghydra/config.json.',
+        )
+    avail = frida_helper.check_frida_available()
+    if avail.get("available"):
+        return Check(
+            "frida", STATUS_OK,
+            f"{avail['detail']} (device={settings.get('device', 'local')})",
+        )
+    return Check(
+        "frida", STATUS_WARN,
+        "Frida integration is on, but Python 'frida' bindings are missing",
+        "Install Frida bindings with `pip install frida frida-tools`.",
+    )
+
+
 # ------------------------------------------------------------- the report
 
 
@@ -483,6 +507,7 @@ def run_checks(config: Optional[GhidraConfig] = None,
     report.add(check_kuna(config))
     report.add(check_x64dbg(config))
     report.add(check_ida(config))
+    report.add(check_frida(config))
 
     ordered = sorted(report.checks, key=lambda check: (
         CHECK_ORDER.index(check.name) if check.name in CHECK_ORDER else 99))

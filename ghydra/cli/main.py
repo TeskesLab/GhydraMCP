@@ -159,6 +159,7 @@ from . import (
     search,
     batch,
     program,
+    frida,
 )
 
 from .stats import stats as stats_command
@@ -220,6 +221,7 @@ cli.add_command(repositories_group)
 cli.add_command(search.search)
 cli.add_command(batch.batch)
 cli.add_command(program.program)
+cli.add_command(frida.frida)
 
 
 @cli.command('version')

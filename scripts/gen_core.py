@@ -47,6 +47,7 @@ CORE_MODULES = (
     "ghydra/core/bsim_compare.py",
     "ghydra/core/raw_import.py",
     "ghydra/core/ida_sync.py",
+    "ghydra/core/frida_trace.py",
 )
 
 #: Per module, the public name -> the private name the bridge uses.
@@ -193,6 +194,27 @@ CORE_RENAMES = {
         "select_filtered_functions": "_core_ida_select_filtered_functions",
         "resolve_export_record": "_core_ida_resolve_export_record",
         "plan_sync": "_core_ida_plan_sync",
+    },
+    "ghydra/core/frida_trace.py": {
+        "MAX_CAPTURE_EVENTS": "_CORE_FRIDA_MAX_CAPTURE_EVENTS",
+        "MAX_HOOKS": "_CORE_FRIDA_MAX_HOOKS",
+        "MAX_DURATION_SEC": "_CORE_FRIDA_MAX_DURATION_SEC",
+        "MAX_ARG_PREVIEW": "_CORE_FRIDA_MAX_ARG_PREVIEW",
+        "MAX_DUMP_BYTES": "_CORE_FRIDA_MAX_DUMP_BYTES",
+        "MAX_OBSERVED_STRINGS": "_CORE_FRIDA_MAX_OBSERVED_STRINGS",
+        "MAX_COMPARISON_DIFFS": "_CORE_FRIDA_MAX_COMPARISON_DIFFS",
+        "VALID_ARG_TYPES": "_CORE_FRIDA_VALID_ARG_TYPES",
+        "_CAPTURE_ID_RE": "_CORE_FRIDA_CAPTURE_ID_RE",
+        "_HEX_EA_RE": "_CORE_FRIDA_HEX_EA_RE",
+        "_NON_IMAGE_SPACES": "_CORE_FRIDA_NON_IMAGE_SPACES",
+        "validate_capture_id": "_core_frida_validate_capture_id",
+        "capture_digest": "_core_frida_capture_digest",
+        "parse_frida_ea": "_core_frida_parse_ea",
+        "normalize_hook_specs": "_core_frida_normalize_hook_specs",
+        "build_capture_agent_js": "_core_frida_build_capture_agent_js",
+        "summarize_capture": "_core_frida_summarize_capture",
+        "compare_process_captures": "_core_frida_compare_process_captures",
+        "correlate_capture_with_static": "_core_frida_correlate_capture_with_static",
     },
 }
 

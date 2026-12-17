@@ -257,3 +257,7 @@ class JSONFormatter(BaseFormatter):
     def format_ida(self, data: Dict[str, Any]) -> str:
         """Return the IDA Pro MCP payload as JSON."""
         return self._format_json(data)
+
+    def format_frida(self, data: Dict[str, Any]) -> str:
+        """Return the Frida instrumentation payload as JSON."""
+        return self._format_json(data)

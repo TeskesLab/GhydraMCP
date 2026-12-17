@@ -3286,6 +3286,354 @@ def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base,
                 conflicts.append({'kind': 'signature', 'rva': hex(rva), 'ghidra_addr': ghidra_addr, 'ida_addr': ida_addr, 'ghidra_signature': g_sig, 'ida_signature': i_sig})
     return {'direction': direction, 'ghidra_image_base': hex(g_base), 'ida_image_base': hex(i_base), 'delta': hex(g_base - i_base), 'matched_functions': len(pairs), 'renames': renames, 'comments': comments, 'signatures': signatures, 'conflicts': conflicts, 'summary': {'matched_functions': len(pairs), 'renames': len(renames), 'comments': len(comments), 'signatures': len(signatures), 'conflicts': len(conflicts)}}
 # <<< end generated from ghydra/core/ida_sync.py
+# >>> generated from ghydra/core/frida_trace.py (91a9ad456dfb5c7f) — edit the core, then run scripts/gen_core.py
+_CORE_FRIDA_MAX_CAPTURE_EVENTS = 5000
+
+_CORE_FRIDA_MAX_HOOKS = 64
+
+_CORE_FRIDA_MAX_DURATION_SEC = 120.0
+
+_CORE_FRIDA_MAX_ARG_PREVIEW = 256
+
+_CORE_FRIDA_MAX_DUMP_BYTES = 64 * 1024 * 1024
+
+_CORE_FRIDA_MAX_OBSERVED_STRINGS = 50
+
+_CORE_FRIDA_MAX_COMPARISON_DIFFS = 50
+
+_CORE_FRIDA_VALID_ARG_TYPES = ('ptr', 'int', 'uint', 'utf8', 'utf16', 'ansi', 'bytes')
+
+_CORE_FRIDA_CAPTURE_ID_RE = re.compile('^[A-Za-z0-9._-]{1,64}$')
+
+_CORE_FRIDA_HEX_EA_RE = re.compile('^(?:0[xX])?[0-9a-fA-F]+$')
+
+_CORE_FRIDA_NON_IMAGE_SPACES = frozenset({'external', 'stack', 'register', 'const', 'unique', 'hash', 'variable'})
+
+def _core_frida_validate_capture_id(capture_id):
+    """Validate and return a safe capture identifier usable as a filename stem."""
+    text = str(capture_id or '').strip()
+    if not text or text.startswith('.') or '..' in text or ('/' in text) or ('\\' in text) or (not _CORE_FRIDA_CAPTURE_ID_RE.match(text)):
+        raise ValueError(f"Invalid Frida capture ID {capture_id!r}; expected 1-64 characters of [A-Za-z0-9._-] without leading dot or '..'.")
+    return text
+
+def _core_frida_capture_digest(target, scenario=''):
+    """Stable 12-hex capture identifier prefix derived from target and scenario."""
+    key = f"{str(target or '').strip()}|{str(scenario or '').strip()}"
+    return hashlib.sha256(key.encode('utf-8')).hexdigest()[:12]
+
+def _core_frida_parse_ea(value):
+    """Parse an integer, ``0x`` hex, or ``space:hex`` address into a non-negative int."""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value >= 0 else None
+    text = str(value).strip()
+    if not text or '::' in text or '_' in text:
+        return None
+    if ':' in text:
+        space, rest = text.split(':', 1)
+        sp = space.strip()
+        if not sp or sp.lower() in _CORE_FRIDA_NON_IMAGE_SPACES:
+            return None
+        text = rest.strip()
+    if not text or not _CORE_FRIDA_HEX_EA_RE.match(text):
+        return None
+    try:
+        parsed = int(text, 16)
+    except ValueError:
+        return None
+    return parsed if parsed >= 0 else None
+
+def _core_frida_normalize_hook_specs(specs, *, static_image_base=None, runtime_module_base=None, module_name=''):
+    """Validate and normalize hook specifications into a uniform list of dicts."""
+    if specs is None:
+        raise ValueError('At least one Frida hook target is required.')
+    raw_items: Any = specs
+    if isinstance(specs, str):
+        text = specs.strip()
+        if not text:
+            raise ValueError('At least one Frida hook target is required.')
+        if text.startswith('[') or text.startswith('{'):
+            try:
+                raw_items = json.loads(text)
+            except ValueError as exc:
+                raise ValueError(f'Invalid hooks JSON: {exc}') from exc
+        else:
+            raw_items = [{'target': part.strip()} for part in text.split(',') if part.strip()]
+    if isinstance(raw_items, dict):
+        raw_items = [raw_items]
+    if not isinstance(raw_items, list) or not raw_items:
+        raise ValueError('hooks must be a non-empty list, dict, or JSON string.')
+    if len(raw_items) > _CORE_FRIDA_MAX_HOOKS:
+        raise ValueError(f'Too many Frida hooks ({len(raw_items)}); maximum is {_CORE_FRIDA_MAX_HOOKS}.')
+    s_base = _core_frida_parse_ea(static_image_base)
+    r_base = _core_frida_parse_ea(runtime_module_base)
+    if static_image_base not in (None, '') and s_base is None:
+        raise ValueError(f'Invalid static_image_base {static_image_base!r}.')
+    if runtime_module_base not in (None, '') and r_base is None:
+        raise ValueError(f'Invalid runtime_module_base {runtime_module_base!r}.')
+    normalized: List[Dict[str, Any]] = []
+    for idx, item in enumerate(raw_items):
+        if isinstance(item, str):
+            entry: Dict[str, Any] = {'target': item.strip()}
+        elif isinstance(item, dict):
+            entry = dict(item)
+        else:
+            raise ValueError(f'Hook #{idx} must be a string or object.')
+        raw_target = entry.get('target')
+        if raw_target is None or isinstance(raw_target, bool):
+            raise ValueError(f"Hook #{idx} is missing a valid 'target'.")
+        target = str(raw_target).strip()
+        if not target:
+            raise ValueError(f"Hook #{idx} 'target' must not be empty.")
+        raw_arg_types = entry.get('arg_types')
+        arg_types: List[str] = []
+        if raw_arg_types is not None:
+            if not isinstance(raw_arg_types, list):
+                raise ValueError(f"Hook {target!r} 'arg_types' must be a list.")
+            for at in raw_arg_types:
+                at_norm = str(at or '').strip().lower()
+                if at_norm not in _CORE_FRIDA_VALID_ARG_TYPES:
+                    raise ValueError(f'Hook {target!r} unsupported arg type {at!r}; expected {_CORE_FRIDA_VALID_ARG_TYPES}.')
+                arg_types.append(at_norm)
+        raw_count = entry.get('arg_count')
+        if raw_count is not None:
+            if isinstance(raw_count, bool):
+                raise ValueError(f"Hook {target!r} 'arg_count' must be an integer.")
+            try:
+                arg_count = int(raw_count)
+            except (TypeError, ValueError) as exc:
+                raise ValueError(f'Hook {target!r} invalid arg_count {raw_count!r}.') from exc
+            if not 0 <= arg_count <= 8:
+                raise ValueError(f'Hook {target!r} arg_count {arg_count} out of range (0-8).')
+        else:
+            arg_count = len(arg_types) if arg_types else 2
+        if not arg_types:
+            arg_types = ['ptr'] * arg_count
+        elif len(arg_types) < arg_count:
+            arg_types = arg_types + ['ptr'] * (arg_count - len(arg_types))
+        else:
+            arg_types = arg_types[:arg_count]
+        kind = ''
+        symbol = ''
+        mod = str(entry.get('module') or module_name or '').strip()
+        rva: Optional[int] = None
+        static_addr: Optional[int] = None
+        runtime_addr: Optional[int] = None
+        lowered = target.lower()
+        mode_hint = str(entry.get('mode') or '').strip().lower()
+        if lowered.startswith('export:'):
+            kind = 'export'
+            symbol = target.split(':', 1)[1].strip()
+        elif lowered.startswith('symbol:'):
+            kind = 'symbol'
+            symbol = target.split(':', 1)[1].strip()
+        elif lowered.startswith('rva:'):
+            kind = 'rva'
+            parsed = _core_frida_parse_ea(target.split(':', 1)[1].strip())
+            if parsed is None:
+                raise ValueError(f'Invalid RVA target {target!r}.')
+            rva = parsed
+        elif '!' in target:
+            kind = 'module_export'
+            mod_part, sym_part = target.split('!', 1)
+            mod = mod_part.strip() or mod
+            symbol = sym_part.strip()
+        elif lowered.startswith('0x') or (':' in target and '::' not in target):
+            parsed = _core_frida_parse_ea(target)
+            if parsed is None:
+                raise ValueError(f'Invalid address target {target!r}.')
+            kind = 'address'
+            if mode_hint == 'rva':
+                kind = 'rva'
+                rva = parsed
+            elif mode_hint == 'static' or (s_base is not None and mode_hint != 'runtime' and (parsed >= s_base)):
+                static_addr = parsed
+                if s_base is not None and parsed >= s_base:
+                    rva = parsed - s_base
+            else:
+                runtime_addr = parsed
+                if r_base is not None and parsed >= r_base:
+                    rva = parsed - r_base
+        else:
+            kind = 'export'
+            symbol = target
+        if kind in ('export', 'symbol', 'module_export') and (not symbol):
+            raise ValueError(f'Hook {target!r} has empty symbol/export name.')
+        if rva is not None:
+            if static_addr is None and s_base is not None:
+                static_addr = s_base + rva
+            if runtime_addr is None and r_base is not None:
+                runtime_addr = r_base + rva
+        hook_id = str(entry.get('id') or f"h{idx}_{re.sub('[^A-Za-z0-9_]+', '_', target)[:32]}")
+        normalized.append({'id': hook_id, 'target': target, 'kind': kind, 'module': mod, 'symbol': symbol, 'rva': hex(rva) if rva is not None else None, 'static_addr': hex(static_addr) if static_addr is not None else None, 'runtime_addr': hex(runtime_addr) if runtime_addr is not None else None, 'arg_count': arg_count, 'arg_types': arg_types, 'read_return': bool(entry.get('read_return', True)), 'backtrace': bool(entry.get('backtrace', False))})
+    return normalized
+
+def _core_frida_build_capture_agent_js(hooks, *, stalker_module='', max_events=2000, max_arg_preview=_CORE_FRIDA_MAX_ARG_PREVIEW):
+    """Build a parameterized Frida JS instrumentation script without raw JS interpolation."""
+    cap_events = max(1, min(int(max_events), _CORE_FRIDA_MAX_CAPTURE_EVENTS))
+    cap_preview = max(16, min(int(max_arg_preview), 4096))
+    config = {'hooks': hooks, 'stalker_module': str(stalker_module or '').strip(), 'max_events': cap_events, 'max_arg_preview': cap_preview}
+    cfg_json = json.dumps(config, separators=(',', ':'))
+    return f"'use strict';\nvar CONFIG = {cfg_json};\nvar EVENT_COUNT = 0;\nvar TRUNCATED_SENT = false;\nvar COV_BLOCKS = {{}};\nvar MODULE_BASES = {{}};\nfunction resolveModuleBase(modName) {{\n  if (modName && MODULE_BASES[modName]) return MODULE_BASES[modName];\n  var mods = Process.enumerateModules();\n  var m = null;\n  if (modName) {{\n    m = Process.findModuleByName(modName);\n  }} else if (mods.length > 0) {{\n    m = mods[0];\n  }}\n  if (m) {{\n    if (modName) MODULE_BASES[modName] = m;\n    return m;\n  }}\n  return null;\n}}\nfunction readArgVal(valPtr, kind) {{\n  try {{\n    if (kind === 'int') return valPtr.toInt32();\n    if (kind === 'uint') return valPtr.toUInt32();\n    if (kind === 'utf8') return valPtr.isNull() ? null : String(valPtr.readUtf8String(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'utf16') return valPtr.isNull() ? null : String(valPtr.readUtf16String(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'ansi') return valPtr.isNull() ? null : String(valPtr.readAnsiString(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'bytes') {{\n      if (valPtr.isNull()) return null;\n      var buf = valPtr.readByteArray(Math.min(64, CONFIG.max_arg_preview));\n      if (!buf) return null;\n      var u8 = new Uint8Array(buf);\n      var hex = [];\n      for (var i = 0; i < u8.length; i++) hex.push(('0' + u8[i].toString(16)).slice(-2));\n      return hex.join('');\n    }}\n    return valPtr.toString();\n  }} catch (e) {{\n    return valPtr.toString();\n  }}\n}}\nfunction emitEvent(ev) {{\n  if (EVENT_COUNT >= CONFIG.max_events) {{\n    if (!TRUNCATED_SENT) {{ TRUNCATED_SENT = true; send({{type: 'truncated', max_events: CONFIG.max_events}}); }}\n    return;\n  }}\n  EVENT_COUNT += 1;\n  ev.seq = EVENT_COUNT;\n  send({{type: 'event', event: ev}});\n}}\nfunction resolveHookAddress(h) {{\n  if (h.runtime_addr) return ptr(h.runtime_addr);\n  if (h.kind === 'rva' && h.rva) {{\n    var m = resolveModuleBase(h.module || '');\n    return m ? m.base.add(ptr(h.rva)) : null;\n  }}\n  if (h.kind === 'module_export') return Module.findExportByName(h.module || null, h.symbol);\n  if (h.kind === 'export') return Module.findExportByName(h.module || null, h.symbol);\n  if (h.kind === 'symbol') {{\n    try {{ return DebugSymbol.fromName(h.symbol).address; }} catch (e) {{ return null; }}\n  }}\n  return null;\n}}\nCONFIG.hooks.forEach(function (h) {{\n  var addr = resolveHookAddress(h);\n  if (!addr || addr.isNull()) {{\n    send({{type: 'hook_error', hook_id: h.id, target: h.target, error: 'Could not resolve target address'}});\n    return;\n  }}\n  try {{\n    Interceptor.attach(addr, {{\n      onEnter: function (args) {{\n        var parsed = [];\n        for (var i = 0; i < h.arg_count; i++) parsed.push(readArgVal(args[i], h.arg_types[i] || 'ptr'));\n        var bt = null;\n        if (h.backtrace) {{\n          try {{ bt = Thread.backtrace(this.context, Backtracer.ACCURATE).slice(0, 8).map(function (p) {{ return p.toString(); }}); }} catch (e) {{ bt = null; }}\n        }}\n        this._ghydraCall = {{ts_ms: Date.now(), tid: Process.getCurrentThreadId(), hook_id: h.id, target: h.target, addr: addr.toString(), rva: h.rva, args: parsed, backtrace: bt}};\n        if (!h.read_return) {{\n          this._ghydraCall.phase = 'enter';\n          emitEvent(this._ghydraCall);\n        }}\n      }},\n      onLeave: function (retval) {{\n        if (!h.read_return || !this._ghydraCall) return;\n        this._ghydraCall.phase = 'complete';\n        this._ghydraCall.retval = retval ? retval.toString() : null;\n        emitEvent(this._ghydraCall);\n      }}\n    }});\n    send({{type: 'hook_ready', hook_id: h.id, target: h.target, addr: addr.toString()}});\n  }} catch (e) {{\n    send({{type: 'hook_error', hook_id: h.id, target: h.target, error: String(e)}});\n  }}\n}});\nif (CONFIG.stalker_module) {{\n  var sm = resolveModuleBase(CONFIG.stalker_module);\n  if (sm) {{\n    var baseAddr = sm.base;\n    var endAddr = baseAddr.add(sm.size);\n    Process.enumerateThreads().slice(0, 8).forEach(function (th) {{\n      try {{\n        Stalker.follow(th.id, {{\n          events: {{compile: true}},\n          onReceive: function (events) {{\n            Stalker.parse(events, {{annotate: false}}).forEach(function (ev) {{\n              var p = ptr(ev[1]);\n              if (p.compare(baseAddr) >= 0 && p.compare(endAddr) < 0) COV_BLOCKS[p.sub(baseAddr).toString()] = 1;\n            }});\n          }}\n        }});\n      }} catch (e) {{}}\n    }});\n  }}\n}}\nrpc.exports = {{ getCoverage: function () {{ return Object.keys(COV_BLOCKS); }} }};\n"
+
+def _core_frida_summarize_capture(capture):
+    """Build deterministic statistics for a captured Frida session."""
+    events = capture.get('events') if isinstance(capture.get('events'), list) else []
+    call_counts: Dict[str, int] = {}
+    threads = set()
+    observed_strings: List[str] = []
+    seen_strings = set()
+    min_ts: Optional[int] = None
+    max_ts: Optional[int] = None
+    for ev in events:
+        if not isinstance(ev, dict):
+            continue
+        tgt = str(ev.get('target') or ev.get('hook_id') or '?')
+        call_counts[tgt] = call_counts.get(tgt, 0) + 1
+        if ev.get('tid') is not None:
+            threads.add(ev['tid'])
+        ts = ev.get('ts_ms')
+        if isinstance(ts, (int, float)) and (not isinstance(ts, bool)):
+            ts_int = int(ts)
+            min_ts = ts_int if min_ts is None else min(min_ts, ts_int)
+            max_ts = ts_int if max_ts is None else max(max_ts, ts_int)
+        for arg in ev.get('args') or []:
+            if isinstance(arg, str) and arg and (not arg.startswith('0x')) and (len(observed_strings) < _CORE_FRIDA_MAX_OBSERVED_STRINGS):
+                clean = arg[:_CORE_FRIDA_MAX_ARG_PREVIEW]
+                if clean not in seen_strings:
+                    seen_strings.add(clean)
+                    observed_strings.append(clean)
+    cov = capture.get('coverage_rvas') if isinstance(capture.get('coverage_rvas'), list) else []
+    return {'event_count': len(events), 'truncated': bool(capture.get('truncated')), 'unique_hooks': len(call_counts), 'call_counts': call_counts, 'unique_threads': len(threads), 'coverage_block_count': len(set((str(x) for x in cov))), 'duration_ms': max_ts - min_ts if min_ts is not None and max_ts is not None else 0, 'observed_strings': observed_strings}
+
+def _core_frida_compare_process_captures(capture_a, capture_b):
+    """Compare two Frida process captures (hooks called, call counts, return values, coverage)."""
+    sum_a = _core_frida_summarize_capture(capture_a)
+    sum_b = _core_frida_summarize_capture(capture_b)
+    counts_a = sum_a['call_counts']
+    counts_b = sum_b['call_counts']
+    keys_a = set(counts_a)
+    keys_b = set(counts_b)
+    only_in_a = sorted(keys_a - keys_b)
+    only_in_b = sorted(keys_b - keys_a)
+    deltas = []
+    for k in sorted(keys_a | keys_b):
+        ca = counts_a.get(k, 0)
+        cb = counts_b.get(k, 0)
+        if ca != cb:
+            deltas.append({'target': k, 'count_a': ca, 'count_b': cb, 'delta': cb - ca})
+
+    def _ret_map(cap):
+        out: Dict[str, List[str]] = {}
+        for ev in cap.get('events') or []:
+            if not isinstance(ev, dict) or ev.get('retval') is None:
+                continue
+            tgt = str(ev.get('target') or ev.get('hook_id') or '?')
+            vals = out.setdefault(tgt, [])
+            rv = str(ev.get('retval'))
+            if rv not in vals and len(vals) < 10:
+                vals.append(rv)
+        return out
+    rets_a = _ret_map(capture_a)
+    rets_b = _ret_map(capture_b)
+    retval_diffs = []
+    for k in sorted(keys_a & keys_b):
+        va = rets_a.get(k, [])
+        vb = rets_b.get(k, [])
+        if va != vb and len(retval_diffs) < _CORE_FRIDA_MAX_COMPARISON_DIFFS:
+            retval_diffs.append({'target': k, 'retvals_a': va, 'retvals_b': vb})
+
+    def _arg_map(cap):
+        out: Dict[str, List[Any]] = {}
+        for ev in cap.get('events') or []:
+            if not isinstance(ev, dict):
+                continue
+            tgt = str(ev.get('target') or ev.get('hook_id') or '?')
+            vals = out.setdefault(tgt, [])
+            sample = list(ev.get('args') or [])
+            if sample and sample not in vals and (len(vals) < 5):
+                vals.append(sample)
+        return out
+    args_a = _arg_map(capture_a)
+    args_b = _arg_map(capture_b)
+    arg_diffs = []
+    for k in sorted(keys_a & keys_b):
+        aa = args_a.get(k, [])
+        ab = args_b.get(k, [])
+        if aa != ab and len(arg_diffs) < _CORE_FRIDA_MAX_COMPARISON_DIFFS:
+            arg_diffs.append({'target': k, 'samples_a': aa, 'samples_b': ab})
+    cov_a = set((str(x).lower() for x in capture_a.get('coverage_rvas') or []))
+    cov_b = set((str(x).lower() for x in capture_b.get('coverage_rvas') or []))
+    return {'capture_a': str(capture_a.get('id') or capture_a.get('target') or 'a'), 'capture_b': str(capture_b.get('id') or capture_b.get('target') or 'b'), 'summary_a': sum_a, 'summary_b': sum_b, 'only_in_a': only_in_a, 'only_in_b': only_in_b, 'call_count_deltas': deltas[:_CORE_FRIDA_MAX_COMPARISON_DIFFS], 'retval_diffs': retval_diffs, 'arg_diffs': arg_diffs, 'coverage_only_a': sorted(cov_a - cov_b)[:_CORE_FRIDA_MAX_COMPARISON_DIFFS], 'coverage_only_b': sorted(cov_b - cov_a)[:_CORE_FRIDA_MAX_COMPARISON_DIFFS]}
+
+def _core_frida_correlate_capture_with_static(capture, ghidra_image_base, ghidra_functions=None):
+    """Translate captured runtime hooks and Stalker blocks onto Ghidra static addresses."""
+    g_base = _core_frida_parse_ea(ghidra_image_base)
+    if g_base is None:
+        raise ValueError(f'Invalid ghidra_image_base {ghidra_image_base!r}.')
+    fn_ranges: List[tuple[int, int, str]] = []
+    fn_by_ea: Dict[int, str] = {}
+    for fn in ghidra_functions or []:
+        if not isinstance(fn, dict) or fn.get('isExternal') is True:
+            continue
+        ea = _core_frida_parse_ea(fn.get('address') if fn.get('address') is not None else fn.get('addr'))
+        if ea is None:
+            continue
+        name = str(fn.get('name') or hex(ea))
+        fn_by_ea[ea] = name
+        raw_sz = fn.get('size')
+        sz = _core_frida_parse_ea(raw_sz) if isinstance(raw_sz, str) else int(raw_sz) if isinstance(raw_sz, int) and (not isinstance(raw_sz, bool)) and (raw_sz > 0) else 0
+        if sz and sz > 0:
+            fn_ranges.append((ea, ea + sz, name))
+
+    def _lookup_fn(static_ea):
+        if static_ea in fn_by_ea:
+            return fn_by_ea[static_ea]
+        for start, end, nm in fn_ranges:
+            if start <= static_ea < end:
+                return nm
+        return ''
+    mod_base = _core_frida_parse_ea(capture.get('runtime_module_base'))
+    grouped: Dict[int, Dict[str, Any]] = {}
+    for ev in capture.get('events') or []:
+        if not isinstance(ev, dict):
+            continue
+        rva = _core_frida_parse_ea(ev.get('rva'))
+        if rva is None and mod_base is not None:
+            rt = _core_frida_parse_ea(ev.get('addr'))
+            if rt is not None and rt >= mod_base:
+                rva = rt - mod_base
+        if rva is None:
+            continue
+        static_ea = g_base + rva
+        slot = grouped.setdefault(static_ea, {'static_addr': hex(static_ea), 'rva': hex(rva), 'target': str(ev.get('target') or ''), 'function': _lookup_fn(static_ea), 'call_count': 0, 'sample_retvals': [], 'sample_args': []})
+        slot['call_count'] += 1
+        rv = ev.get('retval')
+        if rv is not None and str(rv) not in slot['sample_retvals'] and (len(slot['sample_retvals']) < 5):
+            slot['sample_retvals'].append(str(rv))
+        args = ev.get('args') or []
+        if args and len(slot['sample_args']) < 3 and (args not in slot['sample_args']):
+            slot['sample_args'].append(args)
+    ann_rows: List[Dict[str, Any]] = []
+    for static_ea in sorted(grouped):
+        slot = grouped[static_ea]
+        parts = [f"Frida observed {slot['call_count']}x"]
+        if slot['target']:
+            parts.append(f"hook={slot['target']}")
+        if slot['sample_args']:
+            parts.append(f"args={json.dumps(slot['sample_args'][0], default=str)[:120]}")
+        if slot['sample_retvals']:
+            parts.append(f"ret={','.join(slot['sample_retvals'][:3])}")
+        comment = ' | '.join(parts)
+        ann_rows.append({'static_addr': slot['static_addr'], 'rva': slot['rva'], 'function': slot['function'], 'call_count': slot['call_count'], 'comment': comment})
+    cov_static: List[str] = []
+    for raw_rva in capture.get('coverage_rvas') or []:
+        rva = _core_frida_parse_ea(raw_rva)
+        if rva is not None:
+            cov_static.append(hex(g_base + rva))
+    return {'capture_id': str(capture.get('id') or ''), 'ghidra_image_base': hex(g_base), 'runtime_module_base': hex(mod_base) if mod_base is not None else None, 'matched_annotations': len(ann_rows), 'annotations': ann_rows, 'coverage_block_count': len(set(cov_static)), 'coverage_static_addrs': sorted(set(cov_static))[:200]}
+# <<< end generated from ghydra/core/frida_trace.py
 
 
 def safe_get(port: int, endpoint: str, params: dict | None = None) -> dict:
@@ -5557,6 +5905,88 @@ def format_sessions(response: dict, **kwargs) -> str:
     return "\n".join(lines)
 
 
+def format_frida_result(response: dict, **kwargs) -> str:
+    """Format a Frida dynamic instrumentation response."""
+    if not response.get("success", False):
+        return format_error(response)
+    result = response.get("result", response)
+    if not isinstance(result, dict):
+        return str(result)
+    if "config" in result and "backend" in result:
+        cfg = result.get("config") or {}
+        bk = result.get("backend") or {}
+        return (
+            f"Frida status: enabled={cfg.get('enabled')} device={cfg.get('device', 'local')} "
+            f"available={bk.get('available')} ({bk.get('detail', '')})"
+        )
+    if "processes" in result and isinstance(result.get("processes"), list):
+        procs = result["processes"]
+        lines = [f"Frida processes on {result.get('device', 'local')} ({result.get('count', len(procs))}):"]
+        for p in procs[:50]:
+            if isinstance(p, dict):
+                lines.append(f"  {p.get('pid', '?'):>7}  {p.get('name', '?')}")
+        if result.get("truncated"):
+            lines.append("  [truncated]")
+        return "\n".join(lines)
+    if "modules" in result and isinstance(result.get("modules"), list):
+        mods = result["modules"]
+        lines = [f"Frida modules in {result.get('target', '?')} ({result.get('count', len(mods))}):"]
+        for m in mods[:50]:
+            if isinstance(m, dict):
+                lines.append(f"  {m.get('base', '?')}  {m.get('name', '?')}  size={m.get('size', '?')}  {m.get('path', '')}")
+        if result.get("truncated"):
+            lines.append("  [truncated]")
+        return "\n".join(lines)
+    if "captures" in result and isinstance(result.get("captures"), list):
+        items = result["captures"]
+        if not items:
+            return "No saved Frida captures found."
+        lines = [f"Saved Frida captures ({len(items)}):"]
+        for c in items:
+            if isinstance(c, dict):
+                lines.append(
+                    f"  {c.get('id', '?')}: target={c.get('target', '?')} events={c.get('event_count', 0)} "
+                    f"hooks={c.get('unique_hooks', 0)} cov={c.get('coverage_block_count', 0)}"
+                )
+        return "\n".join(lines)
+    if "events" in result and isinstance(result.get("summary"), dict):
+        sm = result["summary"]
+        lines = [
+            f"Frida capture {result.get('id', '?')} ({result.get('target', '?')}):",
+            f"  Events: {sm.get('event_count', 0)}  Unique hooks: {sm.get('unique_hooks', 0)}  "
+            f"Coverage blocks: {sm.get('coverage_block_count', 0)}  Truncated: {bool(result.get('truncated'))}",
+        ]
+        if result.get("path"):
+            lines.append(f"  Saved: {result['path']}")
+        return "\n".join(lines)
+    if "only_in_a" in result and "only_in_b" in result:
+        return "\n".join([
+            f"Frida capture diff: {result.get('capture_a', '?')} vs {result.get('capture_b', '?')}",
+            f"  Only in A: {result.get('only_in_a')}",
+            f"  Only in B: {result.get('only_in_b')}",
+            f"  Count deltas: {len(result.get('call_count_deltas') or [])}  Retval diffs: {len(result.get('retval_diffs') or [])}",
+        ])
+    if "annotations" in result and "ghidra_image_base" in result:
+        anns = result.get("annotations") or []
+        lines = [
+            f"Frida -> Ghidra correlation ({result.get('capture_id', '?')}, base={result.get('ghidra_image_base')}):",
+            f"  Matched annotations: {result.get('matched_annotations', len(anns))}  "
+            f"Applied comments: {result.get('applied_comments', 0)}  Coverage blocks: {result.get('coverage_block_count', 0)}",
+        ]
+        for ann in anns[:20]:
+            if isinstance(ann, dict):
+                lines.append(f"  {ann.get('static_addr')} ({ann.get('function') or '-'}): {ann.get('comment', '')}")
+        return "\n".join(lines)
+    if "sha256" in result and "actual_size" in result:
+        return (
+            f"Frida memory dump: {result.get('address', '?')} ({result.get('actual_size', 0)} bytes, "
+            f"sha256={str(result.get('sha256', ''))[:16]}...) -> {result.get('path', '?')}"
+        )
+    if "messages" in result:
+        return f"Frida script ran on {result.get('target', '?')}: {result.get('message_count', 0)} message(s), {len(result.get('errors') or [])} error(s)."
+    return json.dumps(result, indent=2, default=str)
+
+
 def format_tool_groups(response: dict, **kwargs) -> str:
     """The tool groups: size, loaded state, namespaces."""
     if not response.get("success", False):
@@ -6578,6 +7008,15 @@ FORMATTERS = {
     "ida_export_start": format_ida_result,
     "ida_export_status": format_ida_result,
     "ida_export_read": format_ida_result,
+    "frida_status": format_frida_result,
+    "frida_processes": format_frida_result,
+    "frida_modules": format_frida_result,
+    "frida_capture": format_frida_result,
+    "frida_captures": format_frida_result,
+    "frida_compare": format_frida_result,
+    "frida_correlate": format_frida_result,
+    "frida_dump_memory": format_frida_result,
+    "frida_script": format_frida_result,
     "inspect_address": format_address_context,
     "inspect_target": format_triage,
     "headless_start": format_headless,
@@ -15661,6 +16100,722 @@ def ida_export_asm_resource(digest: str, function: str) -> str:
     return _ida_resource_function(digest, function, "asm")
 
 
+# ================= Frida Dynamic Instrumentation =================
+
+FridaHooksArg = Annotated[str, BeforeValidator(_x64dbg_arguments_text)]
+_FRIDA_DEFAULT_DEVICE = "local"
+
+
+class _FridaFailure(Exception):
+    """Typed failure inside the standalone bridge Frida driver."""
+
+    def __init__(self, message: str, code: str = "FRIDA_ERROR") -> None:
+        super().__init__(message)
+        self.code = code
+
+
+def _frida_error(message: str, code: str = "FRIDA_ERROR") -> dict:
+    return {"success": False, "error": {"code": code, "message": message}}
+
+
+def _frida_config_section() -> dict:
+    try:
+        with open(KUNA_CONFIG_FILE, "r", encoding="utf-8") as handle:
+            raw = json.load(handle)
+    except (OSError, ValueError):
+        raw = {}
+    return raw.get("frida") if isinstance(raw, dict) and isinstance(raw.get("frida"), dict) else {}
+
+
+def _frida_settings() -> dict:
+    cfg = _frida_config_section()
+    if "enabled" in cfg and cfg["enabled"] is not None:
+        enabled = _kuna_truthy(cfg["enabled"])
+    elif os.environ.get("GHYDRA_FRIDA") is not None:
+        enabled = _kuna_truthy(os.environ.get("GHYDRA_FRIDA"))
+    else:
+        enabled = False
+
+    device = str(cfg.get("device") or os.environ.get("GHYDRA_FRIDA_DEVICE") or _FRIDA_DEFAULT_DEVICE).strip() or _FRIDA_DEFAULT_DEVICE
+    allow_remote = (
+        _kuna_truthy(cfg["allow_remote"])
+        if cfg.get("allow_remote") is not None
+        else _kuna_truthy(os.environ.get("GHYDRA_FRIDA_ALLOW_REMOTE", ""))
+    )
+    allow_usb = (
+        _kuna_truthy(cfg["allow_usb"])
+        if cfg.get("allow_usb") is not None
+        else _kuna_truthy(os.environ.get("GHYDRA_FRIDA_ALLOW_USB", ""))
+    )
+    allow_custom_script = (
+        _kuna_truthy(cfg["allow_custom_script"])
+        if cfg.get("allow_custom_script") is not None
+        else _kuna_truthy(os.environ.get("GHYDRA_FRIDA_ALLOW_CUSTOM_SCRIPT", ""))
+    )
+    return {
+        "enabled": enabled,
+        "device": device,
+        "allow_remote": allow_remote,
+        "allow_usb": allow_usb,
+        "allow_custom_script": allow_custom_script,
+    }
+
+
+def _frida_check_available() -> dict:
+    import importlib
+    try:
+        mod = importlib.import_module("frida")
+        ver = str(getattr(mod, "__version__", "unknown"))
+        return {"available": True, "version": ver, "detail": f"frida {ver}"}
+    except Exception as exc:  # noqa: BLE001
+        return {
+            "available": False,
+            "version": None,
+            "detail": f"frida Python package unavailable ({exc}); install with `pip install frida`",
+        }
+
+
+def _frida_import():
+    import importlib
+    try:
+        return importlib.import_module("frida")
+    except Exception as exc:  # noqa: BLE001
+        raise _FridaFailure(
+            f"Frida Python bindings are not installed ({exc}); install with `pip install frida`.",
+            "FRIDA_MISSING",
+        ) from exc
+
+
+def _frida_state_root() -> str:
+    override = os.environ.get("GHYDRA_STATE_DIR", "").strip()
+    return os.path.abspath(os.path.expanduser(override)) if override else os.path.join(os.path.expanduser("~"), ".ghydra")
+
+
+def _frida_captures_dir() -> str:
+    return os.path.join(_frida_state_root(), "frida", "captures")
+
+
+def _frida_dumps_dir() -> str:
+    return os.path.join(_frida_state_root(), "frida", "dumps")
+
+
+def _frida_safe_capture_path(capture_id: str) -> str:
+    try:
+        clean_id = _core_frida_validate_capture_id(capture_id)
+    except ValueError as exc:
+        raise _FridaFailure(str(exc), "FRIDA_ERROR") from exc
+    root = _frida_captures_dir()
+    os.makedirs(root, exist_ok=True)
+    cand = os.path.join(root, f"{clean_id}.json")
+    if os.path.islink(cand):
+        raise _FridaFailure(f"Refusing symlink capture path {cand}.", "FRIDA_ERROR")
+    root_real = os.path.realpath(root)
+    cand_real = os.path.realpath(cand)
+    if not cand_real.startswith(root_real + os.sep):
+        raise _FridaFailure(f"Capture path {cand} escapes capture root.", "FRIDA_ERROR")
+    return cand
+
+
+def _frida_atomic_write_bytes(path: str, data: bytes) -> None:
+    import tempfile
+    parent = os.path.dirname(path)
+    os.makedirs(parent, exist_ok=True)
+    fd, tmp_name = tempfile.mkstemp(prefix=f".{os.path.basename(path)}.", dir=parent)
+    try:
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+        os.replace(tmp_name, path)
+    except BaseException:
+        try:
+            if os.path.exists(tmp_name):
+                os.unlink(tmp_name)
+        except OSError:
+            pass
+        raise
+
+
+def _frida_get_device(settings: dict, device_override: str = "") -> tuple[Any, str]:
+    if not settings.get("enabled"):
+        raise _FridaFailure(
+            'Frida integration is disabled. Set GHYDRA_FRIDA=1 or {"frida": {"enabled": true}} in ~/.ghydra/config.json.',
+            "FRIDA_DISABLED",
+        )
+    spec = str(device_override or settings.get("device") or _FRIDA_DEFAULT_DEVICE).strip() or _FRIDA_DEFAULT_DEVICE
+    lowered = spec.lower()
+    if lowered == "usb" and not settings.get("allow_usb"):
+        raise _FridaFailure(
+            "Refusing USB Frida device without allow_usb=True (GHYDRA_FRIDA_ALLOW_USB=1).",
+            "FRIDA_REMOTE_REFUSED",
+        )
+    if ":" in spec and lowered not in ("local", "usb"):
+        host_part = spec.rsplit(":", 1)[0].strip()
+        if not _ida_is_loopback(host_part) and not settings.get("allow_remote"):
+            raise _FridaFailure(
+                f"Refusing remote Frida device {spec!r} without allow_remote=True (GHYDRA_FRIDA_ALLOW_REMOTE=1).",
+                "FRIDA_REMOTE_REFUSED",
+            )
+    elif lowered not in ("local", "usb") and not lowered.startswith("socket:"):
+        if not settings.get("allow_remote"):
+            raise _FridaFailure(
+                f"Refusing non-local Frida device {spec!r} without allow_remote=True.",
+                "FRIDA_REMOTE_REFUSED",
+            )
+    frida_mod = _frida_import()
+    try:
+        if lowered == "local":
+            return frida_mod.get_local_device(), spec
+        if lowered == "usb":
+            return frida_mod.get_usb_device(timeout=5), spec
+        if ":" in spec:
+            return frida_mod.get_device_manager().add_remote_device(spec), spec
+        return frida_mod.get_device(spec, timeout=5), spec
+    except _FridaFailure:
+        raise
+    except Exception as exc:  # noqa: BLE001
+        raise _FridaFailure(f"Failed to acquire Frida device {spec!r}: {exc}", "FRIDA_MISSING") from exc
+
+
+def _frida_target_arg(target: str) -> Any:
+    text = str(target or "").strip()
+    if not text:
+        raise _FridaFailure("Process target (name, executable path, or PID) is required.", "FRIDA_ERROR")
+    return int(text) if text.isdigit() else text
+
+
+def _frida_load_capture(capture_id: str) -> dict:
+    path = _frida_safe_capture_path(capture_id)
+    if not os.path.isfile(path):
+        raise _FridaFailure(f"Frida capture {capture_id!r} not found.", "FRIDA_NOT_FOUND")
+    try:
+        with open(path, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise _FridaFailure(f"Failed to read Frida capture {capture_id!r}: {exc}", "FRIDA_ERROR") from exc
+    if not isinstance(data, dict):
+        raise _FridaFailure(f"Malformed Frida capture {capture_id!r}.", "FRIDA_ERROR")
+    data.setdefault("id", capture_id)
+    return data
+
+
+@mcp.tool()
+@text_output
+def frida_status() -> dict:
+    """Check Frida configuration and optional ``frida`` Python binding availability.
+
+    Returns:
+        dict: Resolved Frida settings and backend readiness details
+    """
+    return {"success": True, "result": {"config": _frida_settings(), "backend": _frida_check_available()}}
+
+
+@mcp.tool()
+@text_output
+def frida_processes(filter_pattern: str = "", device: str = "") -> dict:
+    """Enumerate running processes on a Frida device (opt-in required).
+
+    Args:
+        filter_pattern: Optional substring or PID filter
+        device: Frida device spec ('local', 'usb', or 'host:port')
+
+    Returns:
+        dict: Process list (pid, name) visible to Frida
+    """
+    try:
+        dev, dev_name = _frida_get_device(_frida_settings(), device)
+        raw_procs = dev.enumerate_processes()
+        filt = str(filter_pattern or "").strip().lower()
+        items = []
+        for p in raw_procs:
+            pid = p.get("pid") if isinstance(p, dict) else getattr(p, "pid", None)
+            name = str(p.get("name", "") if isinstance(p, dict) else getattr(p, "name", ""))
+            if filt and filt not in name.lower() and filt != str(pid):
+                continue
+            items.append({"pid": pid, "name": name})
+        return {"success": True, "result": {"device": dev_name, "count": len(items), "processes": items[:500], "truncated": len(items) > 500}}
+    except _FridaFailure as exc:
+        return _frida_error(str(exc), code=exc.code)
+    except Exception as exc:  # noqa: BLE001
+        return _frida_error(f"Failed to enumerate Frida processes: {exc}", code="FRIDA_ERROR")
+
+
+@mcp.tool()
+@text_output
+def frida_modules(target: str, filter_pattern: str = "", device: str = "") -> dict:
+    """List loaded modules and ASLR runtime base addresses for a target process.
+
+    Args:
+        target: Running process PID or process name
+        filter_pattern: Optional substring filter on module name or path
+        device: Frida device spec (default: configured device or 'local')
+
+    Returns:
+        dict: Loaded module list with runtime base addresses, sizes, and paths
+    """
+    session = None
+    script = None
+    try:
+        dev, dev_name = _frida_get_device(_frida_settings(), device)
+        session = dev.attach(_frida_target_arg(target))
+        script = session.create_script(
+            "'use strict'; rpc.exports = { mods: function () { return Process.enumerateModules().map(function (m) { return {name: m.name, base: m.base.toString(), size: m.size, path: m.path}; }); } };"
+        )
+        script.load()
+        raw_mods = script.exports_sync.mods()
+        filt = str(filter_pattern or "").strip().lower()
+        mods = [
+            m for m in (raw_mods or [])
+            if isinstance(m, dict) and (not filt or filt in str(m.get("name") or "").lower() or filt in str(m.get("path") or "").lower())
+        ]
+        return {"success": True, "result": {"device": dev_name, "target": str(target), "count": len(mods), "modules": mods[:500], "truncated": len(mods) > 500}}
+    except _FridaFailure as exc:
+        return _frida_error(str(exc), code=exc.code)
+    except Exception as exc:  # noqa: BLE001
+        msg = str(exc)
+        code = "FRIDA_NOT_FOUND" if "unable to find" in msg.lower() or "not found" in msg.lower() else "FRIDA_ERROR"
+        return _frida_error(f"Failed to list Frida modules for {target!r}: {msg}", code=code)
+    finally:
+        for obj, meth in ((script, "unload"), (session, "detach")):
+            if obj is not None:
+                try:
+                    getattr(obj, meth)()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+@mcp.tool()
+@text_output
+def frida_capture(
+    target: str,
+    hooks_json: FridaHooksArg,
+    duration_sec: float = 3.0,
+    spawn: bool = False,
+    scenario: str = "",
+    stalker_module: str = "",
+    max_events: int = 2000,
+    capture_id: str = "",
+    module_name: str = "",
+    static_image_base: str = "",
+    runtime_module_base: str = "",
+    device: str = "",
+) -> dict:
+    """Capture dynamic function calls and optional Stalker coverage into a scenario ledger.
+
+    Args:
+        target: Running PID/process name, or executable path when spawn=True
+        hooks_json: JSON hook list or comma-separated targets (e.g. 'export:strcmp,rva:0x1000')
+        duration_sec: Capture duration window in seconds (default: 3.0, max: 120.0)
+        spawn: Spawn and resume target executable instead of attaching (default: False)
+        scenario: Optional human label for the scenario
+        stalker_module: Optional module name for Stalker basic-block coverage collection
+        max_events: Maximum events to retain before truncating (default: 2000)
+        capture_id: Optional explicit capture ID (default: generated)
+        module_name: Default module name for relative/export hooks
+        static_image_base: Optional static image base (e.g. '0x140000000') for RVA mapping
+        runtime_module_base: Optional runtime ASLR base for RVA mapping
+        device: Frida device spec
+
+    Returns:
+        dict: Persisted capture metadata, summary counts, events, and coverage RVAs
+    """
+    session = None
+    script = None
+    spawned_pid = None
+    try:
+        settings = _frida_settings()
+        dev, dev_name = _frida_get_device(settings, device)
+        if isinstance(duration_sec, bool) or not math.isfinite(float(duration_sec)) or float(duration_sec) <= 0:
+            raise _FridaFailure(f"Invalid duration_sec {duration_sec!r}; expected finite > 0.", "FRIDA_ERROR")
+        dur = min(float(duration_sec), _CORE_FRIDA_MAX_DURATION_SEC)
+        if isinstance(max_events, bool) or int(max_events) <= 0:
+            raise _FridaFailure(f"Invalid max_events {max_events!r}; expected > 0.", "FRIDA_ERROR")
+        cap_events = min(int(max_events), _CORE_FRIDA_MAX_CAPTURE_EVENTS)
+
+        try:
+            norm_hooks = _core_frida_normalize_hook_specs(
+                hooks_json,
+                static_image_base=static_image_base or None,
+                runtime_module_base=runtime_module_base or None,
+                module_name=module_name,
+            )
+            cid = _core_frida_validate_capture_id(capture_id) if capture_id else f"cap-{_core_frida_capture_digest(str(target), scenario)}-{uuid.uuid4().hex[:6]}"
+        except ValueError as exc:
+            raise _FridaFailure(str(exc), "FRIDA_ERROR") from exc
+
+        agent_js = _core_frida_build_capture_agent_js(norm_hooks, stalker_module=stalker_module, max_events=cap_events)
+        events = []
+        hook_errors = []
+        ready_hooks = []
+        coverage_rvas = []
+        truncated = False
+        ev_lock = Lock()
+        done_ev = threading.Event()
+
+        def _on_message(msg: dict, _data: Any) -> None:
+            nonlocal truncated
+            if not isinstance(msg, dict):
+                return
+            if msg.get("type") == "error":
+                with ev_lock:
+                    hook_errors.append({"error": str(msg.get("description") or msg)})
+                return
+            if msg.get("type") != "send":
+                return
+            payload = msg.get("payload")
+            if not isinstance(payload, dict):
+                return
+            kind = payload.get("type")
+            with ev_lock:
+                if kind == "event" and isinstance(payload.get("event"), dict):
+                    if len(events) < cap_events:
+                        events.append(payload["event"])
+                    if len(events) >= cap_events:
+                        truncated = True
+                        done_ev.set()
+                elif kind == "truncated":
+                    truncated = True
+                    done_ev.set()
+                elif kind == "hook_ready":
+                    ready_hooks.append(payload)
+                elif kind == "hook_error":
+                    hook_errors.append(payload)
+
+        if spawn:
+            tgt_text = str(target or "").strip()
+            if not tgt_text:
+                raise _FridaFailure("Executable path/identifier is required with spawn=True.", "FRIDA_ERROR")
+            spawned_pid = dev.spawn([tgt_text])
+            session = dev.attach(spawned_pid)
+        else:
+            session = dev.attach(_frida_target_arg(target))
+        script = session.create_script(agent_js)
+        script.on("message", _on_message)
+        script.load()
+        if spawned_pid is not None:
+            dev.resume(spawned_pid)
+        done_ev.wait(timeout=dur)
+        if stalker_module and script is not None:
+            try:
+                exports = getattr(script, "exports_sync", None)
+                if exports is not None and hasattr(exports, "get_coverage"):
+                    coverage_rvas = list(exports.get_coverage() or [])
+                elif exports is not None and hasattr(exports, "getCoverage"):
+                    coverage_rvas = list(exports.getCoverage() or [])
+            except Exception:  # noqa: BLE001
+                coverage_rvas = []
+
+        rt_ea = _core_frida_parse_ea(runtime_module_base)
+        st_ea = _core_frida_parse_ea(static_image_base)
+        doc = {
+            "id": cid,
+            "target": str(target),
+            "scenario": str(scenario or ""),
+            "device": dev_name,
+            "spawn": bool(spawn),
+            "runtime_module_base": hex(rt_ea) if rt_ea is not None else None,
+            "static_image_base": hex(st_ea) if st_ea is not None else None,
+            "hooks": norm_hooks,
+            "ready_hooks": ready_hooks,
+            "hook_errors": hook_errors,
+            "events": events,
+            "coverage_rvas": coverage_rvas,
+            "truncated": truncated,
+            "created_at": time.time(),
+        }
+        doc["summary"] = _core_frida_summarize_capture(doc)
+        out_path = _frida_safe_capture_path(cid)
+        _frida_atomic_write_bytes(out_path, json.dumps(doc, indent=2, default=str).encode("utf-8"))
+        doc["path"] = out_path
+        return {"success": True, "result": doc}
+    except _FridaFailure as exc:
+        return _frida_error(str(exc), code=exc.code)
+    except Exception as exc:  # noqa: BLE001
+        return _frida_error(f"Frida capture failed for {target!r}: {exc}", code="FRIDA_ERROR")
+    finally:
+        for obj, meth in ((script, "unload"), (session, "detach")):
+            if obj is not None:
+                try:
+                    getattr(obj, meth)()
+                except Exception:  # noqa: BLE001
+                    pass
+        if spawned_pid is not None:
+            try:
+                dev.kill(spawned_pid)
+            except Exception:  # noqa: BLE001
+                pass
+
+
+@mcp.tool()
+@text_output
+def frida_captures() -> dict:
+    """List saved Frida scenario captures under ~/.ghydra/frida/captures/.
+
+    Returns:
+        dict: Saved capture summaries and count
+    """
+    try:
+        root = _frida_captures_dir()
+        items = []
+        if os.path.isdir(root):
+            root_real = os.path.realpath(root)
+            for name in sorted(os.listdir(root)):
+                if not name.lower().endswith(".json"):
+                    continue
+                cand = os.path.join(root, name)
+                if os.path.islink(cand) or not os.path.isfile(cand):
+                    continue
+                if not os.path.realpath(cand).startswith(root_real + os.sep):
+                    continue
+                try:
+                    with open(cand, "r", encoding="utf-8") as handle:
+                        doc = json.load(handle)
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(doc, dict):
+                    continue
+                sm = doc.get("summary") if isinstance(doc.get("summary"), dict) else _core_frida_summarize_capture(doc)
+                items.append({
+                    "id": doc.get("id") or os.path.splitext(name)[0],
+                    "target": doc.get("target") or "",
+                    "scenario": doc.get("scenario") or "",
+                    "event_count": sm.get("event_count", 0),
+                    "unique_hooks": sm.get("unique_hooks", 0),
+                    "coverage_block_count": sm.get("coverage_block_count", 0),
+                    "truncated": bool(doc.get("truncated")),
+                    "created_at": doc.get("created_at"),
+                    "path": cand,
+                })
+        return {"success": True, "result": {"captures": items, "count": len(items)}}
+    except Exception as exc:  # noqa: BLE001
+        return _frida_error(f"Failed to list Frida captures: {exc}", code="FRIDA_ERROR")
+
+
+@mcp.tool()
+@text_output
+def frida_compare(capture_a: str, capture_b: str) -> dict:
+    """Compare two saved Frida captures (hook coverage, call counts, return values, arguments).
+
+    Args:
+        capture_a: Baseline capture ID
+        capture_b: Target capture ID to compare against baseline
+
+    Returns:
+        dict: Behavioral diff highlighting unique hooks, count deltas, retval/arg diffs, and coverage delta
+    """
+    try:
+        doc_a = _frida_load_capture(capture_a)
+        doc_b = _frida_load_capture(capture_b)
+        return {"success": True, "result": _core_frida_compare_process_captures(doc_a, doc_b)}
+    except _FridaFailure as exc:
+        return _frida_error(str(exc), code=exc.code)
+
+
+@mcp.tool()
+@text_output
+def frida_correlate(capture_id: str, apply_comments: bool = False, port: int | None = None) -> dict:
+    """Correlate a saved Frida capture with the active Ghidra program and optionally write comments.
+
+    Args:
+        capture_id: Saved Frida capture ID
+        apply_comments: Write observed runtime call summaries as comments in Ghidra (default: False)
+        port: Specific Ghidra instance port (optional)
+
+    Returns:
+        dict: Static RVA mappings, matched Ghidra functions, comment annotations, and apply tally
+    """
+    try:
+        cap = _frida_load_capture(capture_id)
+        ghidra_port = _get_instance_port(port)
+        prog_resp = safe_get(ghidra_port, "program")
+        if not isinstance(prog_resp, dict) or prog_resp.get("success") is False or prog_resp.get("error"):
+            raise _FridaFailure("Failed to query active Ghidra /program metadata.", "FRIDA_ERROR")
+        info = prog_resp.get("result") if isinstance(prog_resp.get("result"), dict) else prog_resp
+        g_base = info.get("imageBase") or info.get("image_base")
+        if g_base in (None, ""):
+            raise _FridaFailure("Active Ghidra program did not report an imageBase.", "FRIDA_ERROR")
+
+        fn_resp = safe_get(ghidra_port, "functions", {"limit": 1000})
+        fn_list = fn_resp.get("result") if isinstance(fn_resp, dict) and isinstance(fn_resp.get("result"), list) else []
+        try:
+            corr = _core_frida_correlate_capture_with_static(cap, g_base, fn_list)
+        except ValueError as exc:
+            raise _FridaFailure(str(exc), "FRIDA_ERROR") from exc
+
+        applied = 0
+        failed = 0
+        if apply_comments:
+            for ann in corr["annotations"]:
+                res = safe_patch(ghidra_port, f"functions/{quote(str(ann['static_addr']), safe='')}", {"comment": ann["comment"]})
+                if isinstance(res, dict) and res.get("success", True) is not False and not res.get("error"):
+                    applied += 1
+                else:
+                    failed += 1
+        corr["applied_comments"] = applied
+        corr["failed_comments"] = failed
+        return {"success": True, "result": corr}
+    except _FridaFailure as exc:
+        return _frida_error(str(exc), code=exc.code)
+
+
+@mcp.tool()
+@text_output
+def frida_dump_memory(
+    target: str,
+    address: str,
+    size: int,
+    output_path: str = "",
+    device: str = "",
+) -> dict:
+    """Dump raw runtime bytes from a live process via Frida into a binary file.
+
+    Args:
+        target: Running PID or process name
+        address: Runtime hex address to read
+        size: Byte count to dump (1..67108864)
+        output_path: Optional output path (default: ~/.ghydra/frida/dumps/<file>.bin)
+        device: Frida device spec
+
+    Returns:
+        dict: Output file path, actual byte count, and SHA-256 digest
+    """
+    session = None
+    script = None
+    try:
+        dev, dev_name = _frida_get_device(_frida_settings(), device)
+        ea = _core_frida_parse_ea(address)
+        if ea is None:
+            raise _FridaFailure(f"Invalid memory dump address {address!r}.", "FRIDA_ERROR")
+        if isinstance(size, bool):
+            raise _FridaFailure(f"Invalid memory dump size {size!r}.", "FRIDA_ERROR")
+        try:
+            nbytes = int(size)
+        except (TypeError, ValueError) as exc:
+            raise _FridaFailure(f"Invalid memory dump size {size!r}: {exc}", "FRIDA_ERROR") from exc
+        if nbytes <= 0 or nbytes > _CORE_FRIDA_MAX_DUMP_BYTES:
+            raise _FridaFailure(f"Memory dump size {nbytes} out of range.", "FRIDA_ERROR")
+
+        session = dev.attach(_frida_target_arg(target))
+        script = session.create_script(
+            "'use strict'; rpc.exports = { dump: function (a, n) { return Memory.readByteArray(ptr(a), n); } };"
+        )
+        script.load()
+        raw_bytes = bytes(script.exports_sync.dump(hex(ea), nbytes) or b"")
+        if output_path:
+            dest = os.path.abspath(os.path.expanduser(str(output_path)))
+            if os.path.islink(dest):
+                raise _FridaFailure(f"Refusing symlink dump output path {dest}.", "FRIDA_ERROR")
+        else:
+            dest = os.path.join(_frida_dumps_dir(), f"dump_{hex(ea)}_{uuid.uuid4().hex[:8]}.bin")
+        _frida_atomic_write_bytes(dest, raw_bytes)
+        return {
+            "success": True,
+            "result": {
+                "device": dev_name,
+                "target": str(target),
+                "address": hex(ea),
+                "requested_size": nbytes,
+                "actual_size": len(raw_bytes),
+                "sha256": hashlib.sha256(raw_bytes).hexdigest(),
+                "path": dest,
+            },
+        }
+    except _FridaFailure as exc:
+        return _frida_error(str(exc), code=exc.code)
+    except Exception as exc:  # noqa: BLE001
+        return _frida_error(f"Frida memory dump failed: {exc}", code="FRIDA_ERROR")
+    finally:
+        for obj, meth in ((script, "unload"), (session, "detach")):
+            if obj is not None:
+                try:
+                    getattr(obj, meth)()
+                except Exception:  # noqa: BLE001
+                    pass
+
+
+@mcp.tool()
+@text_output
+def frida_script(
+    target: str,
+    script_source: str,
+    duration_sec: float = 2.0,
+    spawn: bool = False,
+    device: str = "",
+) -> dict:
+    """Execute an analyst-supplied Frida JS script (requires allow_custom_script opt-in).
+
+    Args:
+        target: Running PID/process name, or executable path when spawn=True
+        script_source: Frida JavaScript source code to evaluate
+        duration_sec: Execution window in seconds (default: 2.0)
+        spawn: Spawn target executable instead of attaching
+        device: Frida device spec
+
+    Returns:
+        dict: Captured send() payloads and any script errors
+    """
+    session = None
+    script = None
+    spawned_pid = None
+    try:
+        settings = _frida_settings()
+        if not settings.get("enabled"):
+            raise _FridaFailure(
+                'Frida integration is disabled. Set GHYDRA_FRIDA=1 or {"frida": {"enabled": true}} in ~/.ghydra/config.json.',
+                "FRIDA_DISABLED",
+            )
+        if not settings.get("allow_custom_script"):
+            raise _FridaFailure(
+                "Refusing arbitrary Frida script without allow_custom_script=True (GHYDRA_FRIDA_ALLOW_CUSTOM_SCRIPT=1).",
+                "FRIDA_SCRIPT_REFUSED",
+            )
+        code_text = str(script_source or "").strip()
+        if not code_text:
+            raise _FridaFailure("script_source must not be empty.", "FRIDA_ERROR")
+        if isinstance(duration_sec, bool) or not math.isfinite(float(duration_sec)) or float(duration_sec) <= 0:
+            raise _FridaFailure(f"Invalid duration_sec {duration_sec!r}.", "FRIDA_ERROR")
+        dur = min(float(duration_sec), _CORE_FRIDA_MAX_DURATION_SEC)
+        dev, dev_name = _frida_get_device(settings, device)
+
+        messages = []
+        errors = []
+
+        def _on_msg(msg: dict, _data: Any) -> None:
+            if not isinstance(msg, dict):
+                return
+            if msg.get("type") == "error":
+                errors.append(str(msg.get("description") or msg))
+            elif len(messages) < _CORE_FRIDA_MAX_CAPTURE_EVENTS:
+                messages.append(msg.get("payload") if msg.get("type") == "send" else msg)
+
+        if spawn:
+            spawned_pid = dev.spawn([str(target)])
+            session = dev.attach(spawned_pid)
+        else:
+            session = dev.attach(_frida_target_arg(target))
+        script = session.create_script(code_text)
+        script.on("message", _on_msg)
+        script.load()
+        if spawned_pid is not None:
+            dev.resume(spawned_pid)
+        time.sleep(dur)
+        return {"success": True, "result": {"device": dev_name, "target": str(target), "message_count": len(messages), "messages": messages, "errors": errors}}
+    except _FridaFailure as exc:
+        return _frida_error(str(exc), code=exc.code)
+    except Exception as exc:  # noqa: BLE001
+        return _frida_error(f"Custom Frida script failed: {exc}", code="FRIDA_ERROR")
+    finally:
+        for obj, meth in ((script, "unload"), (session, "detach")):
+            if obj is not None:
+                try:
+                    getattr(obj, meth)()
+                except Exception:  # noqa: BLE001
+                    pass
+        if spawned_pid is not None:
+            try:
+                dev.kill(spawned_pid)
+            except Exception:  # noqa: BLE001
+                pass
+
+
 # ================= Project Management =================
 
 @mcp.tool()
@@ -20527,6 +21682,7 @@ _TOOL_GROUPS = {
     "kuna": {"kuna"},
     "x64dbg": {"x64dbg"},
     "ida": {"ida"},
+    "frida": {"frida"},
     "runbook": {"runbook"},
     "fleet": {"fleet"},
 }

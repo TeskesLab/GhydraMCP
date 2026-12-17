@@ -2407,3 +2407,101 @@ class TableFormatter(BaseFormatter):
 
         return self._capture(Syntax(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
                                     "json", background_color="default", word_wrap=True))
+
+    def format_frida(self, data: Dict[str, Any]) -> str:
+        """Format a Frida dynamic instrumentation result."""
+        envelope = data if isinstance(data, dict) else {"kind": "unknown", "data": data}
+        kind = str(envelope.get("kind") or "")
+        payload = envelope.get("data")
+        if not isinstance(payload, dict):
+            return self._capture(escape(str(payload)))
+        if kind == "status":
+            cfg = payload.get("config") or {}
+            bk = payload.get("backend") or {}
+            return self._capture(
+                f"[cyan]Frida status:[/cyan] enabled={cfg.get('enabled')} device={escape(str(cfg.get('device', 'local')))} "
+                f"available={bk.get('available')} ({escape(str(bk.get('detail', '')))})"
+            )
+        if kind == "processes":
+            procs = payload.get("processes") or []
+            table = Table(title=f"Frida Processes ({len(procs)})", show_lines=False)
+            table.add_column("PID", style="cyan", justify="right", no_wrap=True)
+            table.add_column("Name", style="green", overflow="fold")
+            for p in procs[:100]:
+                if isinstance(p, dict):
+                    table.add_row(escape(str(p.get("pid", "?"))), escape(str(p.get("name", "?"))))
+            return self._capture(table)
+        if kind == "modules":
+            mods = payload.get("modules") or []
+            table = Table(title=f"Frida Modules ({len(mods)})", show_lines=False)
+            table.add_column("Name", style="cyan", no_wrap=True)
+            table.add_column("Base", style="green", no_wrap=True)
+            table.add_column("Size", justify="right", no_wrap=True)
+            table.add_column("Path", style="dim", overflow="fold")
+            for m in mods[:100]:
+                if isinstance(m, dict):
+                    table.add_row(
+                        escape(str(m.get("name", "?"))),
+                        escape(str(m.get("base", "?"))),
+                        escape(str(m.get("size", "?"))),
+                        escape(str(m.get("path", ""))),
+                    )
+            return self._capture(table)
+        if kind == "capture":
+            summary = payload.get("summary") or {}
+            lines = [
+                f"[cyan]Frida capture:[/cyan] {escape(str(payload.get('id', '?')))} ({escape(str(payload.get('target', '?')))})",
+                f"  Events: {summary.get('event_count', 0)}  Unique hooks: {summary.get('unique_hooks', 0)}  "
+                f"Coverage blocks: {summary.get('coverage_block_count', 0)}  Truncated: {bool(payload.get('truncated'))}",
+            ]
+            if payload.get("path"):
+                lines.append(f"  Saved: {escape(str(payload['path']))}")
+            return self._capture("\n".join(lines))
+        if kind == "captures":
+            items = payload.get("captures") or []
+            if not items:
+                return self._capture("[yellow]No saved Frida captures found[/yellow]")
+            table = Table(title=f"Saved Frida Captures ({len(items)})", show_lines=False)
+            table.add_column("ID", style="cyan", no_wrap=True)
+            table.add_column("Target", style="green", overflow="fold")
+            table.add_column("Events", justify="right", no_wrap=True)
+            table.add_column("Hooks", justify="right", no_wrap=True)
+            table.add_column("Coverage", justify="right", no_wrap=True)
+            for item in items:
+                if isinstance(item, dict):
+                    table.add_row(
+                        escape(str(item.get("id", "?"))),
+                        escape(str(item.get("target", "?"))),
+                        escape(str(item.get("event_count", 0))),
+                        escape(str(item.get("unique_hooks", 0))),
+                        escape(str(item.get("coverage_block_count", 0))),
+                    )
+            return self._capture(table)
+        if kind == "compare":
+            lines = [
+                f"[cyan]Frida capture diff:[/cyan] {escape(str(payload.get('capture_a', '?')))} vs {escape(str(payload.get('capture_b', '?')))}",
+                f"  Only in A: {escape(str(payload.get('only_in_a') or []))}",
+                f"  Only in B: {escape(str(payload.get('only_in_b') or []))}",
+                f"  Count deltas: {len(payload.get('call_count_deltas') or [])}  Retval diffs: {len(payload.get('retval_diffs') or [])}",
+            ]
+            return self._capture("\n".join(lines))
+        if kind == "correlate":
+            anns = payload.get("annotations") or []
+            lines = [
+                f"[cyan]Frida -> Ghidra correlation:[/cyan] {escape(str(payload.get('capture_id', '?')))} "
+                f"(base={escape(str(payload.get('ghidra_image_base', '?')))})",
+                f"  Matched annotations: {payload.get('matched_annotations', len(anns))}  "
+                f"Applied comments: {payload.get('applied_comments', 0)}  "
+                f"Coverage blocks: {payload.get('coverage_block_count', 0)}",
+            ]
+            for ann in anns[:20]:
+                if isinstance(ann, dict):
+                    lines.append(f"  {escape(str(ann.get('static_addr')))} ({escape(str(ann.get('function') or '-'))}): {escape(str(ann.get('comment', '')))}")
+            return self._capture("\n".join(lines))
+        if kind == "dump_memory":
+            return self._capture(
+                f"[cyan]Frida memory dump:[/cyan] {escape(str(payload.get('address', '?')))} "
+                f"({payload.get('actual_size', 0)} bytes, sha256={escape(str(payload.get('sha256', '')))[:16]}...) -> {escape(str(payload.get('path', '?')))}"
+            )
+        return self._capture(Syntax(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+                                    "json", background_color="default", word_wrap=True))

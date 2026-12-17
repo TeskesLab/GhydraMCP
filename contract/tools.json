@@ -11,9 +11,9 @@
     "takes_instance": "the tool names a Ghidra instance through its port"
   },
   "counts": {
-    "tools": 171,
-    "namespaces": 42,
-    "with_formatter": 171,
+    "tools": 180,
+    "namespaces": 43,
+    "with_formatter": 180,
     "with_reserved_parameter": 0
   },
   "tools": [
@@ -638,6 +638,126 @@
         "ports",
         "target"
       ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_capture",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [
+        "capture_id",
+        "device",
+        "duration_sec",
+        "hooks_json",
+        "max_events",
+        "module_name",
+        "runtime_module_base",
+        "scenario",
+        "spawn",
+        "stalker_module",
+        "static_image_base",
+        "target"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_captures",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_compare",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [
+        "capture_a",
+        "capture_b"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_correlate",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [
+        "apply_comments",
+        "capture_id",
+        "port"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": true,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_dump_memory",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [
+        "address",
+        "device",
+        "output_path",
+        "size",
+        "target"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_modules",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [
+        "device",
+        "filter_pattern",
+        "target"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_processes",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [
+        "device",
+        "filter_pattern"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_script",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [
+        "device",
+        "duration_sec",
+        "script_source",
+        "spawn",
+        "target"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "frida_status",
+      "namespace": "frida",
+      "group": "frida",
+      "parameters": [],
       "reserved_parameters": [],
       "takes_instance": false,
       "has_formatter": true
