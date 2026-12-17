@@ -129,6 +129,13 @@ try:
     import idaapi, idautils, ida_funcs, ida_hexrays, ida_lines, ida_nalt
     idaapi.auto_wait()
     has_hexrays = bool(ida_hexrays.init_hexrays_plugin())
+    if has_hexrays and hasattr(ida_hexrays, "set_decompiler_timeout"):
+        try:
+            per_fn_ms = int(os.environ.get("GHYDRA_IDA_DECOMPILE_TIMEOUT_MS", "30000"))
+            if per_fn_ms > 0:
+                ida_hexrays.set_decompiler_timeout(per_fn_ms)
+        except Exception:
+            pass
     md5_hex = ""
     ida_base_hex = ""
     try:

@@ -510,6 +510,11 @@ def default_instances_dir() -> Path:
     override = os.environ.get(ENV_INSTANCES_DIR, "").strip()
     if override:
         return Path(os.path.expanduser(override))
+    idausr = os.environ.get("IDAUSR", "")
+    if idausr:
+        first_usr = next((part.strip() for part in idausr.split(os.pathsep) if part.strip()), "")
+        if first_usr:
+            return Path(os.path.expanduser(first_usr)) / "mcp" / "instances"
     if os.name == "nt":
         appdata = os.environ.get("APPDATA") or str(Path.home() / "AppData" / "Roaming")
         return Path(appdata) / "Hex-Rays" / "IDA Pro" / "mcp" / "instances"

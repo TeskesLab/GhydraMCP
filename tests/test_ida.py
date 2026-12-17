@@ -5296,6 +5296,39 @@ class IdaIdalibCacheTests(unittest.TestCase):
         source = inspect.getsource(ida_module)
         self.assertIn("allow_unrequested_base=True", source)
 
+    def test_idausr_multi_path_instance_discovery_and_override(self):
+        with tempfile.TemporaryDirectory() as d1, tempfile.TemporaryDirectory() as d2, tempfile.TemporaryDirectory() as ov:
+            multi = f"{os.pathsep} {d1} {os.pathsep}{d2}"
+            with mock.patch.dict(
+                os.environ,
+                {"GHYDRA_IDA_INSTANCES_DIR": "", "IDAUSR": multi},
+                clear=False,
+            ):
+                self.assertEqual(
+                    Path(d1) / "mcp" / "instances",
+                    ida_helper.default_instances_dir(),
+                )
+                self.assertEqual(
+                    os.path.join(d1, "mcp", "instances"),
+                    bridge._ida_instances_dir(),
+                )
+
+            with mock.patch.dict(
+                os.environ,
+                {"GHYDRA_IDA_INSTANCES_DIR": ov, "IDAUSR": multi},
+                clear=False,
+            ):
+                self.assertEqual(Path(ov), ida_helper.default_instances_dir())
+                self.assertEqual(ov, bridge._ida_instances_dir())
+
+    def test_idalib_script_sets_ida95_decompiler_timeout_safely(self):
+        from ghydra.core import ida_sync
+
+        script = ida_sync.IDALIB_EXPORT_SCRIPT
+        self.assertIn('hasattr(ida_hexrays, "set_decompiler_timeout")', script)
+        self.assertIn("GHYDRA_IDA_DECOMPILE_TIMEOUT_MS", script)
+        self.assertEqual(script, bridge._CORE_IDALIB_EXPORT_SCRIPT)
+
 
 if __name__ == "__main__":
     unittest.main()
