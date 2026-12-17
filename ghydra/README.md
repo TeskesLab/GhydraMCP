@@ -1,7 +1,7 @@
 # Ghydra Python Package (`ghydra`)
 
 ## Overview
-Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server, headless runner, evidence/session ledgers, triage, Kuna/x64dbg/IDA local drivers, and shared core logic.
+Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server, headless runner, evidence/session ledgers, triage, Kuna/x64dbg/IDA/Frida/micro-emulator local drivers, deep triage helpers, and shared core logic.
 
 ## Interface
 ### Child Contracts
@@ -14,7 +14,7 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 
 ### Local Module Interface
 <details>
-<summary>Expand local module interface (239 items)</summary>
+<summary>Expand local module interface (258 items)</summary>
 
 - __version__ = '3.4.0' and __all__ = ['__version__'] [ghydra/__init__.py:__version__]
 - Constants PAGE_LIMIT = 1000, MAX_PAGES = 20, ASSERTION_KINDS ('has_import', 'no_import', 'has_string', 'no_string', 'has_function', 'no_function', 'has_xref_to', 'reaches'), ERROR_BAD_FILE, ERROR_BAD_SPEC, ERROR_UNKNOWN_KIND [ghydra/assertions.py:ASSERTION_KINDS]
@@ -38,7 +38,7 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - Constants PAGE_LIMIT = 1000, MAX_PAGES = 20, PROGRAM_FIELDS = core_diff.PROGRAM_FIELDS [ghydra/diff.py:PROGRAM_FIELDS]
 - collect_snapshot(client, include_strings: bool = True), imports_page_names(page), diff_snapshots(a, b), to_text(report) [ghydra/diff.py:collect_snapshot]
 - STATUS_OK = "ok", STATUS_WARN = "warn", STATUS_FAIL = "fail" [ghydra/doctor.py:STATUS_OK], [ghydra/doctor.py:STATUS_WARN], [ghydra/doctor.py:STATUS_FAIL]
-- CHECK_ORDER = ("ghidra", "jdk", "extension", "config", "port", "project", "api", "kuna", "x64dbg", "ida") [ghydra/doctor.py:CHECK_ORDER]
+- CHECK_ORDER = ("ghidra", "jdk", "extension", "config", "port", "project", "api", "kuna", "x64dbg", "ida", "frida", "emu", "deep_triage") [ghydra/doctor.py:CHECK_ORDER]
 - @dataclass class Check(name: str, status: str, detail: str, hint: str = "") with .to_dict() [ghydra/doctor.py:Check]
 - @dataclass class Report(checks: List[Check]) with .add(check), properties .failures/.warnings/.ok, and .to_dict() [ghydra/doctor.py:Report]
 - check_ghidra(explicit: str = "") -> Check [ghydra/doctor.py:check_ghidra]
@@ -51,6 +51,9 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - check_kuna(config: GhidraConfig) -> Check [ghydra/doctor.py:check_kuna]
 - check_x64dbg(config: GhidraConfig) -> Check [ghydra/doctor.py:check_x64dbg]
 - check_ida(config: GhidraConfig) -> Check [ghydra/doctor.py:check_ida]
+- check_frida(config: GhidraConfig) -> Check [ghydra/doctor.py:check_frida]
+- check_emu(config: GhidraConfig) -> Check [ghydra/doctor.py:check_emu]
+- check_deep_triage(config: Optional[GhidraConfig] = None) -> Check [ghydra/doctor.py:check_deep_triage]
 - run_checks(config: Optional[GhidraConfig] = None, host: str = "127.0.0.1", port: int = 8192, ghidra_home: str = "", java_home: str = "", project_dir: str = "") -> Report [ghydra/doctor.py:run_checks]
 - render_text(report: Report) -> str [ghydra/doctor.py:render_text]
 - KINDS = ("function", "string", "xref", "data", "note", "vulnerability", "custom") [ghydra/evidence.py:KINDS]
@@ -255,6 +258,12 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - Config & discovery functions: read_plugin_config(install: str) -> Dict[str, Any], resolve_config(section: Optional[dict] = None) -> Dict[str, Any], candidate_ports(port: int) -> tuple, discover(section: Optional[dict] = None, timeout: Optional[float] = None) -> Optional[Dict[str, Any]], candidate_installs() -> List[str], find_plugin_config(install: str = '') -> Dict[str, Any] [ghydra/x64dbg.py:read_plugin_config], [ghydra/x64dbg.py:resolve_config], [ghydra/x64dbg.py:candidate_ports], [ghydra/x64dbg.py:discover], [ghydra/x64dbg.py:candidate_installs], [ghydra/x64dbg.py:find_plugin_config]
 - Address, module & type helpers: restore_types(schema: Optional[dict], arguments: Optional[dict]) -> dict, parse_int(value: Any) -> Optional[int], normalize_path(path: str) -> str, parse_modules(text: str) -> List[Dict[str, Any]], path_name(path: str) -> str, find_module(modules: List[Dict[str, Any]], binary_path: str) -> Optional[Dict[str, Any]], to_runtime(static_addr: int, image_base: int, module_base: int) -> int, to_static(runtime_addr: int, image_base: int, module_base: int) -> int [ghydra/x64dbg.py:restore_types], [ghydra/x64dbg.py:parse_int], [ghydra/x64dbg.py:normalize_path], [ghydra/x64dbg.py:parse_modules], [ghydra/x64dbg.py:path_name], [ghydra/x64dbg.py:find_module], [ghydra/x64dbg.py:to_runtime], [ghydra/x64dbg.py:to_static]
 - Snapshot & annotation functions: collect_snapshot(client: Client, instruction_count: int = 16) -> Dict[str, Any], render_snapshot(snapshot: Dict[str, Any], title: str = 'x64dbg session') -> str, load_annotations(path: str) -> Dict[str, Any], apply_annotations(client: Client, annotations: Dict[str, Any], mode: str = 'Comment', bookmarks: bool = False, limit: int = 0, passes: int = 2) -> Dict[str, Any] [ghydra/x64dbg.py:collect_snapshot], [ghydra/x64dbg.py:render_snapshot], [ghydra/x64dbg.py:load_annotations], [ghydra/x64dbg.py:apply_annotations]
+- class FridaError(Exception) with .code and .hint [ghydra/frida.py:FridaError]
+- Frida runtime & capture helpers: resolve_config(section=None), require_enabled(settings), check_frida_available(), get_device(settings, device_override=''), list_processes(...), list_modules(...), capture_scenario(...), load_capture(capture_id), list_captures(), compare_captures(capture_a, capture_b), correlate_to_ghidra(...), dump_memory(...), run_custom_script(...) [ghydra/frida.py:resolve_config], [ghydra/frida.py:require_enabled], [ghydra/frida.py:check_frida_available], [ghydra/frida.py:capture_scenario], [ghydra/frida.py:compare_captures], [ghydra/frida.py:correlate_to_ghidra], [ghydra/frida.py:dump_memory], [ghydra/frida.py:run_custom_script]
+- class EmuError(Exception) with .code and .hint [ghydra/emu.py:EmuError]
+- Micro-emulator sandbox helpers: resolve_config(section=None), require_enabled(settings), check_emu_available(), emulate_bytes(...), emulate_ghidra_function(...), trace_ghidra_values(...) [ghydra/emu.py:resolve_config], [ghydra/emu.py:require_enabled], [ghydra/emu.py:check_emu_available], [ghydra/emu.py:emulate_bytes], [ghydra/emu.py:emulate_ghidra_function], [ghydra/emu.py:trace_ghidra_values]
+- class DeepTriageError(Exception) with .code and .hint; error codes TRIAGE_NO_FILE, TRIAGE_UNREADABLE, TRIAGE_TOOL_MISSING, TRIAGE_TIMEOUT, TRIAGE_UNSAFE_PATH, TRIAGE_ERROR [ghydra/deep_triage.py:DeepTriageError], [ghydra/deep_triage.py:TRIAGE_TOOL_MISSING], [ghydra/deep_triage.py:TRIAGE_UNSAFE_PATH]
+- Deep triage helpers: check_backends() -> Dict[str, Any], inspect_layout(binary_path), scan_capa(binary_path, ...), scan_floss(binary_path, ...), extract_artifact(artifact_path, ...) [ghydra/deep_triage.py:check_backends], [ghydra/deep_triage.py:inspect_layout], [ghydra/deep_triage.py:scan_capa], [ghydra/deep_triage.py:scan_floss], [ghydra/deep_triage.py:extract_artifact]
 
 </details>
 

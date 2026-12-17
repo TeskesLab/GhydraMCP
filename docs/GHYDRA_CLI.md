@@ -26,6 +26,9 @@ A command-line interface for GhydraMCP that provides access to Ghidra's reverse 
   - [Raw Image Commands](#raw-image-commands)
   - [Kuna Commands](#kuna-commands)
   - [IDA Pro Commands](#ida-pro-commands)
+  - [Frida (`ghydra frida`)](#frida-ghydra-frida)
+  - [Micro-Emulator (`ghydra emu`)](#micro-emulator-ghydra-emu)
+  - [Deep Triage (`ghydra triage`)](#deep-triage-ghydra-triage)
 - [x64dbg Commands](#x64dbg-commands)
   - [Doctor, Inspect, Evidence and Session Commands](#doctor-inspect-evidence-and-session-commands)
 - [The other command groups](#the-other-command-groups)
@@ -704,6 +707,45 @@ ghydra ida sync --direction ida-to-ghidra --with-signatures --apply
 ghydra ida export --backend idalib --idb ./sample.i64
 ghydra ida exports
 ```
+
+### Frida (`ghydra frida`)
+
+Opt-in dynamic instrumentation, Stalker coverage, API hook scenarios, behavioral diffs, and memory dumps (`GHYDRA_FRIDA=1` or `{"frida": {"enabled": true}}`):
+
+| Command | What it does |
+| --- | --- |
+| `ghydra frida status` | Report `frida` package availability and opt-in gate status |
+| `ghydra frida processes` | List running processes visible to Frida |
+| `ghydra frida modules` | List loaded modules in a live PID/process |
+| `ghydra frida capture` | Attach/spawn and capture hooked API calls and Stalker blocks |
+| `ghydra frida captures` | List saved capture artifacts on disk |
+| `ghydra frida compare` | Diff two saved Frida captures for changed blocks and APIs |
+| `ghydra frida correlate` | Map captured runtime addresses back into the open Ghidra program |
+| `ghydra frida dump-memory` | Dump readable process memory ranges to a capture directory |
+| `ghydra frida script` | Execute a custom Frida JS agent script and collect JSON events |
+
+### Micro-Emulator (`ghydra emu`)
+
+Opt-in Unicorn CPU micro-emulator sandbox (`GHYDRA_EMU=1` or `{"emu": {"enabled": true}}`):
+
+| Command | What it does |
+| --- | --- |
+| `ghydra emu status` | Report Unicorn/Capstone availability and supported architectures |
+| `ghydra emu run` | Emulate raw hex machine code with initial registers and memory recovery |
+| `ghydra emu function` | Fetch bytes/architecture from a Ghidra function and emulate it locally |
+| `ghydra emu trace-values` | Step through a Ghidra function slice and record watched register evolution |
+
+### Deep Triage (`ghydra triage`)
+
+Standalone local binary layout inspection, capability detection, string deobfuscation, and safe firmware extraction:
+
+| Command | What it does |
+| --- | --- |
+| `ghydra triage status` | Check optional `lief`, `capa`, `floss`, `unblob`, and `binwalk` backends |
+| `ghydra triage layout` | Inspect ELF/PE/Mach-O/DEX headers, sections, libraries, and mitigations |
+| `ghydra triage capa` | Run Mandiant `capa -j` and normalize capabilities & ATT&CK tactics |
+| `ghydra triage floss` | Run FLARE `floss -j` and surface decoded, stack, tight, and static strings |
+| `ghydra triage extract` | Extract firmware/containers via `unblob`/`binwalk` skipping symlinks and traversals |
 
 ## x64dbg Commands
 

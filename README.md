@@ -22,10 +22,13 @@ headless runs expose the same API without a window.
 
 Optional local integrations connect the
 [x64dbg MCP server](https://github.com/duty1g/x64dbg-mcp-server),
-[ida-pro-mcp](https://github.com/mrexodia/ida-pro-mcp), and
-[Kuna](https://github.com/Noelo-Lab/kuna). The bridge exposes
-**171 tools in 42 namespaces**, grouped into workflow profiles; see the
-[generated catalogue](docs/GHYDRA_TOOLS.md), not a second list here.
+[ida-pro-mcp](https://github.com/mrexodia/ida-pro-mcp),
+[Kuna](https://github.com/Noelo-Lab/kuna),
+[Frida](docs/GHYDRA_FRIDA.md), [Unicorn micro-emulation](docs/GHYDRA_EMU.md), and
+[deep binary triage & firmware extraction](docs/GHYDRA_TRIAGE.md) (LIEF, capa,
+FLOSS, unblob/binwalk). The bridge exposes **189 tools in 45 namespaces**, grouped
+into workflow profiles; see the [generated catalogue](docs/GHYDRA_TOOLS.md), not
+a second list here.
 
 **Prefer the CLI** for terminal, scripting, and shell-capable assistants. The
 MCP bridge is being deprecated as the recommended integration path, but remains
@@ -119,6 +122,7 @@ addressable MCP resources. Tool output defaults to text; use
 | [Headless](docs/GHYDRA_HEADLESS.md) · [BSim](docs/GHYDRA_BSIM.md) | Runs, reports, and signature comparisons |
 | [Remote connections](docs/GHYDRA_CONNECTIONS.md) · [Shared repositories](docs/GHYDRA_REPOSITORIES.md) | Isolated credentials and native Ghidra Server access |
 | [Kuna](docs/GHYDRA_KUNA.md) · [x64dbg](docs/GHYDRA_X64DBG.md) · [IDA Pro](docs/GHYDRA_IDA.md) | Optional decompiler, debugger, and IDA Pro integrations |
+| [Frida](docs/GHYDRA_FRIDA.md) · [Emu](docs/GHYDRA_EMU.md) · [Deep Triage](docs/GHYDRA_TRIAGE.md) | Dynamic instrumentation, CPU micro-emulation, and firmware/capa/FLOSS triage |
 | [Troubleshooting](docs/GHYDRA_TROUBLESHOOTING.md) · [Error codes](docs/GHYDRA_ERRORS.md) | Failures and remedies |
 
 ### API reference

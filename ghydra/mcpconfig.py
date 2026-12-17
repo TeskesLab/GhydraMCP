@@ -36,7 +36,8 @@ from . import x64dbg as debugger
 #: that is added to the bridge and not here fails the build instead of producing a
 #: configuration that silently drops tools.
 TOOL_GROUPS = ("core", "functions", "data", "types", "scripts", "headless",
-               "kuna", "x64dbg", "ida", "runbook", "fleet")
+               "kuna", "x64dbg", "ida", "frida", "emu", "triage",
+               "runbook", "fleet")
 
 #: The bridge, next to the package.
 BRIDGE_NAME = "bridge_mcp_hydra.py"

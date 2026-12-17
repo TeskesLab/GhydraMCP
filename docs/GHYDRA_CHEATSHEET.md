@@ -36,7 +36,7 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 
 ## Every command
 
-`198` commands in `46` groups.
+`216` commands in `49` groups.
 
 | Command | What it does |
 | --- | --- |
@@ -90,6 +90,10 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 | `ghydra datatypes list` | List data types defined in the program. |
 | `ghydra datatypes search` | Search for data types by name. |
 | `ghydra doctor` | Check that everything is in place, and say what is not. |
+| `ghydra emu function` | Pull bytes & arch for ADDRESS from Ghidra and emulate inside Unicorn. |
+| `ghydra emu run` | Emulate a raw hex machine-code slice in an isolated Unicorn VM. |
+| `ghydra emu status` | Show micro-emulator configuration and installed Unicorn/Qiling/Capstone engines. |
+| `ghydra emu trace-values` | Trace step-by-step register values across a Ghidra function slice. |
 | `ghydra evidence add` | Record a finding, and give it an ID. |
 | `ghydra evidence export` | Export the ledger as a bundle. |
 | `ghydra evidence ledgers` | Every ledger that exists. |
@@ -99,6 +103,15 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 | `ghydra fleet has-string` | Which of the fleet's binaries contain this string. |
 | `ghydra fleet overview` | What each instance has open, merged by file. |
 | `ghydra fleet xrefs-to` | How many references to this name each binary has. |
+| `ghydra frida capture` | Capture dynamic calls and optional Stalker coverage into ~/.ghydra/frida/captures/. |
+| `ghydra frida captures` | List saved Frida scenario captures. |
+| `ghydra frida compare` | Diff two saved Frida captures (calls, return values, args, coverage). |
+| `ghydra frida correlate` | Correlate a saved capture with the active Ghidra program and optionally annotate. |
+| `ghydra frida dump-memory` | Dump live process memory bytes at ADDRESS from TARGET. |
+| `ghydra frida modules` | List loaded modules and ASLR base addresses for TARGET (PID or process name). |
+| `ghydra frida processes` | List processes on a Frida device. |
+| `ghydra frida script` | Run an arbitrary Frida script when allow_custom_script is opted in. |
+| `ghydra frida status` | Show Frida configuration and Python bindings availability. |
 | `ghydra functions analyze` | Everything about one function, in one call. |
 | `ghydra functions create` | Create a new function at specified address. |
 | `ghydra functions decompile` | Decompile a function to C pseudocode. |
@@ -218,6 +231,11 @@ them, and [GHYDRA_RECIPES.md](GHYDRA_RECIPES.md) for the jobs that combine them.
 | `ghydra target describe` | Show the target as both sides see it, and whether they may be correlated. |
 | `ghydra target locate` | Find a function's static address by name or by address. |
 | `ghydra target run-to` | Run the debuggee to a function, and report the registers at the stop. |
+| `ghydra triage capa` | Run Mandiant capa (-j) on a binary and summarize capabilities and ATT&CK tactics. |
+| `ghydra triage extract` | Safely extract firmware/containers with unblob or binwalk and list discovered executables. |
+| `ghydra triage floss` | Run FLARE FLOSS (-j) to extract decoded, stack, tight, and static strings. |
+| `ghydra triage layout` | Inspect executable layout, sections, imports, and security mitigations. |
+| `ghydra triage status` | Show availability of LIEF, capa, FLOSS, unblob, and binwalk. |
 | `ghydra twin build` | Take a snapshot of the instance's program. |
 | `ghydra twin diff` | What changed between two snapshots, with the shared comparison. |
 | `ghydra twin query` | Answer a question from a snapshot, with no Ghidra running. |

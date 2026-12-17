@@ -1,11 +1,11 @@
 # Ghydra Core (`ghydra/core`)
 
 ## Overview
-Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py`) covering analysis, BSim comparison, evidence, fleet, missions, runbooks, taint, tasks, and telemetry.
+Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py`) covering analysis, BSim comparison, evidence, fleet, missions, runbooks, taint, tasks, telemetry, Frida tracing/diffing, micro-emulator validation/decoding, and deep triage normalization.
 
 ## Interface
 <details>
-<summary>Expand interface (77 items)</summary>
+<summary>Expand interface (95 items)</summary>
 
 - [ghydra/core/bsim_compare.py:BSimComparisonError] Exception (ValueError subclass) with `.code` (default 'BSIM_COMPARISON_INVALID')
 - [ghydra/core/bsim_compare.py:compare_match] compare_match(selection, target, reference) -> Dict[str, Any] non-mutating BSim comparison report
@@ -84,6 +84,25 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/telemetry.py:filter_recent] filter_recent(entries: List[Dict[str, Any]], days: int, now: Optional[float] = None) -> List[Dict[str, Any]]
 - [ghydra/core/telemetry.py:recommendations] recommendations(entries: List[Dict[str, Any]]) -> List[str]
 - [ghydra/core/telemetry.py:summarize] summarize(entries: List[Dict[str, Any]], days: int = 7, path: str = "") -> Dict[str, Any]
+- [ghydra/core/frida_trace.py:MAX_CAPTURE_EVENTS] Constants MAX_CAPTURE_EVENTS (5000), MAX_HOOKS (64), MAX_DURATION_SEC (120.0), VALID_ARG_TYPES
+- [ghydra/core/frida_trace.py:validate_capture_id] validate_capture_id(capture_id: str) -> str, capture_digest(target: str, scenario: str = '') -> str, parse_frida_ea(value: Any) -> Optional[int]
+- [ghydra/core/frida_trace.py:normalize_hook_specs] normalize_hook_specs(...) -> List[Dict[str, Any]]
+- [ghydra/core/frida_trace.py:build_capture_agent_js] build_capture_agent_js(...) -> str generating instrumented Frida hook/Stalker JS agent
+- [ghydra/core/frida_trace.py:summarize_capture] summarize_capture(capture: Dict[str, Any]) -> Dict[str, Any]
+- [ghydra/core/frida_trace.py:compare_process_captures] compare_process_captures(capture_a, capture_b) -> Dict[str, Any]
+- [ghydra/core/frida_trace.py:correlate_capture_with_static] correlate_capture_with_static(...) -> Dict[str, Any]
+- [ghydra/core/emu_core.py:MAX_EMU_STEPS] Constants MAX_EMU_STEPS (100_000), MAX_EMU_TIMEOUT_SEC (10.0), MAX_EMU_CODE_BYTES (1_048_576), SUPPORTED_ARCHS
+- [ghydra/core/emu_core.py:parse_emu_ea] parse_emu_ea(value: Any) -> Optional[int]
+- [ghydra/core/emu_core.py:normalize_arch] normalize_arch(raw_arch: str) -> Dict[str, Any]
+- [ghydra/core/emu_core.py:calling_convention_for] calling_convention_for(arch: str, os_hint: str = '') -> Dict[str, Any]
+- [ghydra/core/emu_core.py:validate_emu_request] validate_emu_request(...) -> Dict[str, Any]
+- [ghydra/core/emu_core.py:extract_readable_strings] extract_readable_strings(...) -> List[Dict[str, Any]]
+- [ghydra/core/emu_core.py:summarize_emu_result] summarize_emu_result(result: Dict[str, Any]) -> Dict[str, Any]
+- [ghydra/core/deep_triage.py:MAX_TRIAGE_ITEMS] Constants MAX_TRIAGE_ITEMS (500), MAX_EXTRACT_FILES (2000), DEFAULT_TRIAGE_TIMEOUT (120.0), MAX_TRIAGE_TIMEOUT (600.0)
+- [ghydra/core/deep_triage.py:is_safe_relative_entry] is_safe_relative_entry(rel: Any) -> bool and sniff_executable_format(head_bytes: bytes) -> str
+- [ghydra/core/deep_triage.py:parse_basic_binary_header] parse_basic_binary_header(head_bytes: bytes, file_size: int = 0) -> Dict[str, Any] and normalize_lief_layout(raw: Dict[str, Any]) -> Dict[str, Any]
+- [ghydra/core/deep_triage.py:normalize_capa_report] normalize_capa_report(raw: Any, *, max_items: int = 200) -> Dict[str, Any] and normalize_floss_report(raw: Any, *, max_strings: int = 500) -> Dict[str, Any]
+- [ghydra/core/deep_triage.py:classify_extracted_tree] classify_extracted_tree(entries: List[Dict[str, Any]], *, max_files: int = 2000) -> Dict[str, Any]
 
 </details>
 

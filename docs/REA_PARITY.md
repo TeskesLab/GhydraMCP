@@ -21,16 +21,16 @@ pull request — they are marked as such where they appear.
 
 | Area | REA | GhidraMCP | Gap |
 | --- | --- | --- | --- |
-| Native reverse engineering | `procedure_*`, `read_bytes`, `xrefs`, `address_*` (about 40 tools) | `functions_*`, `data_*`, `xrefs_*`, `symbols_*`, `segments_*`, `memory_*`, `comments_*` | covered |
+| Native reverse engineering | `procedure_*`, `read_bytes`, `xrefs`, `address_*`, `trace_native_values` (about 40 tools) | `functions_*`, `data_*`, `xrefs_*`, `symbols_*`, `segments_*`, `memory_*`, `comments_*`, `emu_run`, `emu_function`, `emu_trace_values` | **closed** (including concrete slice value tracing via Unicorn) |
 | Composed workflows | `get_call_graph`, `batch_decompile`, `analyze_function`, `trace_call_path`, `binary_overview`, `find_xrefs_to_name` | `analysis_get_callgraph`, `analysis_get_dataflow`, `analysis_run`, `functions_decompile`, `functions_get_cfg`, `functions_batch_decompile`, `analysis_trace_call_path`, `xrefs_find_by_name`, `functions_analyze`, `programs_overview`, `analysis_callers`, `analysis_callees` | **closed** (the four gaps below) |
 | Apple | `inspect_macho`, `inspect_plist`, `decode_interface_builder`, `inspect_keyed_archive`, `inspect_asset_catalog`, `trace_dylib_resolution`, `get_objc_classes`, `analyze_swift_types`, `demangle_swift` | the format identification is not in this pull request | Ghidra reads these; the REA adds dedicated engines |
 | Managed (.NET) | `inspect_managed_artifact`, `inspect_managed_members`, `compare_managed_members`, `import_managed_reconstruction` | — | out of scope for a Ghidra plugin |
 | Android | `inspect_android_package`, `search_android_classes`, `inspect_android_class`, `inspect_android_method`, `trace_android_references` | — | out of scope |
-| Artifacts and firmware | `inspect_binary_layout`, `inspect_artifact`, `extract_artifact`, `inspect_evm_interface`, `inspect_recorded_crash`, `inspect_firmware_regions`, `extract_firmware` | — | identification lands separately; deep parsers not |
+| Artifacts and firmware | `inspect_binary_layout`, `inspect_artifact`, `extract_artifact`, `inspect_evm_interface`, `inspect_recorded_crash`, `inspect_firmware_regions`, `extract_firmware` | `inspect_target`, `triage_status`, `triage_layout`, `triage_capa`, `triage_floss`, `triage_extract` | **closed** (LIEF/builtin layout, capa, FLOSS, safe unblob/binwalk extraction) |
 | Web, Electron, JavaScript | about 30 tools | — | out of scope |
-| Evidence | `export_evidence_bundle`, `get_evidence_bundle`, `list_unknowns`, `record_unknown`, `verify_unknown_resolution` | the evidence ledger is not in this pull request | covered elsewhere, under another name |
-| Sessions | `open_binary`, `close_binary`, `binary_session`, `get_navigation_context`, `inspect_address_context` | `ui_get_current_address`, `inspect_address` | **closed** (`inspect_address_context`) |
-| Process capture | `capture_process_scenario`, `compare_process_captures` | — | the x64dbg integration is the neighbour of this |
+| Evidence | `export_evidence_bundle`, `get_evidence_bundle`, `list_unknowns`, `record_unknown`, `verify_unknown_resolution` | `evidence_add`, `evidence_list`, `evidence_export`, `mission_*` | **closed** under GhydraMCP evidence/mission workflow |
+| Sessions | `open_binary`, `close_binary`, `binary_session`, `get_navigation_context`, `inspect_address_context` | `ui_get_current_address`, `inspect_address`, `session_*` | **closed** (`inspect_address_context`) |
+| Process capture | `capture_process_scenario`, `compare_process_captures`, `correlate_static_and_runtime` | `frida_capture`, `frida_captures`, `frida_compare`, `frida_correlate`, `frida_dump_memory`, `frida_script`, `x64dbg_*` | **closed** (Frida scenario capture, Stalker diff, memory dump, Ghidra correlation + x64dbg) |
 
 ## The gaps that are worth closing
 
@@ -81,6 +81,14 @@ the other two surfaces; the other two are compositions of what was already there
 | `procedure_callees` | `analysis_callees` | `ghydra analysis callees ADDR` | `GET /analysis/callees/{address}` |
 | `analyze_function` | `functions_analyze` | `ghydra functions analyze --address ADDR` | the function, its decompilation, its callers, its callees and its references |
 | `binary_overview` | `programs_overview` | `ghydra analysis overview` | the program, its segments, its counts and its imports |
+
+## Local 3-pillar expansion (Frida, Micro-Emulator, Deep Triage)
+
+Three optional local engines close the remaining native, dynamic-capture, and artifact-extraction gaps from the REA comparison without modifying the Ghidra REST API (`API_VERSION` remains `3000`) or adding mandatory runtime dependencies:
+
+1. **Dynamic instrumentation & scenario capture (`frida_*` / `ghydra frida ...`, opt-in via `GHYDRA_FRIDA=1`)** — answers `capture_process_scenario`, `compare_process_captures`, and `correlate_static_and_runtime` across live processes via Frida hooks, Stalker basic-block coverage, behavioral diffs, memory range dumps, and module-base Ghidra correlation. See [GHYDRA_FRIDA.md](GHYDRA_FRIDA.md).
+2. **CPU micro-emulator sandbox (`emu_*` / `ghydra emu ...`, opt-in via `GHYDRA_EMU=1`)** — answers `trace_native_values` via Unicorn-backed emulation of raw shellcode or Ghidra function slices with watched register evolution, dirty memory recovery, indirect call targets, and ASCII/UTF-16LE string recovery. See [GHYDRA_EMU.md](GHYDRA_EMU.md).
+3. **Deep binary layout & firmware extraction (`triage_*` / `ghydra triage ...`)** — answers `inspect_binary_layout`, `inspect_artifact`, `extract_artifact`, and `extract_firmware` via LIEF (with built-in ELF/PE/Mach-O/DEX header fallback), Mandiant `capa -j`, FLARE `floss -j`, and symlink/traversal-safe `unblob`/`binwalk` unpacking. See [GHYDRA_TRIAGE.md](GHYDRA_TRIAGE.md).
 
 ### What is still not covered, and why
 
