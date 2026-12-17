@@ -1059,6 +1059,7 @@ def export_session_matches(
     *,
     idb_path: str = "",
     image_base: Any = None,
+    allow_unrequested_base: bool = False,
 ) -> bool:
     """Return True when a cached export belongs to the same IDB and image base.
 
@@ -1078,6 +1079,8 @@ def export_session_matches(
             return False
     want_has_base = want_ea is not None or (want_space is not None)
     rec_has_base = rec_ea is not None or (rec_space is not None)
+    if not want_has_base and allow_unrequested_base:
+        return True
     if want_has_base or rec_has_base:
         if want_ea != rec_ea:
             return False

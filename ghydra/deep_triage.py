@@ -88,6 +88,27 @@ def check_backends() -> Dict[str, Any]:
     }
 
 
+def _lief_endianness(binary_path: str, fmt_name: str) -> str:
+    """The byte order recorded in the image's own magic, or ``unknown`` — never a guess."""
+    fmt = str(fmt_name or "").lower()
+    if fmt == "pe":
+        return "little"
+    try:
+        with open(binary_path, "rb") as handle:
+            head = handle.read(8)
+    except OSError:
+        return "unknown"
+    if len(head) < 6:
+        return "unknown"
+    if head[:4] == b"\x7fELF":
+        return {1: "little", 2: "big"}.get(head[5], "unknown")
+    if head[:4] in (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf"):
+        return "big"
+    if head[:4] in (b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe"):
+        return "little"
+    return "unknown"
+
+
 def _extract_lief_raw(binary_path: str) -> Optional[Dict[str, Any]]:
     if importlib.util.find_spec("lief") is None:
         return None
@@ -112,7 +133,7 @@ def _extract_lief_raw(binary_path: str) -> Optional[Dict[str, Any]]:
     header = getattr(parsed, "header", None)
     arch = "unknown"
     bits = 64 if getattr(header, "is_64", False) else 32
-    endian = "little"
+    endian = _lief_endianness(binary_path, fmt_name)
     entry = getattr(parsed, "entrypoint", 0) or 0
     image_base = getattr(parsed, "imagebase", 0) or 0
     libraries = [str(lib) for lib in (getattr(parsed, "libraries", []) or [])]
@@ -240,7 +261,7 @@ def scan_capa(
     args.append(target)
 
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+        proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
     except subprocess.TimeoutExpired as exc:
         raise DeepTriageError(
             TRIAGE_TIMEOUT,
@@ -281,7 +302,7 @@ def scan_floss(
     args = cmd + ["-j", "-n", str(max(2, int(min_len))), target]
 
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+        proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
     except subprocess.TimeoutExpired as exc:
         raise DeepTriageError(
             TRIAGE_TIMEOUT,
@@ -308,11 +329,20 @@ def scan_floss(
     return result
 
 
+def _snapshot_files(root: str) -> set[str]:
+    """Relative paths of the regular files under *root*, for a before/after snapshot."""
+    found: set[str] = set()
+    for cur, _dirs, files in os.walk(root, followlinks=False):
+        for fname in files:
+            found.add(os.path.relpath(os.path.join(cur, fname), root).replace("\\", "/"))
+    return found
+
+
 def _resolve_safe_output_dir(artifact_path: str, output_dir: str) -> str:
     raw = str(output_dir or "").strip()
     if not raw:
         digest = _core.extract_digest(artifact_path)
-        dest = os.path.join(tempfile.gettempdir(), f"ghydra-extract-{digest}")
+        dest = tempfile.mkdtemp(prefix=f"ghydra-extract-{digest}-")
     else:
         expanded = os.path.abspath(os.path.expanduser(raw))
         if os.path.islink(expanded):
@@ -378,13 +408,14 @@ def extract_artifact(
             )
 
     dest = _resolve_safe_output_dir(target, output_dir)
+    before = _snapshot_files(dest)
     if chosen == "unblob":
         args = [unblob_bin, "-e", dest, "-d", str(depth), target]
     else:
         args = [binwalk_bin, "-e", "-M", "-d", str(depth), "-C", dest, target]
 
     try:
-        proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+        proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
     except subprocess.TimeoutExpired as exc:
         raise DeepTriageError(
             TRIAGE_TIMEOUT,
@@ -393,7 +424,8 @@ def extract_artifact(
     except OSError as exc:
         raise DeepTriageError(TRIAGE_ERROR, f"Failed to execute {chosen}: {exc}") from exc
 
-    if proc.returncode != 0 and not os.listdir(dest):
+    produced = _snapshot_files(dest) - before
+    if proc.returncode != 0 and not produced:
         stderr_tail = (proc.stderr or proc.stdout or "").strip()[-400:]
         raise DeepTriageError(
             TRIAGE_ERROR,
@@ -419,6 +451,8 @@ def extract_artifact(
         for fname in files:
             full = os.path.join(root, fname)
             rel = os.path.relpath(full, dest).replace("\\", "/")
+            if rel not in produced:
+                continue
             if os.path.islink(full):
                 entries.append({"path": rel, "is_symlink": True})
                 continue

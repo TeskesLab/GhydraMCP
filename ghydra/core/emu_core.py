@@ -14,6 +14,8 @@ MAX_EMU_STEPS = 100_000
 MAX_EMU_TIMEOUT_SEC = 10.0
 MAX_EMU_CODE_BYTES = 1_048_576
 MAX_EMU_MEM_REGIONS = 32
+MAX_EMU_ARG_BYTES = 1_048_576
+MAX_EMU_TOTAL_MAPPED = 16 * 1024 * 1024
 DEFAULT_STACK_ADDR = 0x7FFF_0000
 DEFAULT_STACK_SIZE = 0x10000
 DEFAULT_HEAP_ADDR = 0x2000_0000
@@ -135,6 +137,26 @@ def calling_convention_for(arch: str, os_hint: str = "") -> Dict[str, Any]:
     if canon in ("mips32", "mips64"):
         return {"arg_regs": ["a0", "a1", "a2", "a3"], "ret_reg": "v0", "sp_reg": "sp", "pc_reg": "pc", "lr_reg": "ra", "stack_args": True}
     return {"arg_regs": ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"], "ret_reg": "a0", "sp_reg": "sp", "pc_reg": "pc", "lr_reg": "ra", "stack_args": False}
+
+
+def stack_arg_offset(slot: int, cc: Dict[str, Any], arch: str, ptr_size: int) -> int:
+    """Byte offset from the stack pointer for the *slot*-th spilled argument.
+
+    A link-register ABI keeps the return address in ``lr``/``ra``, so the first
+    spilled argument sits at ``sp`` itself. A stack-return-address ABI (x86/x64)
+    has already pushed the sentinel there, so the arguments start one pointer on.
+    """
+    link_register = bool((cc or {}).get("lr_reg")) and str(arch or "") in (
+        "arm",
+        "arm_thumb",
+        "arm64",
+        "mips32",
+        "mips64",
+        "riscv32",
+        "riscv64",
+    )
+    base = 0 if link_register else ptr_size
+    return base + max(0, int(slot)) * ptr_size
 
 
 def _decode_hex_blob(raw_hex: Any, *, field: str = "code_hex", allow_empty: bool = False) -> bytes:
@@ -264,6 +286,57 @@ def validate_emu_request(
         if len(raw_args) > 12:
             raise ValueError("Too many function arguments (max 12).")
         parsed_args = list(raw_args)
+
+    estimated_mapped = len(code_bytes) + sum(len(region['bytes']) for region in parsed_writes)
+    for idx, arg in enumerate(parsed_args):
+        if isinstance(arg, dict):
+            out_len = arg.get("out_len")
+            if out_len is not None and not isinstance(out_len, bool):
+                try:
+                    out_len_val = int(out_len)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(
+                        f"args[{idx}].out_len is not an integer: {out_len!r}."
+                    ) from exc
+                if out_len_val < 1 or out_len_val > MAX_EMU_ARG_BYTES:
+                    raise ValueError(
+                        f"args[{idx}].out_len {out_len_val} exceeds the emulator argument bound "
+                        f"(1..{MAX_EMU_ARG_BYTES})."
+                    )
+            raw_blob = arg.get("bytes") if arg.get("bytes") is not None else arg.get("data_hex")
+            if isinstance(raw_blob, str):
+                blob_len = len(raw_blob.strip()) // 2
+                if blob_len > MAX_EMU_ARG_BYTES:
+                    raise ValueError(
+                        f"args[{idx}] bytes exceed the emulator argument bound ({MAX_EMU_ARG_BYTES} bytes)."
+                    )
+                estimated_mapped += max(blob_len, 0x100)
+            elif isinstance(raw_blob, (bytes, bytearray)):
+                if len(raw_blob) > MAX_EMU_ARG_BYTES:
+                    raise ValueError(
+                        f"args[{idx}] bytes exceed the emulator argument bound ({MAX_EMU_ARG_BYTES} bytes)."
+                    )
+                estimated_mapped += max(len(raw_blob), 0x100)
+            text_val = arg.get("text")
+            if isinstance(text_val, str):
+                if len(text_val.encode("utf-8")) > MAX_EMU_ARG_BYTES:
+                    raise ValueError(
+                        f"args[{idx}] text exceeds the emulator argument bound ({MAX_EMU_ARG_BYTES} bytes)."
+                    )
+                estimated_mapped += max(len(text_val.encode("utf-8")) + 1, 0x100)
+            estimated_mapped += max(0x1000, -(-max(1, int(out_len or 0)) // 0x1000) * 0x1000)
+        elif isinstance(arg, str):
+            text_len = len(arg.encode("utf-8")) + 1
+            if text_len > MAX_EMU_ARG_BYTES:
+                raise ValueError(
+                    f"args[{idx}] text exceeds the emulator argument bound ({MAX_EMU_ARG_BYTES} bytes)."
+                )
+            estimated_mapped += max(text_len, 0x100)
+    if estimated_mapped > MAX_EMU_TOTAL_MAPPED:
+        raise ValueError(
+            f"Request needs {estimated_mapped} mapped bytes, which exceeds the emulator mapped-byte budget "
+            f"({MAX_EMU_TOTAL_MAPPED})."
+        )
 
     return {
         "arch": arch_info,

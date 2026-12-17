@@ -580,7 +580,7 @@ def dump_memory(
     try:
         session = dev.attach(_resolve_target_for_frida(target))
         script = session.create_script(
-            "'use strict'; rpc.exports = { dump: function (a, n) { return Memory.readByteArray(ptr(a), n); } };"
+            "'use strict'; rpc.exports = { dump: function (a, n) { return ptr(a).readByteArray(n); } };"
         )
         script.load()
         res = script.exports_sync.dump(hex(ea), nbytes)

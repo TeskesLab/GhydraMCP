@@ -13,8 +13,11 @@ import unittest
 from unittest import mock
 
 _ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-if _ROOT not in sys.path:
-    sys.path.insert(0, _ROOT)
+# The repository copy must win over an installed one: the suite asserts on
+# the bridge that ships with this checkout, not on a stale site-packages copy.
+while _ROOT in sys.path:
+    sys.path.remove(_ROOT)
+sys.path.insert(0, _ROOT)
 
 from click.testing import CliRunner
 
@@ -269,6 +272,128 @@ class TestDeepTriageDriverAndBridge(unittest.TestCase):
             self.assertEqual(doctor.STATUS_OK, chk.status)
         finally:
             os.unlink(path)
+
+
+
+
+class DeepTriageHardeningTests(unittest.TestCase):
+    """Regressions for LIEF endianness, subprocess decoding and extraction isolation."""
+
+    def test_lief_layout_reports_big_endian_for_a_big_endian_elf(self):
+        buf = bytearray(64)
+        buf[0:4] = b"\x7fELF"
+        buf[4] = 2
+        buf[5] = 2  # ELFDATA2MSB
+        struct.pack_into(">HHIQQQ", buf, 16, 2, 8, 1, 0x400000, 64, 0)
+        with tempfile.NamedTemporaryFile(suffix=".elf", delete=False) as tf:
+            tf.write(bytes(buf))
+            path = tf.name
+        try:
+            fake_bin = types.SimpleNamespace(
+                format="FORMATS.ELF",
+                header=types.SimpleNamespace(is_64=True, machine_type="ARCH.MIPS"),
+                entrypoint=0x400000,
+                imagebase=0x400000,
+                sections=[],
+                libraries=[],
+                imported_functions=[],
+                exported_functions=[],
+            )
+            fake_lief = types.SimpleNamespace(__version__="0.15.1", parse=lambda p: fake_bin)
+            with mock.patch("importlib.util.find_spec", return_value=object()), mock.patch(
+                "importlib.import_module", return_value=fake_lief
+            ):
+                res = deep_triage.inspect_layout(path)
+            self.assertEqual("lief", res["backend"])
+            self.assertEqual("big", res["endian"])
+        finally:
+            os.unlink(path)
+
+    def test_subprocesses_decode_utf8_explicitly(self):
+        recorded = []
+
+        def fake_run(_args, **kwargs):
+            recorded.append(kwargs)
+            return types.SimpleNamespace(
+                returncode=0,
+                stdout=json.dumps({"rules": {}, "strings": {}}),
+                stderr="",
+            )
+
+        with tempfile.NamedTemporaryFile(suffix=".exe", delete=False) as tf:
+            tf.write(_make_minimal_pe64())
+            path = tf.name
+        try:
+            with mock.patch("shutil.which", return_value="/usr/bin/capa"), mock.patch(
+                "subprocess.run", side_effect=fake_run
+            ):
+                deep_triage.scan_capa(path)
+            self.assertTrue(recorded)
+            self.assertEqual("utf-8", recorded[0].get("encoding"))
+            self.assertEqual("replace", recorded[0].get("errors"))
+        finally:
+            os.unlink(path)
+
+    def test_extraction_directory_is_per_run_and_stale_files_never_mask_a_failure(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = os.path.join(tmp, "firmware.bin")
+            with open(artifact, "wb") as fh:
+                fh.write(b"hsqs" + b"\x00" * 64)
+
+            unblob_only = mock.patch(
+                "shutil.which",
+                side_effect=lambda name: "/usr/bin/unblob" if name == "unblob" else None,
+            )
+            with unblob_only, mock.patch(
+                "subprocess.run",
+                return_value=types.SimpleNamespace(returncode=0, stdout="", stderr=""),
+            ):
+                res = deep_triage.extract_artifact(artifact)
+            self.assertTrue(os.path.isdir(res["output_dir"]))
+            self.assertIn("ghydra-extract-", os.path.basename(res["output_dir"]))
+
+            out_dir = os.path.join(tmp, "out")
+            os.makedirs(out_dir)
+            with open(os.path.join(out_dir, "stale.bin"), "wb") as fh:
+                fh.write(b"stale")
+            with unblob_only, mock.patch(
+                "subprocess.run",
+                return_value=types.SimpleNamespace(returncode=1, stdout="", stderr="boom"),
+            ):
+                with self.assertRaises(deep_triage.DeepTriageError) as ctx:
+                    deep_triage.extract_artifact(artifact, output_dir=out_dir)
+            self.assertEqual(deep_triage.TRIAGE_ERROR, ctx.exception.code)
+
+
+
+
+class BridgeExtractionIsolationTests(unittest.TestCase):
+    """The bridge ships as one file, so its copy of the driver is read as text."""
+
+    def _repo_file(self, relative: str) -> str:
+        with open(os.path.join(_ROOT, relative), encoding="utf-8") as handle:
+            return handle.read()
+
+    def test_bridge_extraction_mirrors_the_isolated_run(self):
+        source = self._repo_file("bridge_mcp_hydra.py")
+        self.assertIn("_triage_snapshot_files", source)
+        self.assertIn('tempfile.mkdtemp(prefix=f"ghydra-extract-', source)
+        self.assertNotIn("and not os.listdir(dest):", source)
+        self.assertIn("produced = _triage_snapshot_files(dest) - before", source)
+
+    def test_bridge_triage_subprocesses_decode_utf8(self):
+        source = self._repo_file("bridge_mcp_hydra.py")
+        self.assertGreaterEqual(
+            source.count(
+                'capture_output=True, text=True, encoding="utf-8", errors="replace"'
+            ),
+            3,
+        )
+
+    def test_bridge_lief_layout_derives_endianness(self):
+        source = self._repo_file("bridge_mcp_hydra.py")
+        self.assertIn("_triage_lief_endianness(binary_path)", source)
+        self.assertNotIn('"endian": "little",', source)
 
 
 if __name__ == "__main__":

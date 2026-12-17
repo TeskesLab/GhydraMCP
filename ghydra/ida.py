@@ -3490,7 +3490,9 @@ def export_database(
         if (
             existing
             and export_matches(existing, target)
-            and core_ida_sync.export_session_matches(existing, idb_path=target)
+            and core_ida_sync.export_session_matches(
+                existing, idb_path=target, allow_unrequested_base=True
+            )
             and export_covers(existing, wanted, max_functions=max_fns_int, include_disasm=include_disasm)
         ):
             return {**existing, "reused": True}

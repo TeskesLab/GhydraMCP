@@ -5244,5 +5244,58 @@ class CodexReviewRegressionTests(unittest.TestCase):
                     self.assertIsNotNone(bridge._ida_export_state(st_ord["result"]["dir"]))
 
 
+
+
+class IdaIdalibCacheTests(unittest.TestCase):
+    """An offline idalib export records a base the caller never asked for."""
+
+    def _state(self) -> dict:
+        return {
+            "idb_path": "/work/target.bin",
+            "image_base": "0x400000",
+            "complete": True,
+            "c_complete": True,
+            "functions": ["main"],
+            "function_count": 1,
+            "include_disasm": True,
+        }
+
+    def test_unrequested_base_reuses_the_offline_bundle(self):
+        from ghydra.core import ida_sync
+
+        state = self._state()
+        self.assertFalse(ida_sync.export_session_matches(state, idb_path="/work/target.bin"))
+        self.assertTrue(
+            ida_sync.export_session_matches(
+                state, idb_path="/work/target.bin", allow_unrequested_base=True
+            )
+        )
+        self.assertFalse(
+            ida_sync.export_session_matches(
+                state, idb_path="/work/other.bin", allow_unrequested_base=True
+            )
+        )
+        self.assertFalse(
+            ida_sync.export_session_matches(
+                state, idb_path="/work/target.bin", image_base="0x500000"
+            )
+        )
+
+    def test_live_matching_stays_strict(self):
+        from ghydra.core import ida_sync
+
+        state = self._state()
+        self.assertTrue(ida_sync.export_session_matches(state, idb_path="/work/target.bin", image_base="0x400000"))
+        self.assertFalse(ida_sync.export_session_matches(state, idb_path="/work/target.bin", image_base="0x401000"))
+
+    def test_idalib_export_path_asks_for_the_relaxed_match(self):
+        import inspect
+
+        import ghydra.ida as ida_module
+
+        source = inspect.getsource(ida_module)
+        self.assertIn("allow_unrequested_base=True", source)
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -55,6 +55,11 @@ class ConfigManager:
                 'x64dbg_path',
                 'ida', 'ida_enabled', 'ida_host', 'ida_port', 'ida_url',
                 'ida_allow_remote', 'ida_allow_unsafe',
+                'frida', 'frida_enabled', 'frida_device',
+                'frida_allow_remote', 'frida_allow_usb',
+                'frida_allow_custom_script',
+                'emu', 'emu_enabled', 'emu_max_steps', 'emu_timeout_sec',
+                'emu_backend',
             }
             filtered_data = {k: v for k, v in data.items() if k in valid_keys}
 

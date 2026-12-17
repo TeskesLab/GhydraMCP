@@ -215,7 +215,10 @@ class EmuTests(unittest.TestCase):
                     return {"success": True, "result": {"languageId": "x86:LE:64:default"}}
                 if endpoint.startswith("functions/"):
                     return {"success": True, "result": {"name": "decrypt_str", "address": "0x140002000", "size": 32}}
-                if endpoint == "memory/read":
+                if endpoint.startswith("memory/"):
+                    if endpoint == "memory/read":
+                        raise AssertionError("emu must use GET /memory/{address}, not /memory/read")
+                    self.assertTrue(endpoint.startswith("memory/0x140002000"), endpoint)
                     return {"success": True, "result": {"hexBytes": "4889f8c390909090"}}
                 return {}
 
@@ -272,6 +275,75 @@ class EmuTests(unittest.TestCase):
             self.assertEqual(4, len(emu_tools))
             for tname in emu_tools:
                 self.assertIn(tname, bridge.FORMATTERS)
+
+
+
+
+class EmuAbiAndBoundingTests(unittest.TestCase):
+    """Regressions for argument bounds, ABI stack slots and native step limits."""
+
+    def test_out_len_beyond_the_bound_is_rejected_before_any_mapping(self):
+        with self.assertRaises(ValueError) as ctx:
+            emu_core.validate_emu_request(
+                "c3", "x86_64", "0x1000",
+                args='[{"out_len": 1000000000}]',
+                max_steps=10, timeout_sec=1.0,
+            )
+        self.assertIn("argument bound", str(ctx.exception))
+
+        with mock.patch.dict(os.environ, {"GHYDRA_EMU": "1"}, clear=False):
+            blocked = bridge.emu_run.__wrapped__(
+                code_hex="c3", arch="x86_64", base_addr="0x1000",
+                args_json='[{"out_len": 1000000000}]', max_steps=10, timeout_sec=1.0,
+            )
+            self.assertFalse(blocked["success"])
+            self.assertEqual("EMU_INVALID_INPUT", blocked["error"]["code"])
+
+            too_big = bridge.emu_run.__wrapped__(
+                code_hex="c3", arch="x86_64", base_addr="0x1000",
+                mem_writes_json='[{"address": "0x20001000", "size": 1048576}, {"address": "0x20002000", "size": 1048576}]',
+                args_json='[{"out_len": 1048576}]', max_steps=10, timeout_sec=1.0,
+            )
+            self.assertFalse(too_big["success"])
+
+    def test_stack_argument_offsets_follow_the_abi(self):
+        arm64 = emu_core.calling_convention_for("arm64")
+        self.assertEqual(0, emu_core.stack_arg_offset(0, arm64, "arm64", 8))
+        self.assertEqual(16, emu_core.stack_arg_offset(2, arm64, "arm64", 8))
+
+        x64 = emu_core.calling_convention_for("x86_64")
+        self.assertEqual(8, emu_core.stack_arg_offset(0, x64, "x86_64", 8))
+        self.assertEqual(16, emu_core.stack_arg_offset(1, x64, "x86_64", 8))
+
+        arm = emu_core.calling_convention_for("arm")
+        self.assertEqual(0, emu_core.stack_arg_offset(0, arm, "arm", 4))
+
+        import inspect
+
+        self.assertIn("stack_arg_offset", inspect.getsource(emu_helper))
+        self.assertIn("stack_arg_offset", inspect.getsource(bridge))
+
+    def test_native_step_limit_is_reported_as_a_step_limit(self):
+        class _SpinUc(_FakeUc):
+            def emu_start(self, begin, until, timeout=0, count=0):
+                self.stopped = False
+                self.regs[2] = begin
+                code_hooks = [cb for ht, cb in self.hooks if ht == 4]
+                for _ in range(int(count)):
+                    for cb in code_hooks:
+                        cb(self, begin, 4, None)
+                    if self.stopped:
+                        return
+
+        uc_mod, x86_const, _arm64_const = _make_fake_unicorn({})
+        uc_mod.Uc = lambda arch, mode: _SpinUc(arch, mode, {})
+        with mock.patch.dict(os.environ, {"GHYDRA_EMU": "1"}, clear=False), \
+             mock.patch.dict(sys.modules, {"unicorn": uc_mod, "unicorn.x86_const": x86_const}):
+            res = emu_helper.emulate_bytes(
+                "ebfe", "x86_64", "0x140001000", max_steps=7, timeout_sec=1.0
+            )
+        self.assertEqual("step_limit", res["stop_reason"])
+        self.assertGreaterEqual(res["steps"], 7)
 
 
 if __name__ == "__main__":

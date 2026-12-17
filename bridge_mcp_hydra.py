@@ -2440,7 +2440,7 @@ def _core_raw_import_arguments(options):
 # <<< end generated from ghydra/core/raw_import.py
 
 
-# >>> generated from ghydra/core/ida_sync.py (eb399e3d3c50b9ab) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/ida_sync.py (a3a7a6fdba7196c4) — edit the core, then run scripts/gen_core.py
 _CORE_IDA_SYNC_DIRECTIONS = ('ghidra-to-ida', 'ida-to-ghidra')
 
 _CORE_IDA_MAX_EXPORT_STEM_LEN = 120
@@ -3037,7 +3037,7 @@ def _core_ida_normalize_page_payload(payload, *, item_key='data'):
             page[key] = value
     return page
 
-def _core_ida_export_session_matches(state, *, idb_path='', image_base=None):
+def _core_ida_export_session_matches(state, *, idb_path='', image_base=None, allow_unrequested_base=False):
     """Return True when a cached export belongs to the same IDB and image base.
 
     Two IDBs over one input binary share that binary's MD5 but describe different
@@ -3056,6 +3056,8 @@ def _core_ida_export_session_matches(state, *, idb_path='', image_base=None):
             return False
     want_has_base = want_ea is not None or want_space is not None
     rec_has_base = rec_ea is not None or rec_space is not None
+    if not want_has_base and allow_unrequested_base:
+        return True
     if want_has_base or rec_has_base:
         if want_ea != rec_ea:
             return False
@@ -3286,7 +3288,7 @@ def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base,
                 conflicts.append({'kind': 'signature', 'rva': hex(rva), 'ghidra_addr': ghidra_addr, 'ida_addr': ida_addr, 'ghidra_signature': g_sig, 'ida_signature': i_sig})
     return {'direction': direction, 'ghidra_image_base': hex(g_base), 'ida_image_base': hex(i_base), 'delta': hex(g_base - i_base), 'matched_functions': len(pairs), 'renames': renames, 'comments': comments, 'signatures': signatures, 'conflicts': conflicts, 'summary': {'matched_functions': len(pairs), 'renames': len(renames), 'comments': len(comments), 'signatures': len(signatures), 'conflicts': len(conflicts)}}
 # <<< end generated from ghydra/core/ida_sync.py
-# >>> generated from ghydra/core/frida_trace.py (91a9ad456dfb5c7f) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/frida_trace.py (f0d5a6f2de70aca3) — edit the core, then run scripts/gen_core.py
 _CORE_FRIDA_MAX_CAPTURE_EVENTS = 5000
 
 _CORE_FRIDA_MAX_HOOKS = 64
@@ -3475,7 +3477,7 @@ def _core_frida_build_capture_agent_js(hooks, *, stalker_module='', max_events=2
     cap_preview = max(16, min(int(max_arg_preview), 4096))
     config = {'hooks': hooks, 'stalker_module': str(stalker_module or '').strip(), 'max_events': cap_events, 'max_arg_preview': cap_preview}
     cfg_json = json.dumps(config, separators=(',', ':'))
-    return f"'use strict';\nvar CONFIG = {cfg_json};\nvar EVENT_COUNT = 0;\nvar TRUNCATED_SENT = false;\nvar COV_BLOCKS = {{}};\nvar MODULE_BASES = {{}};\nfunction resolveModuleBase(modName) {{\n  if (modName && MODULE_BASES[modName]) return MODULE_BASES[modName];\n  var mods = Process.enumerateModules();\n  var m = null;\n  if (modName) {{\n    m = Process.findModuleByName(modName);\n  }} else if (mods.length > 0) {{\n    m = mods[0];\n  }}\n  if (m) {{\n    if (modName) MODULE_BASES[modName] = m;\n    return m;\n  }}\n  return null;\n}}\nfunction readArgVal(valPtr, kind) {{\n  try {{\n    if (kind === 'int') return valPtr.toInt32();\n    if (kind === 'uint') return valPtr.toUInt32();\n    if (kind === 'utf8') return valPtr.isNull() ? null : String(valPtr.readUtf8String(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'utf16') return valPtr.isNull() ? null : String(valPtr.readUtf16String(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'ansi') return valPtr.isNull() ? null : String(valPtr.readAnsiString(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'bytes') {{\n      if (valPtr.isNull()) return null;\n      var buf = valPtr.readByteArray(Math.min(64, CONFIG.max_arg_preview));\n      if (!buf) return null;\n      var u8 = new Uint8Array(buf);\n      var hex = [];\n      for (var i = 0; i < u8.length; i++) hex.push(('0' + u8[i].toString(16)).slice(-2));\n      return hex.join('');\n    }}\n    return valPtr.toString();\n  }} catch (e) {{\n    return valPtr.toString();\n  }}\n}}\nfunction emitEvent(ev) {{\n  if (EVENT_COUNT >= CONFIG.max_events) {{\n    if (!TRUNCATED_SENT) {{ TRUNCATED_SENT = true; send({{type: 'truncated', max_events: CONFIG.max_events}}); }}\n    return;\n  }}\n  EVENT_COUNT += 1;\n  ev.seq = EVENT_COUNT;\n  send({{type: 'event', event: ev}});\n}}\nfunction resolveHookAddress(h) {{\n  if (h.runtime_addr) return ptr(h.runtime_addr);\n  if (h.kind === 'rva' && h.rva) {{\n    var m = resolveModuleBase(h.module || '');\n    return m ? m.base.add(ptr(h.rva)) : null;\n  }}\n  if (h.kind === 'module_export') return Module.findExportByName(h.module || null, h.symbol);\n  if (h.kind === 'export') return Module.findExportByName(h.module || null, h.symbol);\n  if (h.kind === 'symbol') {{\n    try {{ return DebugSymbol.fromName(h.symbol).address; }} catch (e) {{ return null; }}\n  }}\n  return null;\n}}\nCONFIG.hooks.forEach(function (h) {{\n  var addr = resolveHookAddress(h);\n  if (!addr || addr.isNull()) {{\n    send({{type: 'hook_error', hook_id: h.id, target: h.target, error: 'Could not resolve target address'}});\n    return;\n  }}\n  try {{\n    Interceptor.attach(addr, {{\n      onEnter: function (args) {{\n        var parsed = [];\n        for (var i = 0; i < h.arg_count; i++) parsed.push(readArgVal(args[i], h.arg_types[i] || 'ptr'));\n        var bt = null;\n        if (h.backtrace) {{\n          try {{ bt = Thread.backtrace(this.context, Backtracer.ACCURATE).slice(0, 8).map(function (p) {{ return p.toString(); }}); }} catch (e) {{ bt = null; }}\n        }}\n        this._ghydraCall = {{ts_ms: Date.now(), tid: Process.getCurrentThreadId(), hook_id: h.id, target: h.target, addr: addr.toString(), rva: h.rva, args: parsed, backtrace: bt}};\n        if (!h.read_return) {{\n          this._ghydraCall.phase = 'enter';\n          emitEvent(this._ghydraCall);\n        }}\n      }},\n      onLeave: function (retval) {{\n        if (!h.read_return || !this._ghydraCall) return;\n        this._ghydraCall.phase = 'complete';\n        this._ghydraCall.retval = retval ? retval.toString() : null;\n        emitEvent(this._ghydraCall);\n      }}\n    }});\n    send({{type: 'hook_ready', hook_id: h.id, target: h.target, addr: addr.toString()}});\n  }} catch (e) {{\n    send({{type: 'hook_error', hook_id: h.id, target: h.target, error: String(e)}});\n  }}\n}});\nif (CONFIG.stalker_module) {{\n  var sm = resolveModuleBase(CONFIG.stalker_module);\n  if (sm) {{\n    var baseAddr = sm.base;\n    var endAddr = baseAddr.add(sm.size);\n    Process.enumerateThreads().slice(0, 8).forEach(function (th) {{\n      try {{\n        Stalker.follow(th.id, {{\n          events: {{compile: true}},\n          onReceive: function (events) {{\n            Stalker.parse(events, {{annotate: false}}).forEach(function (ev) {{\n              var p = ptr(ev[1]);\n              if (p.compare(baseAddr) >= 0 && p.compare(endAddr) < 0) COV_BLOCKS[p.sub(baseAddr).toString()] = 1;\n            }});\n          }}\n        }});\n      }} catch (e) {{}}\n    }});\n  }}\n}}\nrpc.exports = {{ getCoverage: function () {{ return Object.keys(COV_BLOCKS); }} }};\n"
+    return f"'use strict';\nvar CONFIG = {cfg_json};\nvar EVENT_COUNT = 0;\nvar TRUNCATED_SENT = false;\nvar COV_BLOCKS = {{}};\nvar MODULE_BASES = {{}};\nfunction resolveModuleBase(modName) {{\n  if (modName && MODULE_BASES[modName]) return MODULE_BASES[modName];\n  var mods = Process.enumerateModules();\n  var m = null;\n  if (modName) {{\n    m = Process.findModuleByName(modName);\n  }} else if (mods.length > 0) {{\n    m = mods[0];\n  }}\n  if (m) {{\n    if (modName) MODULE_BASES[modName] = m;\n    return m;\n  }}\n  return null;\n}}\nfunction readArgVal(valPtr, kind) {{\n  try {{\n    if (kind === 'int') return valPtr.toInt32();\n    if (kind === 'uint') return valPtr.toUInt32();\n    if (kind === 'utf8') return valPtr.isNull() ? null : String(valPtr.readUtf8String(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'utf16') return valPtr.isNull() ? null : String(valPtr.readUtf16String(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'ansi') return valPtr.isNull() ? null : String(valPtr.readAnsiString(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'bytes') {{\n      if (valPtr.isNull()) return null;\n      var buf = valPtr.readByteArray(Math.min(64, CONFIG.max_arg_preview));\n      if (!buf) return null;\n      var u8 = new Uint8Array(buf);\n      var hex = [];\n      for (var i = 0; i < u8.length; i++) hex.push(('0' + u8[i].toString(16)).slice(-2));\n      return hex.join('');\n    }}\n    return valPtr.toString();\n  }} catch (e) {{\n    return valPtr.toString();\n  }}\n}}\nfunction emitEvent(ev) {{\n  if (EVENT_COUNT >= CONFIG.max_events) {{\n    if (!TRUNCATED_SENT) {{ TRUNCATED_SENT = true; send({{type: 'truncated', max_events: CONFIG.max_events}}); }}\n    return;\n  }}\n  EVENT_COUNT += 1;\n  ev.seq = EVENT_COUNT;\n  send({{type: 'event', event: ev}});\n}}\nfunction findExport(modName, symName) {{\n  if (modName) {{\n    var m = Process.findModuleByName(modName);\n    if (m && typeof m.findExportByName === 'function') return m.findExportByName(symName);\n    if (typeof Module.findExportByName === 'function') return Module.findExportByName(modName, symName);\n    return null;\n  }}\n  if (typeof Module.findGlobalExportByName === 'function') return Module.findGlobalExportByName(symName);\n  if (typeof Module.findExportByName === 'function') return Module.findExportByName(null, symName);\n  return null;\n}}\nfunction resolveHookAddress(h) {{\n  if (h.runtime_addr) return ptr(h.runtime_addr);\n  if (h.rva) {{\n    var m = resolveModuleBase(h.module || '');\n    if (m) return m.base.add(ptr(h.rva));\n  }}\n  if (h.kind === 'module_export') return findExport(h.module || '', h.symbol);\n  if (h.kind === 'export') return findExport(h.module || '', h.symbol);\n  if (h.kind === 'symbol') {{\n    try {{ return DebugSymbol.fromName(h.symbol).address; }} catch (e) {{ return null; }}\n  }}\n  return null;\n}}\nCONFIG.hooks.forEach(function (h) {{\n  var addr = resolveHookAddress(h);\n  if (!addr || addr.isNull()) {{\n    send({{type: 'hook_error', hook_id: h.id, target: h.target, error: 'Could not resolve target address'}});\n    return;\n  }}\n  try {{\n    Interceptor.attach(addr, {{\n      onEnter: function (args) {{\n        var parsed = [];\n        for (var i = 0; i < h.arg_count; i++) parsed.push(readArgVal(args[i], h.arg_types[i] || 'ptr'));\n        var bt = null;\n        if (h.backtrace) {{\n          try {{ bt = Thread.backtrace(this.context, Backtracer.ACCURATE).slice(0, 8).map(function (p) {{ return p.toString(); }}); }} catch (e) {{ bt = null; }}\n        }}\n        this._ghydraCall = {{ts_ms: Date.now(), tid: Process.getCurrentThreadId(), hook_id: h.id, target: h.target, addr: addr.toString(), rva: h.rva, args: parsed, backtrace: bt}};\n        if (!h.read_return) {{\n          this._ghydraCall.phase = 'enter';\n          emitEvent(this._ghydraCall);\n        }}\n      }},\n      onLeave: function (retval) {{\n        if (!h.read_return || !this._ghydraCall) return;\n        this._ghydraCall.phase = 'complete';\n        this._ghydraCall.retval = retval ? retval.toString() : null;\n        emitEvent(this._ghydraCall);\n      }}\n    }});\n    send({{type: 'hook_ready', hook_id: h.id, target: h.target, addr: addr.toString()}});\n  }} catch (e) {{\n    send({{type: 'hook_error', hook_id: h.id, target: h.target, error: String(e)}});\n  }}\n}});\nif (CONFIG.stalker_module) {{\n  var sm = resolveModuleBase(CONFIG.stalker_module);\n  if (sm) {{\n    var baseAddr = sm.base;\n    var endAddr = baseAddr.add(sm.size);\n    Process.enumerateThreads().slice(0, 8).forEach(function (th) {{\n      try {{\n        Stalker.follow(th.id, {{\n          events: {{compile: true}},\n          onReceive: function (events) {{\n            Stalker.parse(events, {{annotate: false}}).forEach(function (ev) {{\n              var p = ptr(ev[0]);\n              if (p.compare(baseAddr) >= 0 && p.compare(endAddr) < 0) COV_BLOCKS[p.sub(baseAddr).toString()] = 1;\n            }});\n          }}\n        }});\n      }} catch (e) {{}}\n    }});\n  }}\n}}\nrpc.exports = {{ getCoverage: function () {{ return Object.keys(COV_BLOCKS); }} }};\n"
 
 def _core_frida_summarize_capture(capture):
     """Build deterministic statistics for a captured Frida session."""
@@ -3634,7 +3636,7 @@ def _core_frida_correlate_capture_with_static(capture, ghidra_image_base, ghidra
             cov_static.append(hex(g_base + rva))
     return {'capture_id': str(capture.get('id') or ''), 'ghidra_image_base': hex(g_base), 'runtime_module_base': hex(mod_base) if mod_base is not None else None, 'matched_annotations': len(ann_rows), 'annotations': ann_rows, 'coverage_block_count': len(set(cov_static)), 'coverage_static_addrs': sorted(set(cov_static))[:200]}
 # <<< end generated from ghydra/core/frida_trace.py
-# >>> generated from ghydra/core/emu_core.py (1f040879919290b0) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/emu_core.py (f2c366a4c4e2fb3e) — edit the core, then run scripts/gen_core.py
 _CORE_EMU_MAX_STEPS = 100000
 
 _CORE_EMU_MAX_TIMEOUT_SEC = 10.0
@@ -3642,6 +3644,10 @@ _CORE_EMU_MAX_TIMEOUT_SEC = 10.0
 _CORE_EMU_MAX_CODE_BYTES = 1048576
 
 _CORE_EMU_MAX_MEM_REGIONS = 32
+
+_CORE_EMU_MAX_ARG_BYTES = 1048576
+
+_CORE_EMU_MAX_TOTAL_MAPPED = 16 * 1024 * 1024
 
 _CORE_EMU_DEFAULT_STACK_ADDR = 2147418112
 
@@ -3733,6 +3739,17 @@ def _core_emu_calling_convention_for(arch, os_hint=''):
     if canon in ('mips32', 'mips64'):
         return {'arg_regs': ['a0', 'a1', 'a2', 'a3'], 'ret_reg': 'v0', 'sp_reg': 'sp', 'pc_reg': 'pc', 'lr_reg': 'ra', 'stack_args': True}
     return {'arg_regs': ['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'], 'ret_reg': 'a0', 'sp_reg': 'sp', 'pc_reg': 'pc', 'lr_reg': 'ra', 'stack_args': False}
+
+def _core_emu_stack_arg_offset(slot, cc, arch, ptr_size):
+    """Byte offset from the stack pointer for the *slot*-th spilled argument.
+
+    A link-register ABI keeps the return address in ``lr``/``ra``, so the first
+    spilled argument sits at ``sp`` itself. A stack-return-address ABI (x86/x64)
+    has already pushed the sentinel there, so the arguments start one pointer on.
+    """
+    link_register = bool((cc or {}).get('lr_reg')) and str(arch or '') in ('arm', 'arm_thumb', 'arm64', 'mips32', 'mips64', 'riscv32', 'riscv64')
+    base = 0 if link_register else ptr_size
+    return base + max(0, int(slot)) * ptr_size
 
 def _core_emu_decode_hex_blob(raw_hex, *, field='code_hex', allow_empty=False):
     if isinstance(raw_hex, bool) or raw_hex is None:
@@ -3842,6 +3859,40 @@ def _core_emu_validate_request(code_hex, arch, base_addr, *, end_addr=None, regs
         if len(raw_args) > 12:
             raise ValueError('Too many function arguments (max 12).')
         parsed_args = list(raw_args)
+    estimated_mapped = len(code_bytes) + sum((len(region['bytes']) for region in parsed_writes))
+    for idx, arg in enumerate(parsed_args):
+        if isinstance(arg, dict):
+            out_len = arg.get('out_len')
+            if out_len is not None and (not isinstance(out_len, bool)):
+                try:
+                    out_len_val = int(out_len)
+                except (TypeError, ValueError) as exc:
+                    raise ValueError(f'args[{idx}].out_len is not an integer: {out_len!r}.') from exc
+                if out_len_val < 1 or out_len_val > _CORE_EMU_MAX_ARG_BYTES:
+                    raise ValueError(f'args[{idx}].out_len {out_len_val} exceeds the emulator argument bound (1..{_CORE_EMU_MAX_ARG_BYTES}).')
+            raw_blob = arg.get('bytes') if arg.get('bytes') is not None else arg.get('data_hex')
+            if isinstance(raw_blob, str):
+                blob_len = len(raw_blob.strip()) // 2
+                if blob_len > _CORE_EMU_MAX_ARG_BYTES:
+                    raise ValueError(f'args[{idx}] bytes exceed the emulator argument bound ({_CORE_EMU_MAX_ARG_BYTES} bytes).')
+                estimated_mapped += max(blob_len, 256)
+            elif isinstance(raw_blob, (bytes, bytearray)):
+                if len(raw_blob) > _CORE_EMU_MAX_ARG_BYTES:
+                    raise ValueError(f'args[{idx}] bytes exceed the emulator argument bound ({_CORE_EMU_MAX_ARG_BYTES} bytes).')
+                estimated_mapped += max(len(raw_blob), 256)
+            text_val = arg.get('text')
+            if isinstance(text_val, str):
+                if len(text_val.encode('utf-8')) > _CORE_EMU_MAX_ARG_BYTES:
+                    raise ValueError(f'args[{idx}] text exceeds the emulator argument bound ({_CORE_EMU_MAX_ARG_BYTES} bytes).')
+                estimated_mapped += max(len(text_val.encode('utf-8')) + 1, 256)
+            estimated_mapped += max(4096, -(-max(1, int(out_len or 0)) // 4096) * 4096)
+        elif isinstance(arg, str):
+            text_len = len(arg.encode('utf-8')) + 1
+            if text_len > _CORE_EMU_MAX_ARG_BYTES:
+                raise ValueError(f'args[{idx}] text exceeds the emulator argument bound ({_CORE_EMU_MAX_ARG_BYTES} bytes).')
+            estimated_mapped += max(text_len, 256)
+    if estimated_mapped > _CORE_EMU_MAX_TOTAL_MAPPED:
+        raise ValueError(f'Request needs {estimated_mapped} mapped bytes, which exceeds the emulator mapped-byte budget ({_CORE_EMU_MAX_TOTAL_MAPPED}).')
     return {'arch': arch_info, 'cc': _core_emu_calling_convention_for(arch_info['arch'], os_hint=os_hint), 'code_bytes': code_bytes, 'base_addr': base_ea, 'end_addr': end_ea, 'regs': parsed_regs, 'mem_writes': parsed_writes, 'args': parsed_args, 'max_steps': steps_int, 'timeout_sec': t_float}
 
 def _core_emu_extract_readable_strings(memory_dumps, *, min_len=4, max_strings=100):
@@ -17429,7 +17480,7 @@ def frida_dump_memory(
 
         session = dev.attach(_frida_target_arg(target))
         script = session.create_script(
-            "'use strict'; rpc.exports = { dump: function (a, n) { return Memory.readByteArray(ptr(a), n); } };"
+            "'use strict'; rpc.exports = { dump: function (a, n) { return ptr(a).readByteArray(n); } };"
         )
         script.load()
         raw_bytes = bytes(script.exports_sync.dump(hex(ea), nbytes) or b"")
@@ -17714,7 +17765,13 @@ def _emu_execute(
         )
     except ValueError as exc:
         msg = str(exc)
-        raise _EmuFailure(msg, "EMU_UNSUPPORTED_ARCH" if "Unsupported" in msg else "EMU_ERROR") from exc
+        if "Unsupported" in msg:
+            code = "EMU_UNSUPPORTED_ARCH"
+        elif "emulator argument bound" in msg or "emulator mapped-byte budget" in msg:
+            code = "EMU_INVALID_INPUT"
+        else:
+            code = "EMU_ERROR"
+        raise _EmuFailure(msg, code) from exc
 
     try:
         uc_mod = importlib.import_module("unicorn")
@@ -17785,8 +17842,21 @@ def _emu_execute(
             heap_cur += 0x1000
         elif isinstance(arg, dict):
             raw_hex = arg.get("bytes") or arg.get("data_hex") or ""
-            bdata = bytes.fromhex(str(raw_hex).replace("0x", "").strip()) if raw_hex else b""
-            olen = max(len(bdata), int(arg.get("out_len") or 256))
+            try:
+                bdata = bytes.fromhex(str(raw_hex).replace("0x", "").strip()) if raw_hex else b""
+            except ValueError as exc:
+                raise _EmuFailure(f"Invalid argument buffer hex: {exc}", "EMU_INVALID_INPUT") from exc
+            raw_out_len = arg.get("out_len")
+            try:
+                olen = max(len(bdata), int(raw_out_len) if raw_out_len is not None else 256)
+            except (TypeError, ValueError) as exc:
+                raise _EmuFailure(f"Invalid argument out_len {raw_out_len!r}.", "EMU_INVALID_INPUT") from exc
+            if olen < 1 or olen > _CORE_EMU_MAX_ARG_BYTES:
+                raise _EmuFailure(
+                    f"Argument buffer out_len {olen} exceeds the emulator argument bound "
+                    f"(1..{_CORE_EMU_MAX_ARG_BYTES}).",
+                    "EMU_INVALID_INPUT",
+                )
             _ensure_mapped(heap_cur, olen)
             if bdata:
                 mu.mem_write(heap_cur, bdata)
@@ -17804,7 +17874,8 @@ def _emu_execute(
             if rid is not None:
                 mu.reg_write(rid, val)
         elif req["cc"]["stack_args"]:
-            off = (idx - len(arg_regs) + 1) * ptr_size
+            slot = idx - len(arg_regs)
+            off = _core_emu_stack_arg_offset(slot, req["cc"], canon, ptr_size)
             mu.mem_write(sp_top + off, val.to_bytes(ptr_size, endian_str))
 
     for rn, rv in req["regs"].items():
@@ -17872,6 +17943,14 @@ def _emu_execute(
     ret_val = hex(mu.reg_read(ret_id)) if ret_id is not None else None
     pc_id = _emu_reg_const(uc_mod, canon, req["cc"]["pc_reg"])
     final_pc = hex(mu.reg_read(pc_id)) if pc_id is not None else None
+    if stop_reason == "completed" and steps >= req["max_steps"]:
+        final_pc_int = mu.reg_read(pc_id) if pc_id is not None else None
+        if final_pc_int is not None and final_pc_int not in (
+            req["end_addr"],
+            _CORE_EMU_RETURN_SENTINEL,
+            stop_ea,
+        ):
+            stop_reason = "step_limit"
 
     reg_snap = {}
     for rn in sorted(set([ret_name, req["cc"]["sp_reg"], req["cc"]["pc_reg"], *req["regs"].keys(), *watch_list])):
@@ -17936,11 +18015,11 @@ def _emu_read_ghidra_slice(ghidra_port: int, address: str, max_bytes: int) -> tu
     fn_size = int(raw_sz) if isinstance(raw_sz, int) and not isinstance(raw_sz, bool) and raw_sz > 0 else int(max_bytes)
     read_len = max(16, min(fn_size, int(max_bytes)))
 
-    mem = safe_get(ghidra_port, "memory/read", {"address": hex(ea), "length": read_len})
+    mem = safe_get(ghidra_port, f"memory/{quote(fn_addr, safe='')}", {"length": read_len, "format": "hex"})
     minfo = mem.get("result") if isinstance(mem, dict) and isinstance(mem.get("result"), dict) else (mem if isinstance(mem, dict) else {})
     hex_str = str(minfo.get("hexBytes") or minfo.get("hex") or minfo.get("bytes") or "").strip()
     if not hex_str:
-        raise _EmuFailure(f"Ghidra /memory/read returned no bytes at {hex(ea)}.", "EMU_ERROR")
+        raise _EmuFailure(f"Ghidra memory read returned no bytes at {hex(ea)}.", "EMU_ERROR")
     return lang, hex(ea), fn_name, hex_str
 
 
@@ -18135,6 +18214,15 @@ def _triage_require_file(path: str) -> str:
     return target
 
 
+def _triage_snapshot_files(root: str) -> set:
+    """Relative paths of the regular files under *root*, for a before/after snapshot."""
+    found = set()
+    for cur, _dirs, files in os.walk(root, followlinks=False):
+        for fname in files:
+            found.add(os.path.relpath(os.path.join(cur, fname), root).replace("\\", "/"))
+    return found
+
+
 def _triage_bounded_timeout(timeout_sec: float) -> float:
     val = float(timeout_sec) if timeout_sec else _CORE_TRIAGE_DEFAULT_TIMEOUT
     return min(max(1.0, val), _CORE_TRIAGE_MAX_TIMEOUT)
@@ -18185,6 +18273,26 @@ def _triage_resolve_cli(cli_name: str, module_name: str) -> list:
         "TRIAGE_TOOL_MISSING",
         f"Install optional triage extra (`pip install ghydramcp[triage]`) or add '{cli_name}' to PATH.",
     )
+
+
+def _triage_lief_endianness(binary_path: str) -> str:
+    """The byte order recorded in the image's magic, or ``unknown`` — never a guess."""
+    try:
+        with open(binary_path, "rb") as handle:
+            head = handle.read(8)
+    except OSError:
+        return "unknown"
+    if len(head) < 6:
+        return "unknown"
+    if head[:2] == b"MZ":
+        return "little"
+    if head[:4] == b"\x7fELF":
+        return {1: "little", 2: "big"}.get(head[5], "unknown")
+    if head[:4] in (b"\xfe\xed\xfa\xce", b"\xfe\xed\xfa\xcf"):
+        return "big"
+    if head[:4] in (b"\xce\xfa\xed\xfe", b"\xcf\xfa\xed\xfe"):
+        return "little"
+    return "unknown"
 
 
 def _triage_extract_lief(binary_path: str) -> dict | None:
@@ -18261,7 +18369,7 @@ def _triage_extract_lief(binary_path: str) -> dict | None:
         "format": fmt_name or "unknown",
         "arch": arch,
         "bits": bits,
-        "endian": "little",
+        "endian": _triage_lief_endianness(binary_path),
         "entry_point": hex(int(entry)),
         "image_base": hex(int(image_base)),
         "mitigations": mitigations,
@@ -18346,7 +18454,7 @@ def triage_capa(
             args.extend(["-r", os.path.abspath(os.path.expanduser(str(rules_dir).strip()))])
         args.append(target)
         try:
-            proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+            proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
         except subprocess.TimeoutExpired as exc:
             raise _TriageFailure(
                 f"capa timed out after {timeout:.0f}s on {target}",
@@ -18398,7 +18506,7 @@ def triage_floss(
         cmd = _triage_resolve_cli("floss", "floss.main")
         args = cmd + ["-j", "-n", str(max(2, int(min_len))), target]
         try:
-            proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+            proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
         except subprocess.TimeoutExpired as exc:
             raise _TriageFailure(
                 f"floss timed out after {timeout:.0f}s on {target}",
@@ -18486,7 +18594,7 @@ def triage_extract(
 
         raw_out = str(output_dir or "").strip()
         if not raw_out:
-            dest = os.path.join(tempfile.gettempdir(), f"ghydra-extract-{_core_triage_extract_digest(target)}")
+            dest = tempfile.mkdtemp(prefix=f"ghydra-extract-{_core_triage_extract_digest(target)}-")
         else:
             expanded = os.path.abspath(os.path.expanduser(raw_out))
             if os.path.islink(expanded):
@@ -18503,6 +18611,7 @@ def triage_extract(
             )
         os.makedirs(dest, exist_ok=True)
         real_dest = os.path.realpath(dest)
+        before = _triage_snapshot_files(dest)
 
         args = (
             [unblob_bin, "-e", dest, "-d", str(depth), target]
@@ -18510,7 +18619,7 @@ def triage_extract(
             else [binwalk_bin, "-e", "-M", "-d", str(depth), "-C", dest, target]
         )
         try:
-            proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+            proc = subprocess.run(args, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=timeout, check=False)
         except subprocess.TimeoutExpired as exc:
             raise _TriageFailure(
                 f"{chosen} timed out after {timeout:.0f}s extracting {target}",
@@ -18519,7 +18628,8 @@ def triage_extract(
         except OSError as exc:
             raise _TriageFailure(f"Failed to execute {chosen}: {exc}") from exc
 
-        if proc.returncode != 0 and not os.listdir(dest):
+        produced = _triage_snapshot_files(dest) - before
+        if proc.returncode != 0 and not produced:
             stderr_tail = (proc.stderr or proc.stdout or "").strip()[-400:]
             raise _TriageFailure(f"{chosen} failed (exit={proc.returncode}): {stderr_tail}")
 
@@ -18541,6 +18651,8 @@ def triage_extract(
             for fname in files:
                 full = os.path.join(root, fname)
                 rel = os.path.relpath(full, dest).replace("\\", "/")
+                if rel not in produced:
+                    continue
                 if os.path.islink(full):
                     entries.append({"path": rel, "is_symlink": True})
                     continue

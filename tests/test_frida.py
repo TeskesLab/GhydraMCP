@@ -370,5 +370,102 @@ class FridaTests(unittest.TestCase):
                     self.assertIn(tname, bridge.FORMATTERS)
 
 
+
+
+class FridaVersionCompatibilityTests(unittest.TestCase):
+    """Frida 17 dropped the static ``Module``/``Memory`` helpers the agent used."""
+
+    def test_agent_resolves_exports_without_static_helpers(self):
+        hooks = frida_core.normalize_hook_specs(
+            [
+                {"target": "kernel32.dll!VirtualAlloc", "module": "kernel32.dll"},
+                {"target": "export:CreateFileW"},
+            ]
+        )
+        js = frida_core.build_capture_agent_js(hooks)
+        self.assertIn("function findExport(modName, symName)", js)
+        self.assertIn("Process.findModuleByName(modName)", js)
+        self.assertIn("m.findExportByName(symName)", js)
+        self.assertIn("Module.findGlobalExportByName", js)
+        self.assertIn("typeof Module.findExportByName === 'function'", js)
+        self.assertNotIn("Module.findExportByName(h.module", js)
+
+    def test_dump_script_uses_native_pointer_read(self):
+        import inspect
+
+        for module in (frida_helper, bridge):
+            source = inspect.getsource(module)
+            self.assertNotIn("Memory.readByteArray(ptr(a), n)", source, module.__name__)
+            self.assertIn("ptr(a).readByteArray(n)", source, module.__name__)
+
+    def test_static_address_hook_with_rva_resolves_through_module_base(self):
+        hooks = frida_core.normalize_hook_specs(
+            [{"target": "0x7ff700001234", "module": "target.exe"}],
+            static_image_base="0x7ff700000000",
+        )
+        self.assertEqual("address", hooks[0]["kind"])
+        self.assertEqual("0x1234", hooks[0]["rva"])
+        js = frida_core.build_capture_agent_js(hooks)
+        self.assertIn("if (h.rva) {", js)
+        self.assertIn("if (m) return m.base.add(ptr(h.rva));", js)
+
+    def test_stalker_compile_events_use_the_block_start(self):
+        js = frida_core.build_capture_agent_js(
+            [{"target": "export:foo"}], stalker_module="target.exe"
+        )
+        self.assertIn("var p = ptr(ev[0]);", js)
+        self.assertNotIn("var p = ptr(ev[1]);", js)
+
+
+
+
+class ConfigLoaderAllowlistTests(unittest.TestCase):
+    """``ConfigManager.load`` must not swallow the frida/emu sections."""
+
+    def test_frida_and_emu_sections_survive_the_key_filter(self):
+        from ghydra.config.config_manager import ConfigManager
+
+        payload = {
+            "default_port": 8193,
+            "frida": {"enabled": True, "allow_custom_script": False, "device": "local"},
+            "emu": {"enabled": True, "max_steps": 1234, "timeout_sec": 2.5, "backend": "unicorn"},
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text(json.dumps(payload), encoding="utf-8")
+            with mock.patch.object(ConfigManager, "CONFIG_DIR", Path(tmp)), \
+                 mock.patch.object(ConfigManager, "CONFIG_FILE", cfg_path):
+                with mock.patch.dict(os.environ, {"GHYDRA_FRIDA_ALLOW_CUSTOM_SCRIPT": "1"}, clear=False):
+                    loaded = ConfigManager.load()
+
+        self.assertEqual(8193, loaded.default_port)
+        self.assertTrue(loaded.frida_enabled)
+        self.assertFalse(loaded.frida_allow_custom_script)
+        self.assertTrue(loaded.emu_enabled)
+        self.assertEqual(1234, loaded.emu_max_steps)
+        self.assertEqual(2.5, loaded.emu_timeout_sec)
+        self.assertEqual("unicorn", loaded.emu_backend)
+
+        self.assertEqual("local", loaded.frida_section()["device"])
+        self.assertIs(False, loaded.frida_section()["allow_custom_script"])
+        self.assertEqual(1234, loaded.emu_section()["max_steps"])
+        self.assertEqual("unicorn", loaded.emu_section()["backend"])
+
+    def test_flat_frida_and_emu_keys_are_accepted(self):
+        from ghydra.config.config_manager import ConfigManager
+
+        payload = {"frida_enabled": True, "emu_backend": "qiling", "emu_max_steps": 42}
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg_path = Path(tmp) / "config.json"
+            cfg_path.write_text(json.dumps(payload), encoding="utf-8")
+            with mock.patch.object(ConfigManager, "CONFIG_DIR", Path(tmp)), \
+                 mock.patch.object(ConfigManager, "CONFIG_FILE", cfg_path):
+                loaded = ConfigManager.load()
+
+        self.assertTrue(loaded.frida_enabled)
+        self.assertEqual("qiling", loaded.emu_backend)
+        self.assertEqual(42, loaded.emu_max_steps)
+
+
 if __name__ == "__main__":
     unittest.main()

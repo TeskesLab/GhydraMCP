@@ -15,6 +15,7 @@ import math
 import os
 import time
 from typing import Any, Dict, List, Optional
+from urllib.parse import quote
 
 from .core import emu_core as core_emu
 from .utils.validators import truthy
@@ -197,7 +198,12 @@ def emulate_bytes(
         )
     except ValueError as exc:
         msg = str(exc)
-        code = "EMU_UNSUPPORTED_ARCH" if "Unsupported" in msg else "EMU_ERROR"
+        if "Unsupported" in msg:
+            code = "EMU_UNSUPPORTED_ARCH"
+        elif "emulator argument bound" in msg or "emulator mapped-byte budget" in msg:
+            code = "EMU_INVALID_INPUT"
+        else:
+            code = "EMU_ERROR"
         raise EmuError(msg, code=code) from exc
 
     uc_mod = _import_unicorn()
@@ -273,8 +279,21 @@ def emulate_bytes(
             heap_cursor += 0x1000
         elif isinstance(arg, dict):
             raw_hex = arg.get("bytes") or arg.get("data_hex") or ""
-            buf_data = bytes.fromhex(str(raw_hex).replace("0x", "").strip()) if raw_hex else b""
-            out_len = max(len(buf_data), int(arg.get("out_len") or 256))
+            try:
+                buf_data = bytes.fromhex(str(raw_hex).replace("0x", "").strip()) if raw_hex else b""
+            except ValueError as exc:
+                raise EmuError(f"Invalid argument buffer hex: {exc}", code="EMU_INVALID_INPUT") from exc
+            raw_out_len = arg.get("out_len")
+            try:
+                out_len = max(len(buf_data), int(raw_out_len) if raw_out_len is not None else 256)
+            except (TypeError, ValueError) as exc:
+                raise EmuError(f"Invalid argument out_len {raw_out_len!r}.", code="EMU_INVALID_INPUT") from exc
+            if out_len < 1 or out_len > core_emu.MAX_EMU_ARG_BYTES:
+                raise EmuError(
+                    f"Argument buffer out_len {out_len} exceeds the emulator argument bound "
+                    f"(1..{core_emu.MAX_EMU_ARG_BYTES}).",
+                    code="EMU_INVALID_INPUT",
+                )
             _ensure_mapped(heap_cursor, out_len)
             if buf_data:
                 mu.mem_write(heap_cursor, buf_data)
@@ -292,7 +311,8 @@ def emulate_bytes(
             if rid is not None:
                 mu.reg_write(rid, val)
         elif req["cc"]["stack_args"]:
-            offset = (idx - len(arg_regs) + 1) * ptr_size
+            slot = idx - len(arg_regs)
+            offset = core_emu.stack_arg_offset(slot, req["cc"], canon, ptr_size)
             mu.mem_write(sp_top + offset, val.to_bytes(ptr_size, endian_str))
 
     for r_name, r_val in req["regs"].items():
@@ -365,6 +385,14 @@ def emulate_bytes(
     ret_val = hex(mu.reg_read(ret_id)) if ret_id is not None else None
     pc_id = _reg_constant(uc_mod, canon, req["cc"]["pc_reg"])
     final_pc = hex(mu.reg_read(pc_id)) if pc_id is not None else None
+    if stop_reason == "completed" and steps >= req["max_steps"]:
+        final_pc_int = mu.reg_read(pc_id) if pc_id is not None else None
+        if final_pc_int is not None and final_pc_int not in (
+            req["end_addr"],
+            core_emu.EMU_RETURN_SENTINEL,
+            stop_ea,
+        ):
+            stop_reason = "step_limit"
 
     reg_snapshot: Dict[str, str] = {}
     for rn in sorted(set([ret_name, req["cc"]["sp_reg"], req["cc"]["pc_reg"], *req["regs"].keys(), *watch_list])):
@@ -431,11 +459,11 @@ def _read_ghidra_function_slice(ghidra_client: Any, address: str, max_bytes: int
     fn_size = int(fn_info.get("size") or 0) if isinstance(fn_info.get("size"), int) and not isinstance(fn_info.get("size"), bool) and fn_info.get("size") > 0 else int(max_bytes)
     read_len = max(16, min(fn_size, int(max_bytes)))
 
-    mem = ghidra_client.get("memory/read", {"address": hex(ea), "length": read_len})
+    mem = ghidra_client.get(f"memory/{quote(fn_addr, safe='')}", {"length": read_len, "format": "hex"})
     minfo = mem.get("result") if isinstance(mem, dict) and isinstance(mem.get("result"), dict) else (mem if isinstance(mem, dict) else {})
     hex_str = str(minfo.get("hexBytes") or minfo.get("hex") or minfo.get("bytes") or "").strip()
     if not hex_str:
-        raise EmuError(f"Ghidra /memory/read returned no bytes at {hex(ea)}.", code="EMU_ERROR")
+        raise EmuError(f"Ghidra memory read returned no bytes at {hex(ea)}.", code="EMU_ERROR")
     return lang, hex(ea), fn_name, hex_str
 
 
