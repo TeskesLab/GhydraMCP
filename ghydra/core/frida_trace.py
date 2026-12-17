@@ -601,6 +601,46 @@ def correlate_capture_with_static(
             hook_module_by_target[htgt] = hmod
 
     mod_base = parse_frida_ea(capture.get("runtime_module_base"))
+
+    effective_modules: set[str] = set()
+    fired_hook_ids: set[str] = set()
+    for ev in (capture.get("events") or []):
+        if not isinstance(ev, dict):
+            continue
+        ev_tgt = str(ev.get("target") or "").strip()
+        ev_hid = str(ev.get("hook_id") or "").strip()
+        if ev_hid:
+            fired_hook_ids.add(ev_hid)
+        ev_mod = str(ev.get("module") or "").strip()
+        if not ev_mod and ev_hid:
+            ev_mod = hook_module_by_id.get(ev_hid, "")
+        if not ev_mod and "!" in ev_tgt:
+            ev_mod = ev_tgt.split("!", 1)[0].strip()
+        if not ev_mod and ev_tgt:
+            ev_mod = hook_module_by_target.get(ev_tgt, "")
+        ev_mod_norm_pre = _normalize_module_identity(ev_mod)
+        if ev_mod_norm_pre:
+            effective_modules.add(ev_mod_norm_pre)
+    for hk in (capture.get("hooks") or []):
+        if not isinstance(hk, dict):
+            continue
+        hid = str(hk.get("id") or "").strip()
+        if hid and hid in fired_hook_ids:
+            continue
+        htgt = str(hk.get("target") or "").strip()
+        hmod = str(hk.get("module") or "").strip()
+        if not hmod and "!" in htgt:
+            hmod = htgt.split("!", 1)[0].strip()
+        hmod_norm = _normalize_module_identity(hmod)
+        if hmod_norm:
+            effective_modules.add(hmod_norm)
+
+    single_module_capture = (
+        not capture_mod_set
+        and not target_identities
+        and len(effective_modules) <= 1
+    )
+
     grouped: Dict[tuple[int, str], Dict[str, Any]] = {}
     skipped_other_modules = 0
     skipped_modules: set[str] = set()
@@ -636,6 +676,7 @@ def correlate_capture_with_static(
                 (not ev_mod_norm and not ambiguous_target)
                 or (capture_mod_set and _module_matches_program(ev_module, capture_mod_set))
                 or (target_identities and _module_matches_program(ev_module, target_identities))
+                or (single_module_capture and not ambiguous_target)
             )
             rt = parse_frida_ea(ev.get("addr"))
             if rt is not None:

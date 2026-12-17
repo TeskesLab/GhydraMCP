@@ -658,6 +658,32 @@ class BridgeExtractionIsolationTests(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_macho_segments_are_not_reported_as_sections(self):
+        with tempfile.NamedTemporaryFile(suffix=".macho", delete=False) as tf:
+            tf.write(b"\xcf\xfa\xed\xfe" + b"\x00" * 60)
+            path = tf.name
+        try:
+            macho_ov = {
+                "format": "mach-o",
+                "facts": {"bits": 64, "endianness": "little"},
+                "details": {
+                    "segments": [
+                        {"name": "__PAGEZERO", "vmaddr": "0x0", "vmsize": 0x100000000, "filesize": 0},
+                        {"name": "__TEXT", "vmaddr": "0x100000000", "vmsize": 0x4000, "filesize": 0x4000},
+                    ],
+                },
+            }
+            with mock.patch("importlib.util.find_spec", return_value=None), mock.patch(
+                "ghydra.triage.overview", return_value=macho_ov
+            ):
+                res = deep_triage.inspect_layout(path)
+            self.assertEqual("builtin", res["backend"])
+            self.assertEqual("mach-o", res["format"])
+            self.assertEqual([], res["sections"])
+            self.assertEqual(0, res["sections_count"])
+        finally:
+            os.unlink(path)
+
 
 if __name__ == "__main__":
     unittest.main()

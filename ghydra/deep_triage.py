@@ -313,19 +313,6 @@ def inspect_layout(binary_path: str) -> Dict[str, Any]:
                             })
                         if elf_secs:
                             raw["sections"] = elf_secs
-                    elif details.get("segments"):
-                        macho_secs: List[Dict[str, Any]] = []
-                        for seg in details.get("segments") or []:
-                            if not isinstance(seg, dict):
-                                continue
-                            macho_secs.append({
-                                "name": str(seg.get("name") or ""),
-                                "virtual_address": str(seg.get("vmaddr") or "0x0"),
-                                "virtual_size": int(seg.get("vmsize") or 0),
-                                "raw_size": int(seg.get("filesize") or 0),
-                            })
-                        if macho_secs:
-                            raw["sections"] = macho_secs
                     elif ov.get("sections"):
                         raw["sections"] = ov.get("sections")
 

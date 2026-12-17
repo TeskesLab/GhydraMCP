@@ -669,6 +669,32 @@ class ConfigLoaderAllowlistTests(unittest.TestCase):
         self.assertEqual(0, k32_corr["matched_annotations"])
         self.assertEqual(1, k32_corr["skipped_other_modules"])
 
+        # Unscoped legacy single-module capture without module_name preserves runtime_module_base fallback.
+        legacy_single = {
+            "id": "cap-legacy-single",
+            "runtime_module_base": "0x7ff810000000",
+            "events": [
+                {"ts_ms": 100, "tid": 1, "target": "helper.dll!foo", "addr": "0x7ff810001234", "args": [1]},
+            ],
+        }
+        leg_corr = frida_core.correlate_capture_with_static(legacy_single, "0x180000000", [])
+        self.assertEqual(1, leg_corr["matched_annotations"])
+        self.assertEqual("0x180001234", leg_corr["annotations"][0]["static_addr"])
+        self.assertEqual("helper.dll", leg_corr["annotations"][0]["module"])
+
+        # Unscoped multi-module capture without module_name must NOT reuse one runtime_module_base across modules.
+        legacy_multi = {
+            "id": "cap-legacy-multi",
+            "runtime_module_base": "0x7ff810000000",
+            "events": [
+                {"ts_ms": 100, "tid": 1, "target": "app.exe!main", "addr": "0x7ff810001000"},
+                {"ts_ms": 105, "tid": 1, "target": "helper.dll!foo", "addr": "0x7ff820001234"},
+            ],
+        }
+        multi_corr = frida_core.correlate_capture_with_static(legacy_multi, "0x180000000", [])
+        self.assertEqual(0, multi_corr["matched_annotations"])
+        self.assertEqual(2, multi_corr["skipped_other_modules"])
+
 
 if __name__ == "__main__":
     unittest.main()

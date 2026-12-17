@@ -3288,7 +3288,7 @@ def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base,
                 conflicts.append({'kind': 'signature', 'rva': hex(rva), 'ghidra_addr': ghidra_addr, 'ida_addr': ida_addr, 'ghidra_signature': g_sig, 'ida_signature': i_sig})
     return {'direction': direction, 'ghidra_image_base': hex(g_base), 'ida_image_base': hex(i_base), 'delta': hex(g_base - i_base), 'matched_functions': len(pairs), 'renames': renames, 'comments': comments, 'signatures': signatures, 'conflicts': conflicts, 'summary': {'matched_functions': len(pairs), 'renames': len(renames), 'comments': len(comments), 'signatures': len(signatures), 'conflicts': len(conflicts)}}
 # <<< end generated from ghydra/core/ida_sync.py
-# >>> generated from ghydra/core/frida_trace.py (0ecab0d6e4a09ab2) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/frida_trace.py (e8a0b567f3995ce4) — edit the core, then run scripts/gen_core.py
 _CORE_FRIDA_MAX_CAPTURE_EVENTS = 5000
 
 _CORE_FRIDA_MAX_HOOKS = 64
@@ -3647,6 +3647,39 @@ def _core_frida_correlate_capture_with_static(capture, ghidra_image_base, ghidra
         if htgt and hmod and (len(target_modules.get(htgt, ())) == 1) and (htgt not in hook_module_by_target):
             hook_module_by_target[htgt] = hmod
     mod_base = _core_frida_parse_ea(capture.get('runtime_module_base'))
+    effective_modules: set[str] = set()
+    fired_hook_ids: set[str] = set()
+    for ev in capture.get('events') or []:
+        if not isinstance(ev, dict):
+            continue
+        ev_tgt = str(ev.get('target') or '').strip()
+        ev_hid = str(ev.get('hook_id') or '').strip()
+        if ev_hid:
+            fired_hook_ids.add(ev_hid)
+        ev_mod = str(ev.get('module') or '').strip()
+        if not ev_mod and ev_hid:
+            ev_mod = hook_module_by_id.get(ev_hid, '')
+        if not ev_mod and '!' in ev_tgt:
+            ev_mod = ev_tgt.split('!', 1)[0].strip()
+        if not ev_mod and ev_tgt:
+            ev_mod = hook_module_by_target.get(ev_tgt, '')
+        ev_mod_norm_pre = _core_frida_normalize_module_identity(ev_mod)
+        if ev_mod_norm_pre:
+            effective_modules.add(ev_mod_norm_pre)
+    for hk in capture.get('hooks') or []:
+        if not isinstance(hk, dict):
+            continue
+        hid = str(hk.get('id') or '').strip()
+        if hid and hid in fired_hook_ids:
+            continue
+        htgt = str(hk.get('target') or '').strip()
+        hmod = str(hk.get('module') or '').strip()
+        if not hmod and '!' in htgt:
+            hmod = htgt.split('!', 1)[0].strip()
+        hmod_norm = _core_frida_normalize_module_identity(hmod)
+        if hmod_norm:
+            effective_modules.add(hmod_norm)
+    single_module_capture = not capture_mod_set and (not target_identities) and (len(effective_modules) <= 1)
     grouped: Dict[tuple[int, str], Dict[str, Any]] = {}
     skipped_other_modules = 0
     skipped_modules: set[str] = set()
@@ -3673,7 +3706,7 @@ def _core_frida_correlate_capture_with_static(capture, ghidra_image_base, ghidra
             continue
         rva = _core_frida_parse_ea(ev.get('rva'))
         if rva is None and mod_base is not None:
-            can_use_cap_base = not ev_mod_norm and (not ambiguous_target) or (capture_mod_set and _core_frida_module_matches_program(ev_module, capture_mod_set)) or (target_identities and _core_frida_module_matches_program(ev_module, target_identities))
+            can_use_cap_base = not ev_mod_norm and (not ambiguous_target) or (capture_mod_set and _core_frida_module_matches_program(ev_module, capture_mod_set)) or (target_identities and _core_frida_module_matches_program(ev_module, target_identities)) or (single_module_capture and (not ambiguous_target))
             rt = _core_frida_parse_ea(ev.get('addr'))
             if rt is not None:
                 if not can_use_cap_base and ev_mod_norm:
