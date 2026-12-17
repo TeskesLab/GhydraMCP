@@ -450,6 +450,95 @@ class EmuAbiAndBoundingTests(unittest.TestCase):
                 uc_inst.mem_read(emu_core.DEFAULT_HEAP_ADDR + 0x2000, 11),
             )
 
+    def test_signed_negative_stack_args_and_out_of_range_values(self):
+        self.assertEqual(0xFFFFFFFF, emu_core.encode_word_arg(-1, 32))
+        self.assertEqual(0xFFFFFFFFFFFFFFFF, emu_core.encode_word_arg(-1, 64))
+        with self.assertRaises(ValueError):
+            emu_core.encode_word_arg(-(1 << 32) - 1, 32)
+        with self.assertRaises(ValueError):
+            emu_core.encode_word_arg(1 << 32, 32)
+
+        uc_mod, x86_const, _arm64_const = _make_fake_unicorn({})
+        created = []
+        orig_uc = uc_mod.Uc
+
+        def _capture_uc(arch, mode):
+            inst = orig_uc(arch, mode)
+            created.append(inst)
+            return inst
+
+        uc_mod.Uc = _capture_uc
+        stack_top = emu_core.DEFAULT_STACK_ADDR + emu_core.DEFAULT_STACK_SIZE - 0x200 - 4
+        with mock.patch.dict(os.environ, {"GHYDRA_EMU": "1"}, clear=False), \
+             mock.patch.dict(sys.modules, {"unicorn": uc_mod, "unicorn.x86_const": x86_const}):
+            res = emu_helper.emulate_bytes(
+                "c3", "x86", "0x1000", args=[-1, -2147483648], max_steps=5
+            )
+            self.assertEqual("returned", res["stop_reason"])
+            self.assertEqual(b"\xff\xff\xff\xff", created[-1].mem_read(stack_top + 4, 4))
+            self.assertEqual(b"\x00\x00\x00\x80", created[-1].mem_read(stack_top + 8, 4))
+
+            bres = bridge.emu_run.__wrapped__(
+                code_hex="c3", arch="x86", base_addr="0x1000", args_json="[-1]", max_steps=5,
+            )
+            self.assertTrue(bres["success"], bres)
+            self.assertEqual(b"\xff\xff\xff\xff", created[-1].mem_read(stack_top + 4, 4))
+
+            bad = bridge.emu_run.__wrapped__(
+                code_hex="c3", arch="x86", base_addr="0x1000",
+                args_json=f"[{1 << 32}]", max_steps=5,
+            )
+            self.assertFalse(bad["success"])
+            self.assertEqual("EMU_INVALID_INPUT", bad["error"]["code"])
+
+    def test_riscv_spills_arguments_past_a7_onto_stack(self):
+        for rv in ("riscv32", "riscv64"):
+            cc = emu_core.calling_convention_for(rv)
+            self.assertTrue(cc["stack_args"], rv)
+            self.assertEqual(8, len(cc["arg_regs"]), rv)
+            ptr = 4 if rv == "riscv32" else 8
+            self.assertEqual(0, emu_core.stack_arg_offset(0, cc, rv, ptr))
+            self.assertEqual(ptr, emu_core.stack_arg_offset(1, cc, rv, ptr))
+
+        uc_mod, x86_const, _arm64_const = _make_fake_unicorn({})
+        riscv_const = SimpleNamespace(
+            UC_RISCV_REG_PC=2, UC_RISCV_REG_SP=3, UC_RISCV_REG_RA=30,
+            UC_RISCV_REG_A0=10, UC_RISCV_REG_A1=11, UC_RISCV_REG_A2=12, UC_RISCV_REG_A3=13,
+            UC_RISCV_REG_A4=14, UC_RISCV_REG_A5=15, UC_RISCV_REG_A6=16, UC_RISCV_REG_A7=17,
+        )
+        created = []
+        orig_uc = uc_mod.Uc
+
+        def _capture_uc(arch, mode):
+            inst = orig_uc(arch, mode)
+            created.append(inst)
+            return inst
+
+        uc_mod.Uc = _capture_uc
+        args = [1, 2, 3, 4, 5, 6, 7, 8, 0x99, -1]
+        stack_top = emu_core.DEFAULT_STACK_ADDR + emu_core.DEFAULT_STACK_SIZE - 0x200
+        with mock.patch.dict(os.environ, {"GHYDRA_EMU": "1"}, clear=False), \
+             mock.patch.dict(sys.modules, {
+                 "unicorn": uc_mod,
+                 "unicorn.x86_const": x86_const,
+                 "unicorn.riscv_const": riscv_const,
+             }):
+            res = emu_helper.emulate_bytes("13000000", "riscv64", "0x1000", args=args, max_steps=5)
+            self.assertEqual("returned", res["stop_reason"])
+            uc_inst = created[-1]
+            self.assertEqual(1, uc_inst.regs[riscv_const.UC_RISCV_REG_A0])
+            self.assertEqual(8, uc_inst.regs[riscv_const.UC_RISCV_REG_A7])
+            self.assertEqual((0x99).to_bytes(8, "little"), uc_inst.mem_read(stack_top, 8))
+            self.assertEqual(b"\xff" * 8, uc_inst.mem_read(stack_top + 8, 8))
+
+            bres = bridge.emu_run.__wrapped__(
+                code_hex="13000000", arch="riscv64", base_addr="0x1000",
+                args_json=json.dumps(args), max_steps=5,
+            )
+            self.assertTrue(bres["success"], bres)
+            self.assertEqual((0x99).to_bytes(8, "little"), created[-1].mem_read(stack_top, 8))
+            self.assertEqual(b"\xff" * 8, created[-1].mem_read(stack_top + 8, 8))
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -200,7 +200,7 @@ def emulate_bytes(
         msg = str(exc)
         if "Unsupported" in msg:
             code = "EMU_UNSUPPORTED_ARCH"
-        elif "emulator argument bound" in msg or "emulator mapped-byte budget" in msg:
+        elif "emulator argument bound" in msg or "emulator mapped-byte budget" in msg or "out of range for " in msg:
             code = "EMU_INVALID_INPUT"
         else:
             code = "EMU_ERROR"
@@ -305,15 +305,20 @@ def emulate_bytes(
             arg_values.append(parsed_val if parsed_val is not None else 0)
 
     arg_regs = req["cc"]["arg_regs"]
+    bits = int(req["arch"]["bits"])
     for idx, val in enumerate(arg_values):
+        try:
+            encoded = core_emu.encode_word_arg(val, bits)
+        except ValueError as exc:
+            raise EmuError(str(exc), code="EMU_INVALID_INPUT") from exc
         if idx < len(arg_regs):
             rid = _reg_constant(uc_mod, canon, arg_regs[idx])
             if rid is not None:
-                mu.reg_write(rid, val)
+                mu.reg_write(rid, encoded)
         elif req["cc"]["stack_args"]:
             slot = idx - len(arg_regs)
             offset = core_emu.stack_arg_offset(slot, req["cc"], canon, ptr_size)
-            mu.mem_write(sp_top + offset, val.to_bytes(ptr_size, endian_str))
+            mu.mem_write(sp_top + offset, encoded.to_bytes(ptr_size, endian_str))
 
     for r_name, r_val in req["regs"].items():
         rid = _reg_constant(uc_mod, canon, r_name)

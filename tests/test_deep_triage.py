@@ -500,6 +500,107 @@ class BridgeExtractionIsolationTests(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_elf_load_base_from_program_headers_and_pie_or_missing_headers(self):
+        # 64-bit ET_EXEC with PT_LOAD at p_vaddr=0x400000, p_offset=0
+        elf64 = bytearray(128)
+        elf64[0:4] = b"\x7fELF"
+        elf64[4] = 2
+        elf64[5] = 1
+        elf64[6] = 1
+        struct.pack_into("<HHIQQQ", elf64, 16, 2, 62, 1, 0x401000, 64, 0)
+        struct.pack_into("<HHHHHH", elf64, 52, 64, 56, 1, 0, 0, 0)
+        struct.pack_into("<IIQQQQQQ", elf64, 64, 1, 5, 0, 0x400000, 0x400000, 0x200, 0x200, 0x1000)
+        parsed64 = core_triage.parse_basic_binary_header(bytes(elf64))
+        self.assertEqual("0x400000", parsed64["image_base"])
+
+        # 32-bit ET_EXEC with PT_LOAD at p_vaddr=0x8048000, p_offset=0
+        elf32 = bytearray(96)
+        elf32[0:4] = b"\x7fELF"
+        elf32[4] = 1
+        elf32[5] = 1
+        elf32[6] = 1
+        struct.pack_into("<HHIIIII", elf32, 16, 2, 3, 1, 0x8048100, 52, 0, 0)
+        struct.pack_into("<HHHHHH", elf32, 40, 52, 32, 1, 0, 0, 0)
+        struct.pack_into("<IIIIIIII", elf32, 52, 1, 0, 0x8048000, 0x8048000, 0x100, 0x100, 5, 0x1000)
+        parsed32 = core_triage.parse_basic_binary_header(bytes(elf32))
+        self.assertEqual("0x8048000", parsed32["image_base"])
+
+        # PIE ET_DYN with no PHDRs still reports 0x0; ET_EXEC without PHDRs does not fabricate 0x0
+        dyn = bytearray(64)
+        dyn[0:4] = b"\x7fELF"
+        dyn[4] = 2
+        dyn[5] = 1
+        dyn[6] = 1
+        struct.pack_into("<HHIQQQ", dyn, 16, 3, 62, 1, 0x1000, 64, 0)
+        self.assertEqual("0x0", core_triage.parse_basic_binary_header(bytes(dyn))["image_base"])
+        self.assertEqual("", core_triage.parse_basic_binary_header(_make_minimal_elf64())["image_base"])
+
+    def test_java_class_is_not_classified_as_macho(self):
+        java_class = b"\xca\xfe\xba\xbe\x00\x00\x00\x3d" + b"\x00" * 24  # JDK 17 (major=61)
+        fat_macho = b"\xca\xfe\xba\xbe\x00\x00\x00\x02" + b"\x00" * 40   # 2 fat arches
+
+        self.assertEqual("class", core_triage.sniff_executable_format(java_class))
+        self.assertEqual("class", core_triage.parse_basic_binary_header(java_class)["format"])
+        self.assertEqual("mach-o", core_triage.sniff_executable_format(fat_macho))
+        self.assertEqual("FAT_UNIVERSAL", core_triage.parse_basic_binary_header(fat_macho).get("type"))
+
+        tree = core_triage.classify_extracted_tree([
+            {"path": "com/example/App.class", "size": 32, "head": java_class},
+            {"path": "Contents/MacOS/universal", "size": 48, "head": fat_macho},
+        ])
+        self.assertEqual(1, tree["by_format"].get("class"))
+        self.assertEqual(["Contents/MacOS/universal"], [item["path"] for item in tree["executables"]])
+
+    def test_inspect_layout_builtin_reads_overview_facts_and_details_schema(self):
+        # Construct an ELF with shstrtab + section headers + DT_NEEDED via existing triage helpers,
+        # or test against both realistic overview() payloads matching ghydra.triage.overview().
+        with tempfile.NamedTemporaryFile(suffix=".elf", delete=False) as tf:
+            tf.write(_make_minimal_elf64())
+            elf_path = tf.name
+        with tempfile.NamedTemporaryFile(suffix=".exe", delete=False) as tf:
+            tf.write(_make_minimal_pe64())
+            pe_path = tf.name
+        try:
+            elf_ov = {
+                "format": "elf",
+                "facts": {"class": 64},
+                "details": {
+                    "program_headers": [{"type": "PT_LOAD", "offset": "0x0", "vaddr": "0x400000"}],
+                    "section_headers": [
+                        {"name": "", "type": "SHT_NULL", "address": "0x0", "size": 0},
+                        {"name": ".text", "type": "SHT_PROGBITS", "address": "0x401000", "size": 512},
+                    ],
+                    "needed": ["libc.so.6", "libpthread.so.0"],
+                },
+            }
+            pe_ov = {
+                "format": "pe",
+                "facts": {"image_base": "0x140000000", "import_count": 3},
+                "details": {
+                    "sections": [{"name": ".text", "virtual_address": "0x1000", "virtual_size": 512, "raw_size": 512}],
+                    "imports": [
+                        {"dll": "KERNEL32.dll", "functions": ["CreateFileW", "ReadFile"]},
+                        {"dll": "ADVAPI32.dll", "functions": ["RegOpenKeyExW"]},
+                    ],
+                },
+            }
+            with mock.patch("importlib.util.find_spec", return_value=None):
+                with mock.patch("ghydra.triage.overview", return_value=elf_ov):
+                    r_elf = deep_triage.inspect_layout(elf_path)
+                self.assertEqual("0x400000", r_elf["image_base"])
+                self.assertEqual(1, r_elf["sections_count"])
+                self.assertEqual(".text", r_elf["sections"][0]["name"])
+                self.assertEqual(["libc.so.6", "libpthread.so.0"], r_elf["libraries"])
+
+                with mock.patch("ghydra.triage.overview", return_value=pe_ov):
+                    r_pe = deep_triage.inspect_layout(pe_path)
+                self.assertEqual(["KERNEL32.dll", "ADVAPI32.dll"], r_pe["libraries"])
+                self.assertEqual(3, r_pe["imports_count"])
+                self.assertEqual(1, r_pe["sections_count"])
+        finally:
+            os.unlink(elf_path)
+            os.unlink(pe_path)
+
 
 if __name__ == "__main__":
     unittest.main()

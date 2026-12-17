@@ -326,6 +326,10 @@ def build_capture_agent_js(
         "    send({type: 'hook_error', hook_id: h.id, target: h.target, error: 'Could not resolve target address'});\n"
         "    return;\n"
         "  }\n"
+        "  var resolvedMod = h.module || '';\n"
+        "  if (!resolvedMod) {\n"
+        "    try { var mObj = Process.findModuleByAddress(addr); if (mObj && mObj.name) resolvedMod = mObj.name; } catch (e) {}\n"
+        "  }\n"
         "  try {\n"
         "    Interceptor.attach(addr, {\n"
         "      onEnter: function (args) {\n"
@@ -335,7 +339,7 @@ def build_capture_agent_js(
         "        if (h.backtrace) {\n"
         "          try { bt = Thread.backtrace(this.context, Backtracer.ACCURATE).slice(0, 8).map(function (p) { return p.toString(); }); } catch (e) { bt = null; }\n"
         "        }\n"
-        "        this._ghydraCall = {ts_ms: Date.now(), tid: Process.getCurrentThreadId(), hook_id: h.id, target: h.target, addr: addr.toString(), rva: h.rva, args: parsed, backtrace: bt};\n"
+        "        this._ghydraCall = {ts_ms: Date.now(), tid: Process.getCurrentThreadId(), hook_id: h.id, target: h.target, module: resolvedMod || null, addr: addr.toString(), rva: h.rva, args: parsed, backtrace: bt};\n"
         "        if (!h.read_return) {\n"
         "          this._ghydraCall.phase = 'enter';\n"
         "          emitEvent(this._ghydraCall);\n"
@@ -348,7 +352,7 @@ def build_capture_agent_js(
         "        emitEvent(this._ghydraCall);\n"
         "      }\n"
         "    });\n"
-        "    send({type: 'hook_ready', hook_id: h.id, target: h.target, addr: addr.toString()});\n"
+        "    send({type: 'hook_ready', hook_id: h.id, target: h.target, module: resolvedMod || null, addr: addr.toString()});\n"
         "  } catch (e) {\n"
         "    send({type: 'hook_error', hook_id: h.id, target: h.target, error: String(e)});\n"
         "  }\n"
@@ -495,10 +499,35 @@ def compare_process_captures(capture_a: Dict[str, Any], capture_b: Dict[str, Any
     }
 
 
+def _normalize_module_identity(value: Any) -> str:
+    text = str(value or "").strip()
+    if not text:
+        return ""
+    parts = [p for p in re.split(r"[/\\]+", text) if p]
+    return (parts[-1] if parts else text).lower()
+
+
+def _module_matches_program(event_module: str, target_identities: set[str]) -> bool:
+    ev_norm = _normalize_module_identity(event_module)
+    if not ev_norm or not target_identities:
+        return False
+    if ev_norm in target_identities:
+        return True
+    for tgt in target_identities:
+        if "." not in ev_norm and tgt.startswith(ev_norm + "."):
+            return True
+        if "." not in tgt and ev_norm.startswith(tgt + "."):
+            return True
+    return False
+
+
 def correlate_capture_with_static(
     capture: Dict[str, Any],
     ghidra_image_base: Any,
     ghidra_functions: Optional[List[Dict[str, Any]]] = None,
+    *,
+    program_name: str = "",
+    executable_path: str = "",
 ) -> Dict[str, Any]:
     """Translate captured runtime hooks and Stalker blocks onto Ghidra static addresses."""
     g_base = parse_frida_ea(ghidra_image_base)
@@ -528,22 +557,86 @@ def correlate_capture_with_static(
                 return nm
         return ""
 
+    target_identities = {
+        ident
+        for ident in (_normalize_module_identity(program_name), _normalize_module_identity(executable_path))
+        if ident
+    }
+    capture_module = str(capture.get("module_name") or "").strip()
+    capture_mod_norm = _normalize_module_identity(capture_module)
+    capture_mod_set = {capture_mod_norm} if capture_mod_norm else set()
+
+    hook_module_by_id: Dict[str, str] = {}
+    target_modules: Dict[str, set[str]] = {}
+    for hk in (capture.get("hooks") or []):
+        if not isinstance(hk, dict):
+            continue
+        hid = str(hk.get("id") or "").strip()
+        htgt = str(hk.get("target") or "").strip()
+        hmod = str(hk.get("module") or "").strip()
+        if not hmod and "!" in htgt:
+            hmod = htgt.split("!", 1)[0].strip()
+        if hid and hmod:
+            hook_module_by_id[hid] = hmod
+        if htgt and hmod:
+            hmod_norm = _normalize_module_identity(hmod)
+            if hmod_norm:
+                target_modules.setdefault(htgt, set()).add(hmod_norm)
+
+    hook_module_by_target: Dict[str, str] = {}
+    for hk in (capture.get("hooks") or []):
+        if not isinstance(hk, dict):
+            continue
+        htgt = str(hk.get("target") or "").strip()
+        hmod = str(hk.get("module") or "").strip()
+        if not hmod and "!" in htgt:
+            hmod = htgt.split("!", 1)[0].strip()
+        if htgt and hmod and len(target_modules.get(htgt, ())) == 1 and htgt not in hook_module_by_target:
+            hook_module_by_target[htgt] = hmod
+
     mod_base = parse_frida_ea(capture.get("runtime_module_base"))
-    grouped: Dict[int, Dict[str, Any]] = {}
+    grouped: Dict[tuple[int, str], Dict[str, Any]] = {}
+    skipped_other_modules = 0
+    skipped_modules: set[str] = set()
     for ev in (capture.get("events") or []):
         if not isinstance(ev, dict):
             continue
+        ev_tgt = str(ev.get("target") or "").strip()
+        ev_hid = str(ev.get("hook_id") or "").strip()
+        ev_module = str(ev.get("module") or "").strip()
+        if not ev_module and ev_hid:
+            ev_module = hook_module_by_id.get(ev_hid, "")
+        if not ev_module and "!" in ev_tgt:
+            ev_module = ev_tgt.split("!", 1)[0].strip()
+        if not ev_module and ev_tgt:
+            ev_module = hook_module_by_target.get(ev_tgt, "")
+        if not ev_module:
+            ev_module = capture_module
+        ev_mod_norm = _normalize_module_identity(ev_module)
+
+        if target_identities and ev_mod_norm and not _module_matches_program(ev_module, target_identities):
+            skipped_other_modules += 1
+            skipped_modules.add(ev_module)
+            continue
+
         rva = parse_frida_ea(ev.get("rva"))
         if rva is None and mod_base is not None:
-            rt = parse_frida_ea(ev.get("addr"))
-            if rt is not None and rt >= mod_base:
-                rva = rt - mod_base
+            can_use_cap_base = (
+                not ev_mod_norm
+                or (capture_mod_set and _module_matches_program(ev_module, capture_mod_set))
+                or (target_identities and _module_matches_program(ev_module, target_identities))
+            )
+            if can_use_cap_base:
+                rt = parse_frida_ea(ev.get("addr"))
+                if rt is not None and rt >= mod_base:
+                    rva = rt - mod_base
         if rva is None:
             continue
         static_ea = g_base + rva
-        slot = grouped.setdefault(static_ea, {
+        slot = grouped.setdefault((static_ea, ev_mod_norm), {
             "static_addr": hex(static_ea),
             "rva": hex(rva),
+            "module": ev_module,
             "target": str(ev.get("target") or ""),
             "function": _lookup_fn(static_ea),
             "call_count": 0,
@@ -559,11 +652,13 @@ def correlate_capture_with_static(
             slot["sample_args"].append(args)
 
     ann_rows: List[Dict[str, Any]] = []
-    for static_ea in sorted(grouped):
-        slot = grouped[static_ea]
+    for key in sorted(grouped):
+        slot = grouped[key]
         parts = [f"Frida observed {slot['call_count']}x"]
         if slot["target"]:
             parts.append(f"hook={slot['target']}")
+        if slot["module"] and "!" not in slot["target"]:
+            parts.append(f"mod={slot['module']}")
         if slot["sample_args"]:
             parts.append(f"args={json.dumps(slot['sample_args'][0], default=str)[:120]}")
         if slot["sample_retvals"]:
@@ -572,23 +667,35 @@ def correlate_capture_with_static(
         ann_rows.append({
             "static_addr": slot["static_addr"],
             "rva": slot["rva"],
+            "module": slot["module"],
             "function": slot["function"],
             "call_count": slot["call_count"],
             "comment": comment,
         })
 
+    stalker_mod = str(capture.get("stalker_module") or capture_module or "").strip()
+    stalker_matches = True
+    if target_identities and stalker_mod and not _module_matches_program(stalker_mod, target_identities):
+        stalker_matches = False
+        if capture.get("coverage_rvas"):
+            skipped_modules.add(stalker_mod)
+
     cov_static: List[str] = []
-    for raw_rva in (capture.get("coverage_rvas") or []):
-        rva = parse_frida_ea(raw_rva)
-        if rva is not None:
-            cov_static.append(hex(g_base + rva))
+    if stalker_matches:
+        for raw_rva in (capture.get("coverage_rvas") or []):
+            rva = parse_frida_ea(raw_rva)
+            if rva is not None:
+                cov_static.append(hex(g_base + rva))
 
     return {
         "capture_id": str(capture.get("id") or ""),
+        "program_name": str(program_name or ""),
         "ghidra_image_base": hex(g_base),
         "runtime_module_base": hex(mod_base) if mod_base is not None else None,
         "matched_annotations": len(ann_rows),
         "annotations": ann_rows,
+        "skipped_other_modules": skipped_other_modules,
+        "skipped_modules": sorted(skipped_modules),
         "coverage_block_count": len(set(cov_static)),
         "coverage_static_addrs": sorted(set(cov_static))[:200],
     }

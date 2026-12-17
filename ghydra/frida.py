@@ -433,6 +433,8 @@ def capture_scenario(
         "spawn": bool(spawn),
         "runtime_module_base": hex(core_frida.parse_frida_ea(runtime_module_base)) if core_frida.parse_frida_ea(runtime_module_base) is not None else None,
         "static_image_base": hex(core_frida.parse_frida_ea(static_image_base)) if core_frida.parse_frida_ea(static_image_base) is not None else None,
+        "module_name": str(module_name or "").strip() or None,
+        "stalker_module": str(stalker_module or "").strip() or None,
         "hooks": norm_hooks,
         "ready_hooks": ready_hooks,
         "hook_errors": hook_errors,
@@ -528,8 +530,19 @@ def correlate_to_ghidra(
         elif isinstance(fn_resp.get("data"), list):
             fn_list = [f for f in fn_resp["data"] if isinstance(f, dict)]
 
+    program_name = str(info.get("name") or info.get("programName") or "").strip()
+    executable_path = str(
+        info.get("executablePath") or info.get("executable_path") or info.get("executable") or ""
+    ).strip()
+
     try:
-        corr = core_frida.correlate_capture_with_static(capture, g_base, fn_list)
+        corr = core_frida.correlate_capture_with_static(
+            capture,
+            g_base,
+            fn_list,
+            program_name=program_name,
+            executable_path=executable_path,
+        )
     except ValueError as exc:
         raise FridaError(str(exc), code="FRIDA_ERROR") from exc
 

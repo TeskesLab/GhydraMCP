@@ -137,7 +137,20 @@ def calling_convention_for(arch: str, os_hint: str = "") -> Dict[str, Any]:
         return {"arg_regs": ["r0", "r1", "r2", "r3"], "ret_reg": "r0", "sp_reg": "sp", "pc_reg": "pc", "lr_reg": "lr", "stack_args": True}
     if canon in ("mips32", "mips64"):
         return {"arg_regs": ["a0", "a1", "a2", "a3"], "ret_reg": "v0", "sp_reg": "sp", "pc_reg": "pc", "lr_reg": "ra", "stack_args": True}
-    return {"arg_regs": ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"], "ret_reg": "a0", "sp_reg": "sp", "pc_reg": "pc", "lr_reg": "ra", "stack_args": False}
+    return {"arg_regs": ["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"], "ret_reg": "a0", "sp_reg": "sp", "pc_reg": "pc", "lr_reg": "ra", "stack_args": True}
+
+
+def encode_word_arg(val: int, bits: int) -> int:
+    """Validate an integer argument against *bits* width and encode as unsigned two's complement."""
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f"Expected integer argument, got {val!r}.")
+    if bits <= 0:
+        raise ValueError(f"Invalid architecture bit width {bits!r}.")
+    lo = -(1 << (bits - 1))
+    hi = (1 << bits) - 1
+    if val < lo or val > hi:
+        raise ValueError(f"Argument value {val} out of range for {bits}-bit word ({lo}..{hi}).")
+    return val & hi
 
 
 def stack_arg_offset(slot: int, cc: Dict[str, Any], arch: str, ptr_size: int) -> int:
@@ -363,6 +376,8 @@ def validate_emu_request(
                     )
                 estimated_mapped += max(len(text_val.encode("utf-8")) + 1, 0x100)
             estimated_mapped += max(0x1000, -(-max(1, int(out_len or 0)) // 0x1000) * 0x1000)
+        elif isinstance(arg, int) and not isinstance(arg, bool):
+            encode_word_arg(arg, arch_info["bits"])
         elif isinstance(arg, str):
             text_len = len(arg.encode("utf-8")) + 1
             if text_len > MAX_EMU_ARG_BYTES:
