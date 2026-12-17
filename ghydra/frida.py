@@ -532,7 +532,11 @@ def correlate_to_ghidra(
 
     program_name = str(info.get("name") or info.get("programName") or "").strip()
     executable_path = str(
-        info.get("executablePath") or info.get("executable_path") or info.get("executable") or ""
+        info.get("path")
+        or info.get("executablePath")
+        or info.get("executable_path")
+        or info.get("executable")
+        or ""
     ).strip()
 
     try:

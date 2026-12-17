@@ -416,7 +416,7 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - load_annotations requires a JSON dict with a list 'annotations' field, raising X64DBG_NO_FILE on read error or X64DBG_BAD_ARGS on malformed JSON/schema [ghydra/x64dbg.py:load_annotations]
 - _walk_for_plugin_config skips dot-prefixed directories and enforces max_depth (default 4) [ghydra/x64dbg.py:_walk_for_plugin_config]
 - deep_triage.inspect_layout() builtin fallback populates sections, libraries, imports_count, exports_count, and ELF image_base from triage.overview() facts/details and reports raw_size=0 (while preserving virtual_size) for ELF SHT_NOBITS sections [ghydra/deep_triage.py:inspect_layout]
-- frida.correlate_to_ghidra() forwards active Ghidra /program name and executablePath into correlate_capture_with_static so annotations and coverage stay scoped to the loaded module [ghydra/frida.py:correlate_to_ghidra]
+- frida.correlate_to_ghidra() forwards active Ghidra /program name and path (with executablePath fallback) into correlate_capture_with_static so annotations and coverage stay scoped to the loaded module [ghydra/frida.py:correlate_to_ghidra]
 - emu.emulate_bytes() encodes every integer argument with encode_word_arg before register/stack writes and maps out-of-range integer arguments to EMU_INVALID_INPUT [ghydra/emu.py:emulate_bytes]
 
 </details>

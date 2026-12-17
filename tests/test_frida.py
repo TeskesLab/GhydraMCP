@@ -606,6 +606,69 @@ class ConfigLoaderAllowlistTests(unittest.TestCase):
         self.assertEqual(0, ambig_corr["matched_annotations"])
         self.assertEqual(1, ambig_corr["skipped_other_modules"])
 
+        # Real /program emits executable under `path` (e.g. when renamed in Ghidra project).
+        renamed_resp_data = {
+            "name": "analysis_copy",
+            "path": "C:\\bins\\app.exe",
+            "imageBase": "0x140000000",
+        }
+
+        class _RenamedClient:
+            def get(self, endpoint, params=None):
+                if endpoint == "program":
+                    return {"success": True, "result": renamed_resp_data}
+                if endpoint == "functions":
+                    return {"success": True, "result": [{"address": "140001000", "name": "exe_entry", "size": 0x80}]}
+                raise AssertionError(endpoint)
+
+        with mock.patch("ghydra.frida.load_capture", return_value=mixed_capture):
+            ren_drv = frida_helper.correlate_to_ghidra(_RenamedClient(), "cap-mixed-mod", apply_comments=False)
+        self.assertEqual(1, ren_drv["matched_annotations"])
+        self.assertEqual(1, ren_drv["skipped_other_modules"])
+
+        with mock.patch.object(bridge, "_frida_load_capture", return_value=mixed_capture), \
+             mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+             mock.patch.object(bridge, "safe_get", side_effect=lambda _p, ep, params=None: _RenamedClient().get(ep, params)):
+            ren_br = bridge.frida_correlate.__wrapped__(capture_id="cap-mixed-mod", apply_comments=False)
+        self.assertTrue(ren_br["success"], ren_br)
+        self.assertEqual(1, ren_br["result"]["matched_annotations"])
+        self.assertEqual(1, ren_br["result"]["skipped_other_modules"])
+
+        # Forwarded export (kernel32.dll!CreateFileW -> KernelBase.dll) resolves owning module via findModuleByAddress.
+        fwd_hooks = frida_core.normalize_hook_specs([{"target": "kernel32.dll!CreateFileW"}])
+        fwd_js = frida_core.build_capture_agent_js(fwd_hooks)
+        self.assertIn("Process.findModuleByAddress(addr)", fwd_js)
+        self.assertNotIn("if (!resolvedMod)", fwd_js.split("Process.findModuleByAddress(addr)")[0])
+        self.assertIn("rva: resolvedRva", fwd_js)
+
+        fwd_capture = {
+            "id": "cap-fwd",
+            "runtime_module_base": "0x7ff820000000",
+            "hooks": [{"id": "h0", "target": "kernel32.dll!CreateFileW", "module": "kernel32.dll"}],
+            "events": [
+                {
+                    "ts_ms": 100, "tid": 1, "hook_id": "h0",
+                    "target": "kernel32.dll!CreateFileW",
+                    "module": "KernelBase.dll",
+                    "addr": "0x7ff820001200",
+                    "args": ["foo.txt"],
+                },
+            ],
+        }
+        kb_corr = frida_core.correlate_capture_with_static(
+            fwd_capture, "0x180000000", [], program_name="KernelBase.dll"
+        )
+        self.assertEqual(1, kb_corr["matched_annotations"])
+        self.assertEqual("0x180001200", kb_corr["annotations"][0]["static_addr"])
+        self.assertEqual("KernelBase.dll", kb_corr["annotations"][0]["module"])
+        self.assertIn("mod=KernelBase.dll", kb_corr["annotations"][0]["comment"])
+
+        k32_corr = frida_core.correlate_capture_with_static(
+            fwd_capture, "0x180000000", [], program_name="kernel32.dll"
+        )
+        self.assertEqual(0, k32_corr["matched_annotations"])
+        self.assertEqual(1, k32_corr["skipped_other_modules"])
+
 
 if __name__ == "__main__":
     unittest.main()

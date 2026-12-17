@@ -326,10 +326,16 @@ def build_capture_agent_js(
         "    send({type: 'hook_error', hook_id: h.id, target: h.target, error: 'Could not resolve target address'});\n"
         "    return;\n"
         "  }\n"
-        "  var resolvedMod = h.module || '';\n"
-        "  if (!resolvedMod) {\n"
-        "    try { var mObj = Process.findModuleByAddress(addr); if (mObj && mObj.name) resolvedMod = mObj.name; } catch (e) {}\n"
-        "  }\n"
+        "  var resolvedMod = '';\n"
+        "  var resolvedRva = h.rva;\n"
+        "  try {\n"
+        "    var mObj = Process.findModuleByAddress(addr);\n"
+        "    if (mObj) {\n"
+        "      if (mObj.name) resolvedMod = mObj.name;\n"
+        "      if (!resolvedRva && mObj.base) resolvedRva = addr.sub(mObj.base).toString();\n"
+        "    }\n"
+        "  } catch (e) {}\n"
+        "  if (!resolvedMod) resolvedMod = h.module || '';\n"
         "  try {\n"
         "    Interceptor.attach(addr, {\n"
         "      onEnter: function (args) {\n"
@@ -339,7 +345,7 @@ def build_capture_agent_js(
         "        if (h.backtrace) {\n"
         "          try { bt = Thread.backtrace(this.context, Backtracer.ACCURATE).slice(0, 8).map(function (p) { return p.toString(); }); } catch (e) { bt = null; }\n"
         "        }\n"
-        "        this._ghydraCall = {ts_ms: Date.now(), tid: Process.getCurrentThreadId(), hook_id: h.id, target: h.target, module: resolvedMod || null, addr: addr.toString(), rva: h.rva, args: parsed, backtrace: bt};\n"
+        "        this._ghydraCall = {ts_ms: Date.now(), tid: Process.getCurrentThreadId(), hook_id: h.id, target: h.target, module: resolvedMod || null, addr: addr.toString(), rva: resolvedRva, args: parsed, backtrace: bt};\n"
         "        if (!h.read_return) {\n"
         "          this._ghydraCall.phase = 'enter';\n"
         "          emitEvent(this._ghydraCall);\n"
@@ -666,7 +672,12 @@ def correlate_capture_with_static(
         parts = [f"Frida observed {slot['call_count']}x"]
         if slot["target"]:
             parts.append(f"hook={slot['target']}")
-        if slot["module"] and "!" not in slot["target"]:
+        show_mod = bool(slot["module"]) and (
+            "!" not in slot["target"]
+            or _normalize_module_identity(slot["target"].split("!", 1)[0])
+            != _normalize_module_identity(slot["module"])
+        )
+        if show_mod:
             parts.append(f"mod={slot['module']}")
         if slot["sample_args"]:
             parts.append(f"args={json.dumps(slot['sample_args'][0], default=str)[:120]}")
