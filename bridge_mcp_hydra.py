@@ -3288,7 +3288,7 @@ def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base,
                 conflicts.append({'kind': 'signature', 'rva': hex(rva), 'ghidra_addr': ghidra_addr, 'ida_addr': ida_addr, 'ghidra_signature': g_sig, 'ida_signature': i_sig})
     return {'direction': direction, 'ghidra_image_base': hex(g_base), 'ida_image_base': hex(i_base), 'delta': hex(g_base - i_base), 'matched_functions': len(pairs), 'renames': renames, 'comments': comments, 'signatures': signatures, 'conflicts': conflicts, 'summary': {'matched_functions': len(pairs), 'renames': len(renames), 'comments': len(comments), 'signatures': len(signatures), 'conflicts': len(conflicts)}}
 # <<< end generated from ghydra/core/ida_sync.py
-# >>> generated from ghydra/core/frida_trace.py (f0d5a6f2de70aca3) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/frida_trace.py (e8a0b567f3995ce4) — edit the core, then run scripts/gen_core.py
 _CORE_FRIDA_MAX_CAPTURE_EVENTS = 5000
 
 _CORE_FRIDA_MAX_HOOKS = 64
@@ -3477,7 +3477,7 @@ def _core_frida_build_capture_agent_js(hooks, *, stalker_module='', max_events=2
     cap_preview = max(16, min(int(max_arg_preview), 4096))
     config = {'hooks': hooks, 'stalker_module': str(stalker_module or '').strip(), 'max_events': cap_events, 'max_arg_preview': cap_preview}
     cfg_json = json.dumps(config, separators=(',', ':'))
-    return f"'use strict';\nvar CONFIG = {cfg_json};\nvar EVENT_COUNT = 0;\nvar TRUNCATED_SENT = false;\nvar COV_BLOCKS = {{}};\nvar MODULE_BASES = {{}};\nfunction resolveModuleBase(modName) {{\n  if (modName && MODULE_BASES[modName]) return MODULE_BASES[modName];\n  var mods = Process.enumerateModules();\n  var m = null;\n  if (modName) {{\n    m = Process.findModuleByName(modName);\n  }} else if (mods.length > 0) {{\n    m = mods[0];\n  }}\n  if (m) {{\n    if (modName) MODULE_BASES[modName] = m;\n    return m;\n  }}\n  return null;\n}}\nfunction readArgVal(valPtr, kind) {{\n  try {{\n    if (kind === 'int') return valPtr.toInt32();\n    if (kind === 'uint') return valPtr.toUInt32();\n    if (kind === 'utf8') return valPtr.isNull() ? null : String(valPtr.readUtf8String(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'utf16') return valPtr.isNull() ? null : String(valPtr.readUtf16String(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'ansi') return valPtr.isNull() ? null : String(valPtr.readAnsiString(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'bytes') {{\n      if (valPtr.isNull()) return null;\n      var buf = valPtr.readByteArray(Math.min(64, CONFIG.max_arg_preview));\n      if (!buf) return null;\n      var u8 = new Uint8Array(buf);\n      var hex = [];\n      for (var i = 0; i < u8.length; i++) hex.push(('0' + u8[i].toString(16)).slice(-2));\n      return hex.join('');\n    }}\n    return valPtr.toString();\n  }} catch (e) {{\n    return valPtr.toString();\n  }}\n}}\nfunction emitEvent(ev) {{\n  if (EVENT_COUNT >= CONFIG.max_events) {{\n    if (!TRUNCATED_SENT) {{ TRUNCATED_SENT = true; send({{type: 'truncated', max_events: CONFIG.max_events}}); }}\n    return;\n  }}\n  EVENT_COUNT += 1;\n  ev.seq = EVENT_COUNT;\n  send({{type: 'event', event: ev}});\n}}\nfunction findExport(modName, symName) {{\n  if (modName) {{\n    var m = Process.findModuleByName(modName);\n    if (m && typeof m.findExportByName === 'function') return m.findExportByName(symName);\n    if (typeof Module.findExportByName === 'function') return Module.findExportByName(modName, symName);\n    return null;\n  }}\n  if (typeof Module.findGlobalExportByName === 'function') return Module.findGlobalExportByName(symName);\n  if (typeof Module.findExportByName === 'function') return Module.findExportByName(null, symName);\n  return null;\n}}\nfunction resolveHookAddress(h) {{\n  if (h.runtime_addr) return ptr(h.runtime_addr);\n  if (h.rva) {{\n    var m = resolveModuleBase(h.module || '');\n    if (m) return m.base.add(ptr(h.rva));\n  }}\n  if (h.kind === 'module_export') return findExport(h.module || '', h.symbol);\n  if (h.kind === 'export') return findExport(h.module || '', h.symbol);\n  if (h.kind === 'symbol') {{\n    try {{ return DebugSymbol.fromName(h.symbol).address; }} catch (e) {{ return null; }}\n  }}\n  return null;\n}}\nCONFIG.hooks.forEach(function (h) {{\n  var addr = resolveHookAddress(h);\n  if (!addr || addr.isNull()) {{\n    send({{type: 'hook_error', hook_id: h.id, target: h.target, error: 'Could not resolve target address'}});\n    return;\n  }}\n  try {{\n    Interceptor.attach(addr, {{\n      onEnter: function (args) {{\n        var parsed = [];\n        for (var i = 0; i < h.arg_count; i++) parsed.push(readArgVal(args[i], h.arg_types[i] || 'ptr'));\n        var bt = null;\n        if (h.backtrace) {{\n          try {{ bt = Thread.backtrace(this.context, Backtracer.ACCURATE).slice(0, 8).map(function (p) {{ return p.toString(); }}); }} catch (e) {{ bt = null; }}\n        }}\n        this._ghydraCall = {{ts_ms: Date.now(), tid: Process.getCurrentThreadId(), hook_id: h.id, target: h.target, addr: addr.toString(), rva: h.rva, args: parsed, backtrace: bt}};\n        if (!h.read_return) {{\n          this._ghydraCall.phase = 'enter';\n          emitEvent(this._ghydraCall);\n        }}\n      }},\n      onLeave: function (retval) {{\n        if (!h.read_return || !this._ghydraCall) return;\n        this._ghydraCall.phase = 'complete';\n        this._ghydraCall.retval = retval ? retval.toString() : null;\n        emitEvent(this._ghydraCall);\n      }}\n    }});\n    send({{type: 'hook_ready', hook_id: h.id, target: h.target, addr: addr.toString()}});\n  }} catch (e) {{\n    send({{type: 'hook_error', hook_id: h.id, target: h.target, error: String(e)}});\n  }}\n}});\nif (CONFIG.stalker_module) {{\n  var sm = resolveModuleBase(CONFIG.stalker_module);\n  if (sm) {{\n    var baseAddr = sm.base;\n    var endAddr = baseAddr.add(sm.size);\n    Process.enumerateThreads().slice(0, 8).forEach(function (th) {{\n      try {{\n        Stalker.follow(th.id, {{\n          events: {{compile: true}},\n          onReceive: function (events) {{\n            Stalker.parse(events, {{annotate: false}}).forEach(function (ev) {{\n              var p = ptr(ev[0]);\n              if (p.compare(baseAddr) >= 0 && p.compare(endAddr) < 0) COV_BLOCKS[p.sub(baseAddr).toString()] = 1;\n            }});\n          }}\n        }});\n      }} catch (e) {{}}\n    }});\n  }}\n}}\nrpc.exports = {{ getCoverage: function () {{ return Object.keys(COV_BLOCKS); }} }};\n"
+    return f"'use strict';\nvar CONFIG = {cfg_json};\nvar EVENT_COUNT = 0;\nvar TRUNCATED_SENT = false;\nvar COV_BLOCKS = {{}};\nvar MODULE_BASES = {{}};\nfunction resolveModuleBase(modName) {{\n  if (modName && MODULE_BASES[modName]) return MODULE_BASES[modName];\n  var mods = Process.enumerateModules();\n  var m = null;\n  if (modName) {{\n    m = Process.findModuleByName(modName);\n  }} else if (mods.length > 0) {{\n    m = mods[0];\n  }}\n  if (m) {{\n    if (modName) MODULE_BASES[modName] = m;\n    return m;\n  }}\n  return null;\n}}\nfunction readArgVal(valPtr, kind) {{\n  try {{\n    if (kind === 'int') return valPtr.toInt32();\n    if (kind === 'uint') return valPtr.toUInt32();\n    if (kind === 'utf8') return valPtr.isNull() ? null : String(valPtr.readUtf8String(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'utf16') return valPtr.isNull() ? null : String(valPtr.readUtf16String(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'ansi') return valPtr.isNull() ? null : String(valPtr.readAnsiString(CONFIG.max_arg_preview) || '').slice(0, CONFIG.max_arg_preview);\n    if (kind === 'bytes') {{\n      if (valPtr.isNull()) return null;\n      var buf = valPtr.readByteArray(Math.min(64, CONFIG.max_arg_preview));\n      if (!buf) return null;\n      var u8 = new Uint8Array(buf);\n      var hex = [];\n      for (var i = 0; i < u8.length; i++) hex.push(('0' + u8[i].toString(16)).slice(-2));\n      return hex.join('');\n    }}\n    return valPtr.toString();\n  }} catch (e) {{\n    return valPtr.toString();\n  }}\n}}\nfunction emitEvent(ev) {{\n  if (EVENT_COUNT >= CONFIG.max_events) {{\n    if (!TRUNCATED_SENT) {{ TRUNCATED_SENT = true; send({{type: 'truncated', max_events: CONFIG.max_events}}); }}\n    return;\n  }}\n  EVENT_COUNT += 1;\n  ev.seq = EVENT_COUNT;\n  send({{type: 'event', event: ev}});\n}}\nfunction findExport(modName, symName) {{\n  if (modName) {{\n    var m = Process.findModuleByName(modName);\n    if (m && typeof m.findExportByName === 'function') return m.findExportByName(symName);\n    if (typeof Module.findExportByName === 'function') return Module.findExportByName(modName, symName);\n    return null;\n  }}\n  if (typeof Module.findGlobalExportByName === 'function') return Module.findGlobalExportByName(symName);\n  if (typeof Module.findExportByName === 'function') return Module.findExportByName(null, symName);\n  return null;\n}}\nfunction resolveHookAddress(h) {{\n  if (h.runtime_addr) return ptr(h.runtime_addr);\n  if (h.rva) {{\n    var m = resolveModuleBase(h.module || '');\n    if (m) return m.base.add(ptr(h.rva));\n  }}\n  if (h.kind === 'module_export') return findExport(h.module || '', h.symbol);\n  if (h.kind === 'export') return findExport(h.module || '', h.symbol);\n  if (h.kind === 'symbol') {{\n    try {{ return DebugSymbol.fromName(h.symbol).address; }} catch (e) {{ return null; }}\n  }}\n  return null;\n}}\nCONFIG.hooks.forEach(function (h) {{\n  var addr = resolveHookAddress(h);\n  if (!addr || addr.isNull()) {{\n    send({{type: 'hook_error', hook_id: h.id, target: h.target, error: 'Could not resolve target address'}});\n    return;\n  }}\n  var resolvedMod = '';\n  var resolvedRva = h.rva;\n  try {{\n    var mObj = Process.findModuleByAddress(addr);\n    if (mObj) {{\n      if (mObj.name) resolvedMod = mObj.name;\n      if (!resolvedRva && mObj.base) resolvedRva = addr.sub(mObj.base).toString();\n    }}\n  }} catch (e) {{}}\n  if (!resolvedMod) resolvedMod = h.module || '';\n  try {{\n    Interceptor.attach(addr, {{\n      onEnter: function (args) {{\n        var parsed = [];\n        for (var i = 0; i < h.arg_count; i++) parsed.push(readArgVal(args[i], h.arg_types[i] || 'ptr'));\n        var bt = null;\n        if (h.backtrace) {{\n          try {{ bt = Thread.backtrace(this.context, Backtracer.ACCURATE).slice(0, 8).map(function (p) {{ return p.toString(); }}); }} catch (e) {{ bt = null; }}\n        }}\n        this._ghydraCall = {{ts_ms: Date.now(), tid: Process.getCurrentThreadId(), hook_id: h.id, target: h.target, module: resolvedMod || null, addr: addr.toString(), rva: resolvedRva, args: parsed, backtrace: bt}};\n        if (!h.read_return) {{\n          this._ghydraCall.phase = 'enter';\n          emitEvent(this._ghydraCall);\n        }}\n      }},\n      onLeave: function (retval) {{\n        if (!h.read_return || !this._ghydraCall) return;\n        this._ghydraCall.phase = 'complete';\n        this._ghydraCall.retval = retval ? retval.toString() : null;\n        emitEvent(this._ghydraCall);\n      }}\n    }});\n    send({{type: 'hook_ready', hook_id: h.id, target: h.target, module: resolvedMod || null, addr: addr.toString()}});\n  }} catch (e) {{\n    send({{type: 'hook_error', hook_id: h.id, target: h.target, error: String(e)}});\n  }}\n}});\nif (CONFIG.stalker_module) {{\n  var sm = resolveModuleBase(CONFIG.stalker_module);\n  if (sm) {{\n    var baseAddr = sm.base;\n    var endAddr = baseAddr.add(sm.size);\n    Process.enumerateThreads().slice(0, 8).forEach(function (th) {{\n      try {{\n        Stalker.follow(th.id, {{\n          events: {{compile: true}},\n          onReceive: function (events) {{\n            Stalker.parse(events, {{annotate: false}}).forEach(function (ev) {{\n              var p = ptr(ev[0]);\n              if (p.compare(baseAddr) >= 0 && p.compare(endAddr) < 0) COV_BLOCKS[p.sub(baseAddr).toString()] = 1;\n            }});\n          }}\n        }});\n      }} catch (e) {{}}\n    }});\n  }}\n}}\nrpc.exports = {{ getCoverage: function () {{ return Object.keys(COV_BLOCKS); }} }};\n"
 
 def _core_frida_summarize_capture(capture):
     """Build deterministic statistics for a captured Frida session."""
@@ -3569,7 +3569,27 @@ def _core_frida_compare_process_captures(capture_a, capture_b):
     cov_b = set((str(x).lower() for x in capture_b.get('coverage_rvas') or []))
     return {'capture_a': str(capture_a.get('id') or capture_a.get('target') or 'a'), 'capture_b': str(capture_b.get('id') or capture_b.get('target') or 'b'), 'summary_a': sum_a, 'summary_b': sum_b, 'only_in_a': only_in_a, 'only_in_b': only_in_b, 'call_count_deltas': deltas[:_CORE_FRIDA_MAX_COMPARISON_DIFFS], 'retval_diffs': retval_diffs, 'arg_diffs': arg_diffs, 'coverage_only_a': sorted(cov_a - cov_b)[:_CORE_FRIDA_MAX_COMPARISON_DIFFS], 'coverage_only_b': sorted(cov_b - cov_a)[:_CORE_FRIDA_MAX_COMPARISON_DIFFS]}
 
-def _core_frida_correlate_capture_with_static(capture, ghidra_image_base, ghidra_functions=None):
+def _core_frida_normalize_module_identity(value):
+    text = str(value or '').strip()
+    if not text:
+        return ''
+    parts = [p for p in re.split('[/\\\\]+', text) if p]
+    return (parts[-1] if parts else text).lower()
+
+def _core_frida_module_matches_program(event_module, target_identities):
+    ev_norm = _core_frida_normalize_module_identity(event_module)
+    if not ev_norm or not target_identities:
+        return False
+    if ev_norm in target_identities:
+        return True
+    for tgt in target_identities:
+        if '.' not in ev_norm and tgt.startswith(ev_norm + '.'):
+            return True
+        if '.' not in tgt and ev_norm.startswith(tgt + '.'):
+            return True
+    return False
+
+def _core_frida_correlate_capture_with_static(capture, ghidra_image_base, ghidra_functions=None, *, program_name='', executable_path=''):
     """Translate captured runtime hooks and Stalker blocks onto Ghidra static addresses."""
     g_base = _core_frida_parse_ea(ghidra_image_base)
     if g_base is None:
@@ -3596,20 +3616,109 @@ def _core_frida_correlate_capture_with_static(capture, ghidra_image_base, ghidra
             if start <= static_ea < end:
                 return nm
         return ''
+    target_identities = {ident for ident in (_core_frida_normalize_module_identity(program_name), _core_frida_normalize_module_identity(executable_path)) if ident}
+    capture_module = str(capture.get('module_name') or '').strip()
+    capture_mod_norm = _core_frida_normalize_module_identity(capture_module)
+    capture_mod_set = {capture_mod_norm} if capture_mod_norm else set()
+    hook_module_by_id: Dict[str, str] = {}
+    target_modules: Dict[str, set[str]] = {}
+    for hk in capture.get('hooks') or []:
+        if not isinstance(hk, dict):
+            continue
+        hid = str(hk.get('id') or '').strip()
+        htgt = str(hk.get('target') or '').strip()
+        hmod = str(hk.get('module') or '').strip()
+        if not hmod and '!' in htgt:
+            hmod = htgt.split('!', 1)[0].strip()
+        if hid and hmod:
+            hook_module_by_id[hid] = hmod
+        if htgt and hmod:
+            hmod_norm = _core_frida_normalize_module_identity(hmod)
+            if hmod_norm:
+                target_modules.setdefault(htgt, set()).add(hmod_norm)
+    hook_module_by_target: Dict[str, str] = {}
+    for hk in capture.get('hooks') or []:
+        if not isinstance(hk, dict):
+            continue
+        htgt = str(hk.get('target') or '').strip()
+        hmod = str(hk.get('module') or '').strip()
+        if not hmod and '!' in htgt:
+            hmod = htgt.split('!', 1)[0].strip()
+        if htgt and hmod and (len(target_modules.get(htgt, ())) == 1) and (htgt not in hook_module_by_target):
+            hook_module_by_target[htgt] = hmod
     mod_base = _core_frida_parse_ea(capture.get('runtime_module_base'))
-    grouped: Dict[int, Dict[str, Any]] = {}
+    effective_modules: set[str] = set()
+    fired_hook_ids: set[str] = set()
     for ev in capture.get('events') or []:
         if not isinstance(ev, dict):
             continue
+        ev_tgt = str(ev.get('target') or '').strip()
+        ev_hid = str(ev.get('hook_id') or '').strip()
+        if ev_hid:
+            fired_hook_ids.add(ev_hid)
+        ev_mod = str(ev.get('module') or '').strip()
+        if not ev_mod and ev_hid:
+            ev_mod = hook_module_by_id.get(ev_hid, '')
+        if not ev_mod and '!' in ev_tgt:
+            ev_mod = ev_tgt.split('!', 1)[0].strip()
+        if not ev_mod and ev_tgt:
+            ev_mod = hook_module_by_target.get(ev_tgt, '')
+        ev_mod_norm_pre = _core_frida_normalize_module_identity(ev_mod)
+        if ev_mod_norm_pre:
+            effective_modules.add(ev_mod_norm_pre)
+    for hk in capture.get('hooks') or []:
+        if not isinstance(hk, dict):
+            continue
+        hid = str(hk.get('id') or '').strip()
+        if hid and hid in fired_hook_ids:
+            continue
+        htgt = str(hk.get('target') or '').strip()
+        hmod = str(hk.get('module') or '').strip()
+        if not hmod and '!' in htgt:
+            hmod = htgt.split('!', 1)[0].strip()
+        hmod_norm = _core_frida_normalize_module_identity(hmod)
+        if hmod_norm:
+            effective_modules.add(hmod_norm)
+    single_module_capture = not capture_mod_set and (not target_identities) and (len(effective_modules) <= 1)
+    grouped: Dict[tuple[int, str], Dict[str, Any]] = {}
+    skipped_other_modules = 0
+    skipped_modules: set[str] = set()
+    for ev in capture.get('events') or []:
+        if not isinstance(ev, dict):
+            continue
+        ev_tgt = str(ev.get('target') or '').strip()
+        ev_hid = str(ev.get('hook_id') or '').strip()
+        ev_module = str(ev.get('module') or '').strip()
+        if not ev_module and ev_hid:
+            ev_module = hook_module_by_id.get(ev_hid, '')
+        if not ev_module and '!' in ev_tgt:
+            ev_module = ev_tgt.split('!', 1)[0].strip()
+        if not ev_module and ev_tgt:
+            ev_module = hook_module_by_target.get(ev_tgt, '')
+        ambiguous_target = bool(ev_tgt and len(target_modules.get(ev_tgt, ())) > 1)
+        if not ev_module and (not ambiguous_target):
+            ev_module = capture_module
+        ev_mod_norm = _core_frida_normalize_module_identity(ev_module)
+        if target_identities and (ev_mod_norm and (not _core_frida_module_matches_program(ev_module, target_identities)) or (ambiguous_target and (not ev_mod_norm))):
+            skipped_other_modules += 1
+            if ev_module:
+                skipped_modules.add(ev_module)
+            continue
         rva = _core_frida_parse_ea(ev.get('rva'))
         if rva is None and mod_base is not None:
+            can_use_cap_base = not ev_mod_norm and (not ambiguous_target) or (capture_mod_set and _core_frida_module_matches_program(ev_module, capture_mod_set)) or (target_identities and _core_frida_module_matches_program(ev_module, target_identities)) or (single_module_capture and (not ambiguous_target))
             rt = _core_frida_parse_ea(ev.get('addr'))
-            if rt is not None and rt >= mod_base:
-                rva = rt - mod_base
+            if rt is not None:
+                if not can_use_cap_base and ev_mod_norm:
+                    skipped_other_modules += 1
+                    skipped_modules.add(ev_module)
+                    continue
+                if can_use_cap_base and rt >= mod_base:
+                    rva = rt - mod_base
         if rva is None:
             continue
         static_ea = g_base + rva
-        slot = grouped.setdefault(static_ea, {'static_addr': hex(static_ea), 'rva': hex(rva), 'target': str(ev.get('target') or ''), 'function': _lookup_fn(static_ea), 'call_count': 0, 'sample_retvals': [], 'sample_args': []})
+        slot = grouped.setdefault((static_ea, ev_mod_norm), {'static_addr': hex(static_ea), 'rva': hex(rva), 'module': ev_module, 'target': str(ev.get('target') or ''), 'function': _lookup_fn(static_ea), 'call_count': 0, 'sample_retvals': [], 'sample_args': []})
         slot['call_count'] += 1
         rv = ev.get('retval')
         if rv is not None and str(rv) not in slot['sample_retvals'] and (len(slot['sample_retvals']) < 5):
@@ -3618,25 +3727,35 @@ def _core_frida_correlate_capture_with_static(capture, ghidra_image_base, ghidra
         if args and len(slot['sample_args']) < 3 and (args not in slot['sample_args']):
             slot['sample_args'].append(args)
     ann_rows: List[Dict[str, Any]] = []
-    for static_ea in sorted(grouped):
-        slot = grouped[static_ea]
+    for key in sorted(grouped):
+        slot = grouped[key]
         parts = [f"Frida observed {slot['call_count']}x"]
         if slot['target']:
             parts.append(f"hook={slot['target']}")
+        show_mod = bool(slot['module']) and ('!' not in slot['target'] or _core_frida_normalize_module_identity(slot['target'].split('!', 1)[0]) != _core_frida_normalize_module_identity(slot['module']))
+        if show_mod:
+            parts.append(f"mod={slot['module']}")
         if slot['sample_args']:
             parts.append(f"args={json.dumps(slot['sample_args'][0], default=str)[:120]}")
         if slot['sample_retvals']:
             parts.append(f"ret={','.join(slot['sample_retvals'][:3])}")
         comment = ' | '.join(parts)
-        ann_rows.append({'static_addr': slot['static_addr'], 'rva': slot['rva'], 'function': slot['function'], 'call_count': slot['call_count'], 'comment': comment})
+        ann_rows.append({'static_addr': slot['static_addr'], 'rva': slot['rva'], 'module': slot['module'], 'function': slot['function'], 'call_count': slot['call_count'], 'comment': comment})
+    stalker_mod = str(capture.get('stalker_module') or capture_module or '').strip()
+    stalker_matches = True
+    if target_identities and stalker_mod and (not _core_frida_module_matches_program(stalker_mod, target_identities)):
+        stalker_matches = False
+        if capture.get('coverage_rvas'):
+            skipped_modules.add(stalker_mod)
     cov_static: List[str] = []
-    for raw_rva in capture.get('coverage_rvas') or []:
-        rva = _core_frida_parse_ea(raw_rva)
-        if rva is not None:
-            cov_static.append(hex(g_base + rva))
-    return {'capture_id': str(capture.get('id') or ''), 'ghidra_image_base': hex(g_base), 'runtime_module_base': hex(mod_base) if mod_base is not None else None, 'matched_annotations': len(ann_rows), 'annotations': ann_rows, 'coverage_block_count': len(set(cov_static)), 'coverage_static_addrs': sorted(set(cov_static))[:200]}
+    if stalker_matches:
+        for raw_rva in capture.get('coverage_rvas') or []:
+            rva = _core_frida_parse_ea(raw_rva)
+            if rva is not None:
+                cov_static.append(hex(g_base + rva))
+    return {'capture_id': str(capture.get('id') or ''), 'program_name': str(program_name or ''), 'ghidra_image_base': hex(g_base), 'runtime_module_base': hex(mod_base) if mod_base is not None else None, 'matched_annotations': len(ann_rows), 'annotations': ann_rows, 'skipped_other_modules': skipped_other_modules, 'skipped_modules': sorted(skipped_modules), 'coverage_block_count': len(set(cov_static)), 'coverage_static_addrs': sorted(set(cov_static))[:200]}
 # <<< end generated from ghydra/core/frida_trace.py
-# >>> generated from ghydra/core/emu_core.py (5d030ade34927389) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/emu_core.py (4231e48a1b337841) — edit the core, then run scripts/gen_core.py
 _CORE_EMU_MAX_STEPS = 100000
 
 _CORE_EMU_MAX_TIMEOUT_SEC = 10.0
@@ -3739,7 +3858,19 @@ def _core_emu_calling_convention_for(arch, os_hint=''):
         return {'arg_regs': ['r0', 'r1', 'r2', 'r3'], 'ret_reg': 'r0', 'sp_reg': 'sp', 'pc_reg': 'pc', 'lr_reg': 'lr', 'stack_args': True}
     if canon in ('mips32', 'mips64'):
         return {'arg_regs': ['a0', 'a1', 'a2', 'a3'], 'ret_reg': 'v0', 'sp_reg': 'sp', 'pc_reg': 'pc', 'lr_reg': 'ra', 'stack_args': True}
-    return {'arg_regs': ['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'], 'ret_reg': 'a0', 'sp_reg': 'sp', 'pc_reg': 'pc', 'lr_reg': 'ra', 'stack_args': False}
+    return {'arg_regs': ['a0', 'a1', 'a2', 'a3', 'a4', 'a5', 'a6', 'a7'], 'ret_reg': 'a0', 'sp_reg': 'sp', 'pc_reg': 'pc', 'lr_reg': 'ra', 'stack_args': True}
+
+def _core_emu_encode_word_arg(val, bits):
+    """Validate an integer argument against *bits* width and encode as unsigned two's complement."""
+    if isinstance(val, bool) or not isinstance(val, int):
+        raise ValueError(f'Expected integer argument, got {val!r}.')
+    if bits <= 0:
+        raise ValueError(f'Invalid architecture bit width {bits!r}.')
+    lo = -(1 << bits - 1)
+    hi = (1 << bits) - 1
+    if val < lo or val > hi:
+        raise ValueError(f'Argument value {val} out of range for {bits}-bit word ({lo}..{hi}).')
+    return val & hi
 
 def _core_emu_stack_arg_offset(slot, cc, arch, ptr_size):
     """Byte offset from the stack pointer for the *slot*-th spilled argument.
@@ -3904,6 +4035,8 @@ def _core_emu_validate_request(code_hex, arch, base_addr, *, end_addr=None, regs
                     raise ValueError(f'args[{idx}] text exceeds the emulator argument bound ({_CORE_EMU_MAX_ARG_BYTES} bytes).')
                 estimated_mapped += max(len(text_val.encode('utf-8')) + 1, 256)
             estimated_mapped += max(4096, -(-max(1, int(out_len or 0)) // 4096) * 4096)
+        elif isinstance(arg, int) and (not isinstance(arg, bool)):
+            _core_emu_encode_word_arg(arg, arch_info['bits'])
         elif isinstance(arg, str):
             text_len = len(arg.encode('utf-8')) + 1
             if text_len > _CORE_EMU_MAX_ARG_BYTES:
@@ -3989,7 +4122,7 @@ def _core_emu_summarize_result(result):
 # <<< end generated from ghydra/core/emu_core.py
 
 
-# >>> generated from ghydra/core/deep_triage.py (0433d482d3b2c239) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/deep_triage.py (aa48e947122b80c2) — edit the core, then run scripts/gen_core.py
 _CORE_TRIAGE_MAX_ITEMS = 500
 
 _CORE_TRIAGE_MAX_EXTRACT_FILES = 2000
@@ -4045,8 +4178,14 @@ def _core_triage_sniff_format(head_bytes):
         return 'elf'
     if data.startswith(b'MZ'):
         return 'pe'
+    if data[:4] == b'\xca\xfe\xba\xbe':
+        if len(data) >= 8:
+            major = _core_triage_u16(data, 6, 'big')
+            if 45 <= major <= 100:
+                return 'class'
+        return 'mach-o'
     magic32 = _core_triage_u32(data, 0, 'little')
-    if magic32 in (4277009102, 4277009103, 3472551422, 3489328638, 3405691582, 3199925962):
+    if magic32 in (4277009102, 4277009103, 3472551422, 3489328638, 3405691582):
         return 'mach-o'
     if data.startswith(b'dex\n'):
         return 'dex'
@@ -4073,11 +4212,44 @@ def _core_triage_parse_elf(data):
     e_machine = _core_triage_u16(data, 18, endian)
     type_map = {1: 'ET_REL', 2: 'ET_EXEC', 3: 'ET_DYN', 4: 'ET_CORE'}
     entry = 0
+    e_phoff = 0
+    e_phentsize = 0
+    e_phnum = 0
     if bits == 64 and len(data) >= 64:
         entry = _core_triage_u64(data, 24, endian)
+        e_phoff = _core_triage_u64(data, 32, endian)
+        e_phentsize = _core_triage_u16(data, 54, endian)
+        e_phnum = _core_triage_u16(data, 56, endian)
     elif bits == 32 and len(data) >= 52:
         entry = _core_triage_u32(data, 24, endian)
-    return {'format': 'elf', 'arch': _CORE_TRIAGE_ELF_MACHINE_MAP.get(e_machine, f'machine_{e_machine}'), 'bits': bits, 'endian': endian, 'type': type_map.get(e_type, f'type_{e_type}'), 'entry_point': hex(entry), 'image_base': '0x0'}
+        e_phoff = _core_triage_u32(data, 28, endian)
+        e_phentsize = _core_triage_u16(data, 42, endian)
+        e_phnum = _core_triage_u16(data, 44, endian)
+    load_base = None
+    min_phent = 56 if bits == 64 else 32
+    if e_phoff > 0 and e_phnum > 0 and (e_phentsize >= min_phent):
+        for idx in range(min(e_phnum, 128)):
+            off = e_phoff + idx * e_phentsize
+            if off + e_phentsize > len(data):
+                break
+            p_type = _core_triage_u32(data, off, endian)
+            if p_type == 1:
+                if bits == 64:
+                    p_offset = _core_triage_u64(data, off + 8, endian)
+                    p_vaddr = _core_triage_u64(data, off + 16, endian)
+                else:
+                    p_offset = _core_triage_u32(data, off + 4, endian)
+                    p_vaddr = _core_triage_u32(data, off + 8, endian)
+                cand = p_vaddr - p_offset if p_vaddr >= p_offset else p_vaddr
+                if load_base is None or cand < load_base:
+                    load_base = cand
+    if load_base is not None:
+        image_base = hex(load_base)
+    elif e_type == 3:
+        image_base = '0x0'
+    else:
+        image_base = ''
+    return {'format': 'elf', 'arch': _CORE_TRIAGE_ELF_MACHINE_MAP.get(e_machine, f'machine_{e_machine}'), 'bits': bits, 'endian': endian, 'type': type_map.get(e_type, f'type_{e_type}'), 'entry_point': hex(entry), 'image_base': image_base}
 
 def _core_triage_parse_pe(data):
     if len(data) < 64:
@@ -4162,7 +4334,14 @@ def _core_triage_normalize_layout(raw):
     libraries = [str(item) for item in (src.get('libraries') or [])[:_CORE_TRIAGE_MAX_ITEMS]]
     rpaths = [str(item) for item in (src.get('rpaths') or [])[:_CORE_TRIAGE_MAX_ITEMS]]
     mitigations = dict(src.get('mitigations') or {})
-    return {'format': str(src.get('format') or 'unknown'), 'arch': str(src.get('arch') or 'unknown'), 'bits': int(src.get('bits') or 0), 'endian': str(src.get('endian') or 'unknown'), 'type': str(src.get('type') or ''), 'entry_point': str(src.get('entry_point') or '0x0'), 'image_base': str(src.get('image_base') or '0x0'), 'mitigations': mitigations, 'sections': sections, 'sections_count': int(src.get('sections_count') if src.get('sections_count') is not None else len(sections)), 'libraries': libraries, 'libraries_count': int(src.get('libraries_count') if src.get('libraries_count') is not None else len(libraries)), 'rpaths': rpaths, 'imports_count': int(src.get('imports_count') or 0), 'exports_count': int(src.get('exports_count') or 0), 'signature': src.get('signature'), 'overlay': src.get('overlay'), 'notes': [str(item) for item in src.get('notes') or []]}
+    raw_base = src.get('image_base')
+    if isinstance(raw_base, int) and (not isinstance(raw_base, bool)):
+        norm_base = hex(raw_base)
+    elif raw_base in (None, ''):
+        norm_base = ''
+    else:
+        norm_base = str(raw_base)
+    return {'format': str(src.get('format') or 'unknown'), 'arch': str(src.get('arch') or 'unknown'), 'bits': int(src.get('bits') or 0), 'endian': str(src.get('endian') or 'unknown'), 'type': str(src.get('type') or ''), 'entry_point': str(src.get('entry_point') or '0x0'), 'image_base': norm_base, 'mitigations': mitigations, 'sections': sections, 'sections_count': int(src.get('sections_count') if src.get('sections_count') is not None else len(sections)), 'libraries': libraries, 'libraries_count': int(src.get('libraries_count') if src.get('libraries_count') is not None else len(libraries)), 'rpaths': rpaths, 'imports_count': int(src.get('imports_count') or 0), 'exports_count': int(src.get('exports_count') or 0), 'signature': src.get('signature'), 'overlay': src.get('overlay'), 'notes': [str(item) for item in src.get('notes') or []]}
 
 def _core_triage_capa_match_count(rule_obj):
     matches = rule_obj.get('matches')
@@ -17321,6 +17500,8 @@ def frida_capture(
             "spawn": bool(spawn),
             "runtime_module_base": hex(rt_ea) if rt_ea is not None else None,
             "static_image_base": hex(st_ea) if st_ea is not None else None,
+            "module_name": str(module_name or "").strip() or None,
+            "stalker_module": str(stalker_module or "").strip() or None,
             "hooks": norm_hooks,
             "ready_hooks": ready_hooks,
             "hook_errors": hook_errors,
@@ -17443,8 +17624,22 @@ def frida_correlate(capture_id: str, apply_comments: bool = False, port: int | N
 
         fn_resp = safe_get(ghidra_port, "functions", {"limit": 1000})
         fn_list = fn_resp.get("result") if isinstance(fn_resp, dict) and isinstance(fn_resp.get("result"), list) else []
+        program_name = str(info.get("name") or info.get("programName") or "").strip()
+        executable_path = str(
+            info.get("path")
+            or info.get("executablePath")
+            or info.get("executable_path")
+            or info.get("executable")
+            or ""
+        ).strip()
         try:
-            corr = _core_frida_correlate_capture_with_static(cap, g_base, fn_list)
+            corr = _core_frida_correlate_capture_with_static(
+                cap,
+                g_base,
+                fn_list,
+                program_name=program_name,
+                executable_path=executable_path,
+            )
         except ValueError as exc:
             raise _FridaFailure(str(exc), "FRIDA_ERROR") from exc
 
@@ -17792,7 +17987,11 @@ def _emu_execute(
         msg = str(exc)
         if "Unsupported" in msg:
             code = "EMU_UNSUPPORTED_ARCH"
-        elif "emulator argument bound" in msg or "emulator mapped-byte budget" in msg:
+        elif (
+            "emulator argument bound" in msg
+            or "emulator mapped-byte budget" in msg
+            or ("Argument value " in msg and "out of range for " in msg)
+        ):
             code = "EMU_INVALID_INPUT"
         else:
             code = "EMU_ERROR"
@@ -17893,15 +18092,20 @@ def _emu_execute(
             arg_vals.append(pv if pv is not None else 0)
 
     arg_regs = req["cc"]["arg_regs"]
+    bits = int(req["arch"]["bits"])
     for idx, val in enumerate(arg_vals):
+        try:
+            encoded = _core_emu_encode_word_arg(val, bits)
+        except ValueError as exc:
+            raise _EmuFailure(str(exc), "EMU_INVALID_INPUT") from exc
         if idx < len(arg_regs):
             rid = _emu_reg_const(uc_mod, canon, arg_regs[idx])
             if rid is not None:
-                mu.reg_write(rid, val)
+                mu.reg_write(rid, encoded)
         elif req["cc"]["stack_args"]:
             slot = idx - len(arg_regs)
             off = _core_emu_stack_arg_offset(slot, req["cc"], canon, ptr_size)
-            mu.mem_write(sp_top + off, val.to_bytes(ptr_size, endian_str))
+            mu.mem_write(sp_top + off, encoded.to_bytes(ptr_size, endian_str))
 
     for rn, rv in req["regs"].items():
         rid = _emu_reg_const(uc_mod, canon, rn)

@@ -261,16 +261,97 @@ def inspect_layout(binary_path: str) -> Dict[str, Any]:
         try:
             ov = _triage.overview(target)
             if isinstance(ov, dict):
-                if not raw.get("sections") and ov.get("sections"):
-                    raw["sections"] = ov.get("sections")
-                if not raw.get("libraries") and ov.get("libraries"):
-                    raw["libraries"] = ov.get("libraries")
-                if not raw.get("imports_count") and ov.get("imports"):
-                    raw["imports_count"] = len(ov.get("imports") or [])
-                if not raw.get("exports_count") and ov.get("exports"):
-                    raw["exports_count"] = len(ov.get("exports") or [])
+                facts = ov.get("facts") if isinstance(ov.get("facts"), dict) else {}
+                details = ov.get("details") if isinstance(ov.get("details"), dict) else {}
+
                 if raw.get("format") in (None, "", "unknown") and ov.get("format"):
                     raw["format"] = ov.get("format")
+
+                if not raw.get("image_base"):
+                    if facts.get("image_base"):
+                        raw["image_base"] = str(facts["image_base"])
+                    elif isinstance(details.get("program_headers"), list):
+                        ph_base = None
+                        for ph in details["program_headers"]:
+                            if not isinstance(ph, dict) or ph.get("type") != "PT_LOAD":
+                                continue
+                            try:
+                                va = int(str(ph.get("vaddr") or "0"), 16)
+                                off = int(str(ph.get("offset") or "0"), 16)
+                            except ValueError:
+                                continue
+                            cand = va - off if va >= off else va
+                            if ph_base is None or cand < ph_base:
+                                ph_base = cand
+                        if ph_base is not None:
+                            raw["image_base"] = hex(ph_base)
+
+                if not raw.get("sections"):
+                    if details.get("sections"):
+                        raw["sections"] = details.get("sections")
+                    elif details.get("section_headers"):
+                        elf_secs: List[Dict[str, Any]] = []
+                        for sec in details.get("section_headers") or []:
+                            if not isinstance(sec, dict):
+                                continue
+                            sname = str(sec.get("name") or "")
+                            raw_sz = sec.get("size")
+                            try:
+                                ssize = int(raw_sz, 0) if isinstance(raw_sz, str) and raw_sz.strip() else int(raw_sz or 0)
+                            except (TypeError, ValueError):
+                                continue
+                            stype = str(sec.get("type") or "").strip()
+                            if not sname and ssize == 0:
+                                continue
+                            is_nobits = stype.upper() in ("SHT_NOBITS", "0X8", "8")
+                            elf_secs.append({
+                                "name": sname,
+                                "virtual_address": str(sec.get("address") or "0x0"),
+                                "virtual_size": ssize,
+                                "raw_size": 0 if is_nobits else ssize,
+                                "type": stype,
+                            })
+                        if elf_secs:
+                            raw["sections"] = elf_secs
+                    elif ov.get("sections"):
+                        raw["sections"] = ov.get("sections")
+
+                if not raw.get("libraries"):
+                    if details.get("needed"):
+                        raw["libraries"] = [str(lib) for lib in details["needed"] if lib]
+                    elif isinstance(details.get("imports"), list):
+                        pe_libs = [
+                            str(imp["dll"])
+                            for imp in details["imports"]
+                            if isinstance(imp, dict) and imp.get("dll")
+                        ]
+                        if pe_libs:
+                            raw["libraries"] = pe_libs
+                    elif ov.get("libraries"):
+                        raw["libraries"] = ov.get("libraries")
+
+                if not raw.get("imports_count"):
+                    if facts.get("import_count"):
+                        raw["imports_count"] = int(facts["import_count"])
+                    elif isinstance(details.get("imports"), list):
+                        imp_total = 0
+                        for imp in details["imports"]:
+                            if isinstance(imp, dict):
+                                imp_total += len(imp.get("functions") or [])
+                            else:
+                                imp_total += 1
+                        if imp_total:
+                            raw["imports_count"] = imp_total
+                    elif ov.get("imports"):
+                        raw["imports_count"] = len(ov.get("imports") or [])
+
+                if not raw.get("exports_count"):
+                    if facts.get("export_count"):
+                        raw["exports_count"] = int(facts["export_count"])
+                    elif details.get("exports"):
+                        raw["exports_count"] = len(details.get("exports") or [])
+                    elif ov.get("exports"):
+                        raw["exports_count"] = len(ov.get("exports") or [])
         except Exception:
             pass
 

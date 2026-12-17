@@ -501,6 +501,200 @@ class ConfigLoaderAllowlistTests(unittest.TestCase):
         self.assertEqual(3.5, ecfg["timeout_sec"])
         self.assertEqual("unicorn", ecfg["backend"])
 
+    def test_correlate_scopes_rva_annotations_and_coverage_by_module(self):
+        # Agent JS preserves module identity in hook_ready and _ghydraCall payloads.
+        hooks = frida_core.normalize_hook_specs(
+            [{"target": "rva:0x1000"}, {"target": "rva:0x1000", "module": "helper.dll"}],
+            module_name="app.exe",
+        )
+        js = frida_core.build_capture_agent_js(hooks, stalker_module="helper.dll")
+        self.assertIn("module: resolvedMod || null", js)
+
+        mixed_capture = {
+            "id": "cap-mixed-mod",
+            "module_name": "app.exe",
+            "stalker_module": "helper.dll",
+            "runtime_module_base": "0x7ff700000000",
+            "hooks": [
+                {"id": "h0", "target": "rva:0x1000", "module": "app.exe"},
+                {"id": "h1", "target": "rva:0x1000", "module": "helper.dll"},
+            ],
+            "events": [
+                {
+                    "ts_ms": 100, "tid": 1, "hook_id": "h0", "target": "rva:0x1000",
+                    "module": "app.exe", "rva": "0x1000", "args": ["from-exe"], "retval": "0x1",
+                },
+                {
+                    "ts_ms": 105, "tid": 1, "hook_id": "h1", "target": "rva:0x1000",
+                    "module": "helper.dll", "rva": "0x1000", "args": ["from-dll"], "retval": "0x2",
+                },
+            ],
+            "coverage_rvas": ["0x1000", "0x1040"],
+        }
+
+        # When scoped to app.exe, helper.dll events and Stalker coverage are excluded.
+        scoped = frida_core.correlate_capture_with_static(
+            mixed_capture,
+            "0x140000000",
+            [{"address": "140001000", "name": "exe_entry", "size": 0x80}],
+            program_name="app.exe",
+            executable_path="/samples/app.exe",
+        )
+        self.assertEqual(1, scoped["matched_annotations"])
+        self.assertEqual(1, scoped["annotations"][0]["call_count"])
+        self.assertEqual("app.exe", scoped["annotations"][0]["module"])
+        self.assertEqual("exe_entry", scoped["annotations"][0]["function"])
+        self.assertIn("from-exe", scoped["annotations"][0]["comment"])
+        self.assertNotIn("from-dll", scoped["annotations"][0]["comment"])
+        self.assertEqual(1, scoped["skipped_other_modules"])
+        self.assertEqual(["helper.dll"], scoped["skipped_modules"])
+        self.assertEqual(0, scoped["coverage_block_count"])
+
+        # Without program_name, distinct modules remain separated rather than merging into 2x.
+        unscoped = frida_core.correlate_capture_with_static(
+            mixed_capture,
+            "0x140000000",
+            [{"address": "140001000", "name": "exe_entry", "size": 0x80}],
+        )
+        self.assertEqual(2, unscoped["matched_annotations"])
+        self.assertEqual([1, 1], [row["call_count"] for row in unscoped["annotations"]])
+        self.assertEqual({"app.exe", "helper.dll"}, {row["module"] for row in unscoped["annotations"]})
+
+        # Driver correlate_to_ghidra and bridge frida_correlate pass /program identity through.
+        class _Client:
+            def get(self, endpoint, params=None):
+                if endpoint == "program":
+                    return {
+                        "success": True,
+                        "result": {"name": "app.exe", "executablePath": "C:\\bins\\app.exe", "imageBase": "0x140000000"},
+                    }
+                if endpoint == "functions":
+                    return {"success": True, "result": [{"address": "140001000", "name": "exe_entry", "size": 0x80}]}
+                raise AssertionError(endpoint)
+
+        with mock.patch("ghydra.frida.load_capture", return_value=mixed_capture):
+            drv_corr = frida_helper.correlate_to_ghidra(_Client(), "cap-mixed-mod", apply_comments=False)
+        self.assertEqual(1, drv_corr["matched_annotations"])
+        self.assertEqual(1, drv_corr["skipped_other_modules"])
+
+        def _fake_safe_get(_port, endpoint, params=None):
+            return _Client().get(endpoint, params)
+
+        with mock.patch.object(bridge, "_frida_load_capture", return_value=mixed_capture), \
+             mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+             mock.patch.object(bridge, "safe_get", side_effect=_fake_safe_get):
+            br_corr = bridge.frida_correlate.__wrapped__(capture_id="cap-mixed-mod", apply_comments=False)
+        self.assertTrue(br_corr["success"], br_corr)
+        self.assertEqual(1, br_corr["result"]["matched_annotations"])
+        self.assertEqual(1, br_corr["result"]["skipped_other_modules"])
+
+        # Ambiguous event without module/hook_id on multi-module target must not fall back to capture_module.
+        ambig_cap = {
+            "id": "cap-ambig",
+            "module_name": "app.exe",
+            "hooks": [
+                {"id": "h0", "target": "rva:0x1000", "module": "app.exe"},
+                {"id": "h1", "target": "rva:0x1000", "module": "helper.dll"},
+            ],
+            "events": [
+                {"ts_ms": 100, "tid": 1, "target": "rva:0x1000", "rva": "0x1000", "args": ["ambig"]},
+            ],
+        }
+        ambig_corr = frida_core.correlate_capture_with_static(
+            ambig_cap, "0x140000000", [], program_name="app.exe"
+        )
+        self.assertEqual(0, ambig_corr["matched_annotations"])
+        self.assertEqual(1, ambig_corr["skipped_other_modules"])
+
+        # Real /program emits executable under `path` (e.g. when renamed in Ghidra project).
+        renamed_resp_data = {
+            "name": "analysis_copy",
+            "path": "C:\\bins\\app.exe",
+            "imageBase": "0x140000000",
+        }
+
+        class _RenamedClient:
+            def get(self, endpoint, params=None):
+                if endpoint == "program":
+                    return {"success": True, "result": renamed_resp_data}
+                if endpoint == "functions":
+                    return {"success": True, "result": [{"address": "140001000", "name": "exe_entry", "size": 0x80}]}
+                raise AssertionError(endpoint)
+
+        with mock.patch("ghydra.frida.load_capture", return_value=mixed_capture):
+            ren_drv = frida_helper.correlate_to_ghidra(_RenamedClient(), "cap-mixed-mod", apply_comments=False)
+        self.assertEqual(1, ren_drv["matched_annotations"])
+        self.assertEqual(1, ren_drv["skipped_other_modules"])
+
+        with mock.patch.object(bridge, "_frida_load_capture", return_value=mixed_capture), \
+             mock.patch.object(bridge, "_get_instance_port", return_value=8192), \
+             mock.patch.object(bridge, "safe_get", side_effect=lambda _p, ep, params=None: _RenamedClient().get(ep, params)):
+            ren_br = bridge.frida_correlate.__wrapped__(capture_id="cap-mixed-mod", apply_comments=False)
+        self.assertTrue(ren_br["success"], ren_br)
+        self.assertEqual(1, ren_br["result"]["matched_annotations"])
+        self.assertEqual(1, ren_br["result"]["skipped_other_modules"])
+
+        # Forwarded export (kernel32.dll!CreateFileW -> KernelBase.dll) resolves owning module via findModuleByAddress.
+        fwd_hooks = frida_core.normalize_hook_specs([{"target": "kernel32.dll!CreateFileW"}])
+        fwd_js = frida_core.build_capture_agent_js(fwd_hooks)
+        self.assertIn("Process.findModuleByAddress(addr)", fwd_js)
+        self.assertNotIn("if (!resolvedMod)", fwd_js.split("Process.findModuleByAddress(addr)")[0])
+        self.assertIn("rva: resolvedRva", fwd_js)
+
+        fwd_capture = {
+            "id": "cap-fwd",
+            "runtime_module_base": "0x7ff820000000",
+            "hooks": [{"id": "h0", "target": "kernel32.dll!CreateFileW", "module": "kernel32.dll"}],
+            "events": [
+                {
+                    "ts_ms": 100, "tid": 1, "hook_id": "h0",
+                    "target": "kernel32.dll!CreateFileW",
+                    "module": "KernelBase.dll",
+                    "addr": "0x7ff820001200",
+                    "args": ["foo.txt"],
+                },
+            ],
+        }
+        kb_corr = frida_core.correlate_capture_with_static(
+            fwd_capture, "0x180000000", [], program_name="KernelBase.dll"
+        )
+        self.assertEqual(1, kb_corr["matched_annotations"])
+        self.assertEqual("0x180001200", kb_corr["annotations"][0]["static_addr"])
+        self.assertEqual("KernelBase.dll", kb_corr["annotations"][0]["module"])
+        self.assertIn("mod=KernelBase.dll", kb_corr["annotations"][0]["comment"])
+
+        k32_corr = frida_core.correlate_capture_with_static(
+            fwd_capture, "0x180000000", [], program_name="kernel32.dll"
+        )
+        self.assertEqual(0, k32_corr["matched_annotations"])
+        self.assertEqual(1, k32_corr["skipped_other_modules"])
+
+        # Unscoped legacy single-module capture without module_name preserves runtime_module_base fallback.
+        legacy_single = {
+            "id": "cap-legacy-single",
+            "runtime_module_base": "0x7ff810000000",
+            "events": [
+                {"ts_ms": 100, "tid": 1, "target": "helper.dll!foo", "addr": "0x7ff810001234", "args": [1]},
+            ],
+        }
+        leg_corr = frida_core.correlate_capture_with_static(legacy_single, "0x180000000", [])
+        self.assertEqual(1, leg_corr["matched_annotations"])
+        self.assertEqual("0x180001234", leg_corr["annotations"][0]["static_addr"])
+        self.assertEqual("helper.dll", leg_corr["annotations"][0]["module"])
+
+        # Unscoped multi-module capture without module_name must NOT reuse one runtime_module_base across modules.
+        legacy_multi = {
+            "id": "cap-legacy-multi",
+            "runtime_module_base": "0x7ff810000000",
+            "events": [
+                {"ts_ms": 100, "tid": 1, "target": "app.exe!main", "addr": "0x7ff810001000"},
+                {"ts_ms": 105, "tid": 1, "target": "helper.dll!foo", "addr": "0x7ff820001234"},
+            ],
+        }
+        multi_corr = frida_core.correlate_capture_with_static(legacy_multi, "0x180000000", [])
+        self.assertEqual(0, multi_corr["matched_annotations"])
+        self.assertEqual(2, multi_corr["skipped_other_modules"])
+
 
 if __name__ == "__main__":
     unittest.main()

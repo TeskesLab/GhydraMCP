@@ -85,8 +85,17 @@ def sniff_executable_format(head_bytes: bytes) -> str:
         return "elf"
     if data.startswith(b"MZ"):
         return "pe"
+    if data[:4] == b"\xca\xfe\xba\xbe":
+        # Big-endian CAFEBABE is shared by Java .class files and universal
+        # Mach-O fat binaries: Java .class headers store major version >= 45
+        # at offset 6 (u16 BE), whereas Mach-O fat stores nfat_arch there.
+        if len(data) >= 8:
+            major = _u16(data, 6, "big")
+            if 45 <= major <= 100:
+                return "class"
+        return "mach-o"
     magic32 = _u32(data, 0, "little")
-    if magic32 in (0xFEEDFACE, 0xFEEDFACF, 0xCEFAEDFE, 0xCFFAEDFE, 0xCAFEBABE, 0xBEBAFECA):
+    if magic32 in (0xFEEDFACE, 0xFEEDFACF, 0xCEFAEDFE, 0xCFFAEDFE, 0xCAFEBABE):
         return "mach-o"
     if data.startswith(b"dex\n"):
         return "dex"
@@ -114,10 +123,46 @@ def _parse_elf_header(data: bytes) -> Dict[str, Any]:
     e_machine = _u16(data, 18, endian)
     type_map = {1: "ET_REL", 2: "ET_EXEC", 3: "ET_DYN", 4: "ET_CORE"}
     entry = 0
+    e_phoff = 0
+    e_phentsize = 0
+    e_phnum = 0
     if bits == 64 and len(data) >= 64:
         entry = _u64(data, 24, endian)
+        e_phoff = _u64(data, 32, endian)
+        e_phentsize = _u16(data, 54, endian)
+        e_phnum = _u16(data, 56, endian)
     elif bits == 32 and len(data) >= 52:
         entry = _u32(data, 24, endian)
+        e_phoff = _u32(data, 28, endian)
+        e_phentsize = _u16(data, 42, endian)
+        e_phnum = _u16(data, 44, endian)
+
+    load_base = None
+    min_phent = 56 if bits == 64 else 32
+    if e_phoff > 0 and e_phnum > 0 and e_phentsize >= min_phent:
+        for idx in range(min(e_phnum, 128)):
+            off = e_phoff + idx * e_phentsize
+            if off + e_phentsize > len(data):
+                break
+            p_type = _u32(data, off, endian)
+            if p_type == 1:  # PT_LOAD
+                if bits == 64:
+                    p_offset = _u64(data, off + 8, endian)
+                    p_vaddr = _u64(data, off + 16, endian)
+                else:
+                    p_offset = _u32(data, off + 4, endian)
+                    p_vaddr = _u32(data, off + 8, endian)
+                cand = p_vaddr - p_offset if p_vaddr >= p_offset else p_vaddr
+                if load_base is None or cand < load_base:
+                    load_base = cand
+
+    if load_base is not None:
+        image_base = hex(load_base)
+    elif e_type == 3:  # ET_DYN
+        image_base = "0x0"
+    else:
+        image_base = ""
+
     return {
         "format": "elf",
         "arch": _ELF_MACHINE_MAP.get(e_machine, f"machine_{e_machine}"),
@@ -125,7 +170,7 @@ def _parse_elf_header(data: bytes) -> Dict[str, Any]:
         "endian": endian,
         "type": type_map.get(e_type, f"type_{e_type}"),
         "entry_point": hex(entry),
-        "image_base": "0x0",
+        "image_base": image_base,
     }
 
 
@@ -245,6 +290,13 @@ def normalize_lief_layout(raw: Dict[str, Any]) -> Dict[str, Any]:
     libraries = [str(item) for item in (src.get("libraries") or [])[:MAX_TRIAGE_ITEMS]]
     rpaths = [str(item) for item in (src.get("rpaths") or [])[:MAX_TRIAGE_ITEMS]]
     mitigations = dict(src.get("mitigations") or {})
+    raw_base = src.get("image_base")
+    if isinstance(raw_base, int) and not isinstance(raw_base, bool):
+        norm_base = hex(raw_base)
+    elif raw_base in (None, ""):
+        norm_base = ""
+    else:
+        norm_base = str(raw_base)
     return {
         "format": str(src.get("format") or "unknown"),
         "arch": str(src.get("arch") or "unknown"),
@@ -252,7 +304,7 @@ def normalize_lief_layout(raw: Dict[str, Any]) -> Dict[str, Any]:
         "endian": str(src.get("endian") or "unknown"),
         "type": str(src.get("type") or ""),
         "entry_point": str(src.get("entry_point") or "0x0"),
-        "image_base": str(src.get("image_base") or "0x0"),
+        "image_base": norm_base,
         "mitigations": mitigations,
         "sections": sections,
         "sections_count": int(src.get("sections_count") if src.get("sections_count") is not None else len(sections)),

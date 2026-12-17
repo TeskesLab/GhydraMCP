@@ -500,6 +500,190 @@ class BridgeExtractionIsolationTests(unittest.TestCase):
         finally:
             os.unlink(path)
 
+    def test_elf_load_base_from_program_headers_and_pie_or_missing_headers(self):
+        # 64-bit ET_EXEC with PT_LOAD at p_vaddr=0x400000, p_offset=0
+        elf64 = bytearray(128)
+        elf64[0:4] = b"\x7fELF"
+        elf64[4] = 2
+        elf64[5] = 1
+        elf64[6] = 1
+        struct.pack_into("<HHIQQQ", elf64, 16, 2, 62, 1, 0x401000, 64, 0)
+        struct.pack_into("<HHHHHH", elf64, 52, 64, 56, 1, 0, 0, 0)
+        struct.pack_into("<IIQQQQQQ", elf64, 64, 1, 5, 0, 0x400000, 0x400000, 0x200, 0x200, 0x1000)
+        parsed64 = core_triage.parse_basic_binary_header(bytes(elf64))
+        self.assertEqual("0x400000", parsed64["image_base"])
+
+        # 32-bit ET_EXEC with PT_LOAD at p_vaddr=0x8048000, p_offset=0
+        elf32 = bytearray(96)
+        elf32[0:4] = b"\x7fELF"
+        elf32[4] = 1
+        elf32[5] = 1
+        elf32[6] = 1
+        struct.pack_into("<HHIIIII", elf32, 16, 2, 3, 1, 0x8048100, 52, 0, 0)
+        struct.pack_into("<HHHHHH", elf32, 40, 52, 32, 1, 0, 0, 0)
+        struct.pack_into("<IIIIIIII", elf32, 52, 1, 0, 0x8048000, 0x8048000, 0x100, 0x100, 5, 0x1000)
+        parsed32 = core_triage.parse_basic_binary_header(bytes(elf32))
+        self.assertEqual("0x8048000", parsed32["image_base"])
+
+        # PIE ET_DYN with no PHDRs still reports 0x0; ET_EXEC without PHDRs does not fabricate 0x0
+        dyn = bytearray(64)
+        dyn[0:4] = b"\x7fELF"
+        dyn[4] = 2
+        dyn[5] = 1
+        dyn[6] = 1
+        struct.pack_into("<HHIQQQ", dyn, 16, 3, 62, 1, 0x1000, 64, 0)
+        self.assertEqual("0x0", core_triage.parse_basic_binary_header(bytes(dyn))["image_base"])
+        self.assertEqual("", core_triage.parse_basic_binary_header(_make_minimal_elf64())["image_base"])
+
+    def test_java_class_is_not_classified_as_macho(self):
+        java_class = b"\xca\xfe\xba\xbe\x00\x00\x00\x3d" + b"\x00" * 24  # JDK 17 (major=61)
+        fat_macho = b"\xca\xfe\xba\xbe\x00\x00\x00\x02" + b"\x00" * 40   # 2 fat arches
+
+        self.assertEqual("class", core_triage.sniff_executable_format(java_class))
+        self.assertEqual("class", core_triage.parse_basic_binary_header(java_class)["format"])
+        self.assertEqual("mach-o", core_triage.sniff_executable_format(fat_macho))
+        self.assertEqual("FAT_UNIVERSAL", core_triage.parse_basic_binary_header(fat_macho).get("type"))
+
+        tree = core_triage.classify_extracted_tree([
+            {"path": "com/example/App.class", "size": 32, "head": java_class},
+            {"path": "Contents/MacOS/universal", "size": 48, "head": fat_macho},
+        ])
+        self.assertEqual(1, tree["by_format"].get("class"))
+        self.assertEqual(["Contents/MacOS/universal"], [item["path"] for item in tree["executables"]])
+
+    def test_inspect_layout_builtin_reads_overview_facts_and_details_schema(self):
+        # Construct an ELF with shstrtab + section headers + DT_NEEDED via existing triage helpers,
+        # or test against both realistic overview() payloads matching ghydra.triage.overview().
+        with tempfile.NamedTemporaryFile(suffix=".elf", delete=False) as tf:
+            tf.write(_make_minimal_elf64())
+            elf_path = tf.name
+        with tempfile.NamedTemporaryFile(suffix=".exe", delete=False) as tf:
+            tf.write(_make_minimal_pe64())
+            pe_path = tf.name
+        try:
+            elf_ov = {
+                "format": "elf",
+                "facts": {"class": 64},
+                "details": {
+                    "program_headers": [{"type": "PT_LOAD", "offset": "0x0", "vaddr": "0x400000"}],
+                    "section_headers": [
+                        {"name": "", "type": "SHT_NULL", "address": "0x0", "size": 0},
+                        {"name": ".text", "type": "SHT_PROGBITS", "address": "0x401000", "size": 512},
+                        {"name": ".bss", "type": "SHT_NOBITS", "address": "0x404000", "size": 4760},
+                        {"name": ".tbss", "type": 8, "address": "0x406000", "size": 64},
+                    ],
+                    "needed": ["libc.so.6", "libpthread.so.0"],
+                },
+            }
+            pe_ov = {
+                "format": "pe",
+                "facts": {"image_base": "0x140000000", "import_count": 3},
+                "details": {
+                    "sections": [{"name": ".text", "virtual_address": "0x1000", "virtual_size": 512, "raw_size": 512}],
+                    "imports": [
+                        {"dll": "KERNEL32.dll", "functions": ["CreateFileW", "ReadFile"]},
+                        {"dll": "ADVAPI32.dll", "functions": ["RegOpenKeyExW"]},
+                    ],
+                },
+            }
+            with mock.patch("importlib.util.find_spec", return_value=None):
+                with mock.patch("ghydra.triage.overview", return_value=elf_ov):
+                    r_elf = deep_triage.inspect_layout(elf_path)
+                self.assertEqual("0x400000", r_elf["image_base"])
+                self.assertEqual(3, r_elf["sections_count"])
+                self.assertEqual(".text", r_elf["sections"][0]["name"])
+                self.assertEqual(512, r_elf["sections"][0]["raw_size"])
+                self.assertEqual(".bss", r_elf["sections"][1]["name"])
+                self.assertEqual(4760, r_elf["sections"][1]["virtual_size"])
+                self.assertEqual(0, r_elf["sections"][1]["raw_size"])
+                self.assertEqual(".tbss", r_elf["sections"][2]["name"])
+                self.assertEqual(64, r_elf["sections"][2]["virtual_size"])
+                self.assertEqual(0, r_elf["sections"][2]["raw_size"])
+                self.assertEqual(["libc.so.6", "libpthread.so.0"], r_elf["libraries"])
+
+                self.assertEqual("0x0", core_triage.normalize_lief_layout({"image_base": 0})["image_base"])
+                self.assertEqual("0x400000", core_triage.normalize_lief_layout({"image_base": 0x400000})["image_base"])
+
+                with mock.patch("ghydra.triage.overview", return_value=pe_ov):
+                    r_pe = deep_triage.inspect_layout(pe_path)
+                self.assertEqual(["KERNEL32.dll", "ADVAPI32.dll"], r_pe["libraries"])
+                self.assertEqual(3, r_pe["imports_count"])
+                self.assertEqual(1, r_pe["sections_count"])
+        finally:
+            os.unlink(elf_path)
+            os.unlink(pe_path)
+
+    def test_big_endian_elf_inspect_layout_builtin_decodes_sections_and_nobits(self):
+        # Build a real big-endian ELF32 (MIPS/MSB) with PT_LOAD, .shstrtab, .text (0x1000, size 0x20), and .bss (0x2000, size 0x80).
+        shstrtab = b"\x00.shstrtab\x00.text\x00.bss\x00"
+        ehdr_size = 52
+        phdr_size = 32
+        shstr_off = ehdr_size + phdr_size
+        text_off = shstr_off + len(shstrtab)
+        text_bytes = b"\x00\x00\x00\x00" * 8  # 0x20 bytes
+        shoff = text_off + len(text_bytes)
+        shdr_size = 40
+        shdrs = b"".join([
+            struct.pack(">IIIIIIIIII", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            struct.pack(">IIIIIIIIII", 1, 3, 0, 0, shstr_off, len(shstrtab), 0, 0, 1, 0),
+            struct.pack(">IIIIIIIIII", 11, 1, 6, 0x1000, text_off, len(text_bytes), 0, 0, 4, 0),  # SHT_PROGBITS .text
+            struct.pack(">IIIIIIIIII", 17, 8, 3, 0x2000, shoff, 0x80, 0, 0, 4, 0),  # SHT_NOBITS .bss
+        ])
+        ehdr = bytearray(ehdr_size)
+        ehdr[0:4] = b"\x7fELF"
+        ehdr[4] = 1  # ELFCLASS32
+        ehdr[5] = 2  # ELFDATA2MSB
+        ehdr[6] = 1  # EV_CURRENT
+        struct.pack_into(">HHIIIIIHHHHHH", ehdr, 16, 2, 8, 1, 0x1000, ehdr_size, shoff, 0, ehdr_size, phdr_size, 1, shdr_size, 4, 1)
+        phdr = struct.pack(">IIIIIIII", 1, 0, 0x1000, 0x1000, shoff, shoff, 5, 0x1000)
+
+        with tempfile.NamedTemporaryFile(suffix=".elf", delete=False) as tf:
+            tf.write(bytes(ehdr) + phdr + shstrtab + text_bytes + shdrs)
+            path = tf.name
+        try:
+            with mock.patch("importlib.util.find_spec", return_value=None):
+                res = deep_triage.inspect_layout(path)
+            self.assertEqual("builtin", res["backend"])
+            self.assertEqual("elf", res["format"])
+            self.assertEqual("big", res["endian"])
+            by_name = {sec["name"]: sec for sec in res["sections"]}
+            self.assertIn(".text", by_name)
+            self.assertEqual("0x1000", by_name[".text"]["virtual_address"])
+            self.assertEqual(0x20, by_name[".text"]["virtual_size"])
+            self.assertEqual(0x20, by_name[".text"]["raw_size"])
+            self.assertIn(".bss", by_name)
+            self.assertEqual("0x2000", by_name[".bss"]["virtual_address"])
+            self.assertEqual(0x80, by_name[".bss"]["virtual_size"])
+            self.assertEqual(0, by_name[".bss"]["raw_size"])
+        finally:
+            os.unlink(path)
+
+    def test_macho_segments_are_not_reported_as_sections(self):
+        with tempfile.NamedTemporaryFile(suffix=".macho", delete=False) as tf:
+            tf.write(b"\xcf\xfa\xed\xfe" + b"\x00" * 60)
+            path = tf.name
+        try:
+            macho_ov = {
+                "format": "mach-o",
+                "facts": {"bits": 64, "endianness": "little"},
+                "details": {
+                    "segments": [
+                        {"name": "__PAGEZERO", "vmaddr": "0x0", "vmsize": 0x100000000, "filesize": 0},
+                        {"name": "__TEXT", "vmaddr": "0x100000000", "vmsize": 0x4000, "filesize": 0x4000},
+                    ],
+                },
+            }
+            with mock.patch("importlib.util.find_spec", return_value=None), mock.patch(
+                "ghydra.triage.overview", return_value=macho_ov
+            ):
+                res = deep_triage.inspect_layout(path)
+            self.assertEqual("builtin", res["backend"])
+            self.assertEqual("mach-o", res["format"])
+            self.assertEqual([], res["sections"])
+            self.assertEqual(0, res["sections_count"])
+        finally:
+            os.unlink(path)
+
 
 if __name__ == "__main__":
     unittest.main()

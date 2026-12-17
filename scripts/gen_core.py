@@ -216,6 +216,8 @@ CORE_RENAMES = {
         "build_capture_agent_js": "_core_frida_build_capture_agent_js",
         "summarize_capture": "_core_frida_summarize_capture",
         "compare_process_captures": "_core_frida_compare_process_captures",
+        "_normalize_module_identity": "_core_frida_normalize_module_identity",
+        "_module_matches_program": "_core_frida_module_matches_program",
         "correlate_capture_with_static": "_core_frida_correlate_capture_with_static",
     },
     "ghydra/core/emu_core.py": {
@@ -235,6 +237,7 @@ CORE_RENAMES = {
         "parse_emu_ea": "_core_emu_parse_ea",
         "normalize_arch": "_core_emu_normalize_arch",
         "calling_convention_for": "_core_emu_calling_convention_for",
+        "encode_word_arg": "_core_emu_encode_word_arg",
         "stack_arg_offset": "_core_emu_stack_arg_offset",
         "infer_os_hint": "_core_emu_infer_os_hint",
         "_decode_hex_blob": "_core_emu_decode_hex_blob",
