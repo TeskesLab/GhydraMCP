@@ -610,25 +610,34 @@ def correlate_capture_with_static(
             ev_module = ev_tgt.split("!", 1)[0].strip()
         if not ev_module and ev_tgt:
             ev_module = hook_module_by_target.get(ev_tgt, "")
-        if not ev_module:
+        ambiguous_target = bool(ev_tgt and len(target_modules.get(ev_tgt, ())) > 1)
+        if not ev_module and not ambiguous_target:
             ev_module = capture_module
         ev_mod_norm = _normalize_module_identity(ev_module)
 
-        if target_identities and ev_mod_norm and not _module_matches_program(ev_module, target_identities):
+        if target_identities and (
+            (ev_mod_norm and not _module_matches_program(ev_module, target_identities))
+            or (ambiguous_target and not ev_mod_norm)
+        ):
             skipped_other_modules += 1
-            skipped_modules.add(ev_module)
+            if ev_module:
+                skipped_modules.add(ev_module)
             continue
 
         rva = parse_frida_ea(ev.get("rva"))
         if rva is None and mod_base is not None:
             can_use_cap_base = (
-                not ev_mod_norm
+                (not ev_mod_norm and not ambiguous_target)
                 or (capture_mod_set and _module_matches_program(ev_module, capture_mod_set))
                 or (target_identities and _module_matches_program(ev_module, target_identities))
             )
-            if can_use_cap_base:
-                rt = parse_frida_ea(ev.get("addr"))
-                if rt is not None and rt >= mod_base:
+            rt = parse_frida_ea(ev.get("addr"))
+            if rt is not None:
+                if not can_use_cap_base and ev_mod_norm:
+                    skipped_other_modules += 1
+                    skipped_modules.add(ev_module)
+                    continue
+                if can_use_cap_base and rt >= mod_base:
                     rva = rt - mod_base
         if rva is None:
             continue

@@ -200,7 +200,11 @@ def emulate_bytes(
         msg = str(exc)
         if "Unsupported" in msg:
             code = "EMU_UNSUPPORTED_ARCH"
-        elif "emulator argument bound" in msg or "emulator mapped-byte budget" in msg or "out of range for " in msg:
+        elif (
+            "emulator argument bound" in msg
+            or "emulator mapped-byte budget" in msg
+            or ("Argument value " in msg and "out of range for " in msg)
+        ):
             code = "EMU_INVALID_INPUT"
         else:
             code = "EMU_ERROR"

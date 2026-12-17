@@ -295,15 +295,21 @@ def inspect_layout(binary_path: str) -> Dict[str, Any]:
                             if not isinstance(sec, dict):
                                 continue
                             sname = str(sec.get("name") or "")
-                            ssize = int(sec.get("size") or 0)
+                            raw_sz = sec.get("size")
+                            try:
+                                ssize = int(raw_sz, 0) if isinstance(raw_sz, str) and raw_sz.strip() else int(raw_sz or 0)
+                            except (TypeError, ValueError):
+                                continue
+                            stype = str(sec.get("type") or "").strip()
                             if not sname and ssize == 0:
                                 continue
+                            is_nobits = stype.upper() in ("SHT_NOBITS", "0X8", "8")
                             elf_secs.append({
                                 "name": sname,
                                 "virtual_address": str(sec.get("address") or "0x0"),
                                 "virtual_size": ssize,
-                                "raw_size": ssize,
-                                "type": str(sec.get("type") or ""),
+                                "raw_size": 0 if is_nobits else ssize,
+                                "type": stype,
                             })
                         if elf_secs:
                             raw["sections"] = elf_secs

@@ -3288,7 +3288,7 @@ def _core_ida_plan_sync(direction, ghidra_functions, ida_functions, ghidra_base,
                 conflicts.append({'kind': 'signature', 'rva': hex(rva), 'ghidra_addr': ghidra_addr, 'ida_addr': ida_addr, 'ghidra_signature': g_sig, 'ida_signature': i_sig})
     return {'direction': direction, 'ghidra_image_base': hex(g_base), 'ida_image_base': hex(i_base), 'delta': hex(g_base - i_base), 'matched_functions': len(pairs), 'renames': renames, 'comments': comments, 'signatures': signatures, 'conflicts': conflicts, 'summary': {'matched_functions': len(pairs), 'renames': len(renames), 'comments': len(comments), 'signatures': len(signatures), 'conflicts': len(conflicts)}}
 # <<< end generated from ghydra/core/ida_sync.py
-# >>> generated from ghydra/core/frida_trace.py (6e893a534343cc6a) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/frida_trace.py (643af639377268e2) — edit the core, then run scripts/gen_core.py
 _CORE_FRIDA_MAX_CAPTURE_EVENTS = 5000
 
 _CORE_FRIDA_MAX_HOOKS = 64
@@ -3662,19 +3662,25 @@ def _core_frida_correlate_capture_with_static(capture, ghidra_image_base, ghidra
             ev_module = ev_tgt.split('!', 1)[0].strip()
         if not ev_module and ev_tgt:
             ev_module = hook_module_by_target.get(ev_tgt, '')
-        if not ev_module:
+        ambiguous_target = bool(ev_tgt and len(target_modules.get(ev_tgt, ())) > 1)
+        if not ev_module and (not ambiguous_target):
             ev_module = capture_module
         ev_mod_norm = _core_frida_normalize_module_identity(ev_module)
-        if target_identities and ev_mod_norm and (not _core_frida_module_matches_program(ev_module, target_identities)):
+        if target_identities and (ev_mod_norm and (not _core_frida_module_matches_program(ev_module, target_identities)) or (ambiguous_target and (not ev_mod_norm))):
             skipped_other_modules += 1
-            skipped_modules.add(ev_module)
+            if ev_module:
+                skipped_modules.add(ev_module)
             continue
         rva = _core_frida_parse_ea(ev.get('rva'))
         if rva is None and mod_base is not None:
-            can_use_cap_base = not ev_mod_norm or (capture_mod_set and _core_frida_module_matches_program(ev_module, capture_mod_set)) or (target_identities and _core_frida_module_matches_program(ev_module, target_identities))
-            if can_use_cap_base:
-                rt = _core_frida_parse_ea(ev.get('addr'))
-                if rt is not None and rt >= mod_base:
+            can_use_cap_base = not ev_mod_norm and (not ambiguous_target) or (capture_mod_set and _core_frida_module_matches_program(ev_module, capture_mod_set)) or (target_identities and _core_frida_module_matches_program(ev_module, target_identities))
+            rt = _core_frida_parse_ea(ev.get('addr'))
+            if rt is not None:
+                if not can_use_cap_base and ev_mod_norm:
+                    skipped_other_modules += 1
+                    skipped_modules.add(ev_module)
+                    continue
+                if can_use_cap_base and rt >= mod_base:
                     rva = rt - mod_base
         if rva is None:
             continue
@@ -4082,7 +4088,7 @@ def _core_emu_summarize_result(result):
 # <<< end generated from ghydra/core/emu_core.py
 
 
-# >>> generated from ghydra/core/deep_triage.py (6e2b9963ffa65a2c) — edit the core, then run scripts/gen_core.py
+# >>> generated from ghydra/core/deep_triage.py (aa48e947122b80c2) — edit the core, then run scripts/gen_core.py
 _CORE_TRIAGE_MAX_ITEMS = 500
 
 _CORE_TRIAGE_MAX_EXTRACT_FILES = 2000
@@ -4295,7 +4301,13 @@ def _core_triage_normalize_layout(raw):
     rpaths = [str(item) for item in (src.get('rpaths') or [])[:_CORE_TRIAGE_MAX_ITEMS]]
     mitigations = dict(src.get('mitigations') or {})
     raw_base = src.get('image_base')
-    return {'format': str(src.get('format') or 'unknown'), 'arch': str(src.get('arch') or 'unknown'), 'bits': int(src.get('bits') or 0), 'endian': str(src.get('endian') or 'unknown'), 'type': str(src.get('type') or ''), 'entry_point': str(src.get('entry_point') or '0x0'), 'image_base': str(raw_base) if raw_base not in (None, '') else '', 'mitigations': mitigations, 'sections': sections, 'sections_count': int(src.get('sections_count') if src.get('sections_count') is not None else len(sections)), 'libraries': libraries, 'libraries_count': int(src.get('libraries_count') if src.get('libraries_count') is not None else len(libraries)), 'rpaths': rpaths, 'imports_count': int(src.get('imports_count') or 0), 'exports_count': int(src.get('exports_count') or 0), 'signature': src.get('signature'), 'overlay': src.get('overlay'), 'notes': [str(item) for item in src.get('notes') or []]}
+    if isinstance(raw_base, int) and (not isinstance(raw_base, bool)):
+        norm_base = hex(raw_base)
+    elif raw_base in (None, ''):
+        norm_base = ''
+    else:
+        norm_base = str(raw_base)
+    return {'format': str(src.get('format') or 'unknown'), 'arch': str(src.get('arch') or 'unknown'), 'bits': int(src.get('bits') or 0), 'endian': str(src.get('endian') or 'unknown'), 'type': str(src.get('type') or ''), 'entry_point': str(src.get('entry_point') or '0x0'), 'image_base': norm_base, 'mitigations': mitigations, 'sections': sections, 'sections_count': int(src.get('sections_count') if src.get('sections_count') is not None else len(sections)), 'libraries': libraries, 'libraries_count': int(src.get('libraries_count') if src.get('libraries_count') is not None else len(libraries)), 'rpaths': rpaths, 'imports_count': int(src.get('imports_count') or 0), 'exports_count': int(src.get('exports_count') or 0), 'signature': src.get('signature'), 'overlay': src.get('overlay'), 'notes': [str(item) for item in src.get('notes') or []]}
 
 def _core_triage_capa_match_count(rule_obj):
     matches = rule_obj.get('matches')
@@ -17937,7 +17949,11 @@ def _emu_execute(
         msg = str(exc)
         if "Unsupported" in msg:
             code = "EMU_UNSUPPORTED_ARCH"
-        elif "emulator argument bound" in msg or "emulator mapped-byte budget" in msg or "out of range for " in msg:
+        elif (
+            "emulator argument bound" in msg
+            or "emulator mapped-byte budget" in msg
+            or ("Argument value " in msg and "out of range for " in msg)
+        ):
             code = "EMU_INVALID_INPUT"
         else:
             code = "EMU_ERROR"

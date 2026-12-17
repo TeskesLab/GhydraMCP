@@ -5,7 +5,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 
 ## Interface
 <details>
-<summary>Expand interface (95 items)</summary>
+<summary>Expand interface (97 items)</summary>
 
 - [ghydra/core/bsim_compare.py:BSimComparisonError] Exception (ValueError subclass) with `.code` (default 'BSIM_COMPARISON_INVALID')
 - [ghydra/core/bsim_compare.py:compare_match] compare_match(selection, target, reference) -> Dict[str, Any] non-mutating BSim comparison report
@@ -90,11 +90,13 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/frida_trace.py:build_capture_agent_js] build_capture_agent_js(...) -> str generating instrumented Frida hook/Stalker JS agent
 - [ghydra/core/frida_trace.py:summarize_capture] summarize_capture(capture: Dict[str, Any]) -> Dict[str, Any]
 - [ghydra/core/frida_trace.py:compare_process_captures] compare_process_captures(capture_a, capture_b) -> Dict[str, Any]
-- [ghydra/core/frida_trace.py:correlate_capture_with_static] correlate_capture_with_static(...) -> Dict[str, Any]
+- [ghydra/core/frida_trace.py:correlate_capture_with_static] correlate_capture_with_static(capture, ghidra_image_base, ghidra_functions=None, *, program_name="", executable_path="") -> Dict[str, Any]
 - [ghydra/core/emu_core.py:MAX_EMU_STEPS] Constants MAX_EMU_STEPS (100_000), MAX_EMU_TIMEOUT_SEC (10.0), MAX_EMU_CODE_BYTES (1_048_576), SUPPORTED_ARCHS
 - [ghydra/core/emu_core.py:parse_emu_ea] parse_emu_ea(value: Any) -> Optional[int]
 - [ghydra/core/emu_core.py:normalize_arch] normalize_arch(raw_arch: str) -> Dict[str, Any]
 - [ghydra/core/emu_core.py:calling_convention_for] calling_convention_for(arch: str, os_hint: str = '') -> Dict[str, Any]
+- [ghydra/core/emu_core.py:encode_word_arg] encode_word_arg(val: int, bits: int) -> int validating signed/unsigned bit-width bounds and encoding as unsigned two's-complement word
+- [ghydra/core/emu_core.py:stack_arg_offset] stack_arg_offset(slot: int, cc: Dict[str, Any], arch: str, ptr_size: int) -> int and infer_os_hint(program_info: Any, function_info: Any = None) -> str
 - [ghydra/core/emu_core.py:validate_emu_request] validate_emu_request(...) -> Dict[str, Any]
 - [ghydra/core/emu_core.py:extract_readable_strings] extract_readable_strings(...) -> List[Dict[str, Any]]
 - [ghydra/core/emu_core.py:summarize_emu_result] summarize_emu_result(result: Dict[str, Any]) -> Dict[str, Any]
@@ -108,7 +110,7 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 
 ## Invariants
 <details>
-<summary>Expand invariants (34 items)</summary>
+<summary>Expand invariants (38 items)</summary>
 
 - [ghydra/core/__init__.py:module] Core package modules must remain pure functions with no I/O, network calls, or caller-managed global state so scripts/gen_core.py can embed copies in bridge_mcp_hydra.py
 - [ghydra/core/bsim_compare.py:compare_match] Raises BSimComparisonError('BSIM_COMPARISON_INVALID') unless selection/target/reference are dicts containing dict selection.match, selection.target, reference.snapshot, and dict program/function on both target and snapshot
@@ -144,6 +146,10 @@ Pure-Python domain logic (generated into the MCP bridge via `scripts/gen_core.py
 - [ghydra/core/telemetry.py:filter_recent] Clamps days window to at least 1 day (max(1, int(days)) * 86400) before cutoff comparison
 - [ghydra/core/telemetry.py:recommendations] Emits at most 5 recommendations; triggers composed-tool suggestions at >= 4 calls (inspection, listing, functions_decompile) and slow-tool warnings for successful calls >= 500 ms (top 3 slowest)
 - [ghydra/core/telemetry.py:summarize] Returns at most the top 25 tools sorted by descending call count and sets report['message'] when entries is empty
+- [ghydra/core/frida_trace.py:correlate_capture_with_static,build_capture_agent_js] build_capture_agent_js tags _ghydraCall and hook_ready with module identity (falling back to Process.findModuleByAddress); correlate_capture_with_static scopes events and Stalker coverage_rvas to program_name/executable_path (reporting skipped_other_modules and skipped_modules), avoids subtracting runtime_module_base for unrelated modules, and groups slots by (static_ea, module)
+- [ghydra/core/emu_core.py:encode_word_arg,validate_emu_request] encode_word_arg rejects booleans/non-ints and non-positive bits, enforces -(1 << (bits - 1)) <= val <= (1 << bits) - 1 (raising ValueError when out of range), and returns val & ((1 << bits) - 1); validate_emu_request validates integer args against arch['bits']
+- [ghydra/core/emu_core.py:calling_convention_for,stack_arg_offset] All supported architectures (including riscv32/riscv64) set stack_args=True so spilled arguments beyond register slots write at stack_arg_offset ([sp + 0] for link-register ABIs, past the return sentinel and shadow_space for stack-return ABIs)
+- [ghydra/core/deep_triage.py:sniff_executable_format,_parse_elf_header,normalize_lief_layout] sniff_executable_format distinguishes big-endian 0xCAFEBABE Java class headers (45 <= major <= 100 -> 'class') from Mach-O fat binaries; _parse_elf_header derives ELF image_base from minimum PT_LOAD (p_vaddr - p_offset), using '0x0' only for ET_DYN without PT_LOAD and '' otherwise; normalize_lief_layout preserves unknown '' bases without fabricating '0x0'
 
 </details>
 

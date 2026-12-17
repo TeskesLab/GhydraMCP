@@ -269,7 +269,7 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 
 ## Invariants
 <details>
-<summary>Expand invariants (143 items)</summary>
+<summary>Expand invariants (146 items)</summary>
 
 - load_assertions requires JSON list or {'assertions': [...]} dict, valid ASSERTION_KINDS, 'from'+'to' for 'reaches', and 'name'/'target' for all other kinds; assigns default id 'A{index+1}' [ghydra/assertions.py:load_assertions]
 - Truncated listing queries (more than MAX_PAGES * PAGE_LIMIT = 20,000 items) yield 'inconclusive' when no match is found, never passing 'no_*' or failing 'has_*'; evaluate sets 'ok': not failed [ghydra/assertions.py:_evaluate_listing], [ghydra/assertions.py:evaluate]
@@ -415,6 +415,9 @@ Standalone Python package powering the `ghydra` CLI, `ghydra-gateway` MCP server
 - Address/module alignment: to_runtime/to_static shift by (module_base - image_base); normalize_path strips quotes and '\\\\?\\'; find_module matches normalized full path first then case-insensitive Windows/POSIX filename; apply_annotations refuses missing image_base (X64DBG_BAD_ARGS) or missing module match (X64DBG_NO_MATCH) without falling back to another module [ghydra/x64dbg.py:normalize_path], [ghydra/x64dbg.py:path_name], [ghydra/x64dbg.py:find_module], [ghydra/x64dbg.py:to_runtime], [ghydra/x64dbg.py:to_static], [ghydra/x64dbg.py:apply_annotations]
 - load_annotations requires a JSON dict with a list 'annotations' field, raising X64DBG_NO_FILE on read error or X64DBG_BAD_ARGS on malformed JSON/schema [ghydra/x64dbg.py:load_annotations]
 - _walk_for_plugin_config skips dot-prefixed directories and enforces max_depth (default 4) [ghydra/x64dbg.py:_walk_for_plugin_config]
+- deep_triage.inspect_layout() builtin fallback populates sections, libraries, imports_count, exports_count, and ELF image_base from triage.overview() facts/details and reports raw_size=0 (while preserving virtual_size) for ELF SHT_NOBITS sections [ghydra/deep_triage.py:inspect_layout]
+- frida.correlate_to_ghidra() forwards active Ghidra /program name and executablePath into correlate_capture_with_static so annotations and coverage stay scoped to the loaded module [ghydra/frida.py:correlate_to_ghidra]
+- emu.emulate_bytes() encodes every integer argument with encode_word_arg before register/stack writes and maps out-of-range integer arguments to EMU_INVALID_INPUT [ghydra/emu.py:emulate_bytes]
 
 </details>
 

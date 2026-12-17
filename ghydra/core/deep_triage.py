@@ -291,6 +291,12 @@ def normalize_lief_layout(raw: Dict[str, Any]) -> Dict[str, Any]:
     rpaths = [str(item) for item in (src.get("rpaths") or [])[:MAX_TRIAGE_ITEMS]]
     mitigations = dict(src.get("mitigations") or {})
     raw_base = src.get("image_base")
+    if isinstance(raw_base, int) and not isinstance(raw_base, bool):
+        norm_base = hex(raw_base)
+    elif raw_base in (None, ""):
+        norm_base = ""
+    else:
+        norm_base = str(raw_base)
     return {
         "format": str(src.get("format") or "unknown"),
         "arch": str(src.get("arch") or "unknown"),
@@ -298,7 +304,7 @@ def normalize_lief_layout(raw: Dict[str, Any]) -> Dict[str, Any]:
         "endian": str(src.get("endian") or "unknown"),
         "type": str(src.get("type") or ""),
         "entry_point": str(src.get("entry_point") or "0x0"),
-        "image_base": str(raw_base) if raw_base not in (None, "") else "",
+        "image_base": norm_base,
         "mitigations": mitigations,
         "sections": sections,
         "sections_count": int(src.get("sections_count") if src.get("sections_count") is not None else len(sections)),

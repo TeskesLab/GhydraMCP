@@ -569,6 +569,8 @@ class BridgeExtractionIsolationTests(unittest.TestCase):
                     "section_headers": [
                         {"name": "", "type": "SHT_NULL", "address": "0x0", "size": 0},
                         {"name": ".text", "type": "SHT_PROGBITS", "address": "0x401000", "size": 512},
+                        {"name": ".bss", "type": "SHT_NOBITS", "address": "0x404000", "size": 4760},
+                        {"name": ".tbss", "type": 8, "address": "0x406000", "size": 64},
                     ],
                     "needed": ["libc.so.6", "libpthread.so.0"],
                 },
@@ -588,9 +590,19 @@ class BridgeExtractionIsolationTests(unittest.TestCase):
                 with mock.patch("ghydra.triage.overview", return_value=elf_ov):
                     r_elf = deep_triage.inspect_layout(elf_path)
                 self.assertEqual("0x400000", r_elf["image_base"])
-                self.assertEqual(1, r_elf["sections_count"])
+                self.assertEqual(3, r_elf["sections_count"])
                 self.assertEqual(".text", r_elf["sections"][0]["name"])
+                self.assertEqual(512, r_elf["sections"][0]["raw_size"])
+                self.assertEqual(".bss", r_elf["sections"][1]["name"])
+                self.assertEqual(4760, r_elf["sections"][1]["virtual_size"])
+                self.assertEqual(0, r_elf["sections"][1]["raw_size"])
+                self.assertEqual(".tbss", r_elf["sections"][2]["name"])
+                self.assertEqual(64, r_elf["sections"][2]["virtual_size"])
+                self.assertEqual(0, r_elf["sections"][2]["raw_size"])
                 self.assertEqual(["libc.so.6", "libpthread.so.0"], r_elf["libraries"])
+
+                self.assertEqual("0x0", core_triage.normalize_lief_layout({"image_base": 0})["image_base"])
+                self.assertEqual("0x400000", core_triage.normalize_lief_layout({"image_base": 0x400000})["image_base"])
 
                 with mock.patch("ghydra.triage.overview", return_value=pe_ov):
                     r_pe = deep_triage.inspect_layout(pe_path)

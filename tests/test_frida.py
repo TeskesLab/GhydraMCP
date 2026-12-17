@@ -588,6 +588,24 @@ class ConfigLoaderAllowlistTests(unittest.TestCase):
         self.assertEqual(1, br_corr["result"]["matched_annotations"])
         self.assertEqual(1, br_corr["result"]["skipped_other_modules"])
 
+        # Ambiguous event without module/hook_id on multi-module target must not fall back to capture_module.
+        ambig_cap = {
+            "id": "cap-ambig",
+            "module_name": "app.exe",
+            "hooks": [
+                {"id": "h0", "target": "rva:0x1000", "module": "app.exe"},
+                {"id": "h1", "target": "rva:0x1000", "module": "helper.dll"},
+            ],
+            "events": [
+                {"ts_ms": 100, "tid": 1, "target": "rva:0x1000", "rva": "0x1000", "args": ["ambig"]},
+            ],
+        }
+        ambig_corr = frida_core.correlate_capture_with_static(
+            ambig_cap, "0x140000000", [], program_name="app.exe"
+        )
+        self.assertEqual(0, ambig_corr["matched_annotations"])
+        self.assertEqual(1, ambig_corr["skipped_other_modules"])
+
 
 if __name__ == "__main__":
     unittest.main()
