@@ -855,6 +855,50 @@ class ElfTests(TriageFixtureMixin, unittest.TestCase):
         self.assertEqual(registers["rip"], "0xdead")
         self.assertEqual(registers["rax"], "0xbbbb")
 
+    def test_big_endian_elf_decodes_section_headers_and_needed(self):
+        """A big-endian ELF decodes section headers and DT_NEEDED using '>'."""
+        shstrtab = b"\x00.shstrtab\x00.text\x00.dynamic\x00"
+        dynstr = b"\x00libc.so.6\x00"
+        ehdr_size = 52
+        phdr_size = 32
+        num_phdrs = 2
+        shstr_off = ehdr_size + phdr_size * num_phdrs
+        dynstr_off = shstr_off + len(shstrtab)
+        dyn_off = dynstr_off + len(dynstr)
+        # DT_STRTAB (5) -> 0x1000 + dynstr_off, DT_NEEDED (1) -> offset 1 ("libc.so.6"), DT_NULL (0)
+        dyn_bytes = b"".join([
+            struct.pack(">II", 5, 0x1000 + dynstr_off),
+            struct.pack(">II", 1, 1),
+            struct.pack(">II", 0, 0),
+        ])
+        text_off = dyn_off + len(dyn_bytes)
+        text_bytes = b"\x00" * 0x20
+        shoff = text_off + len(text_bytes)
+        shdr_size = 40
+        shdrs = b"".join([
+            struct.pack(">IIIIIIIIII", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            struct.pack(">IIIIIIIIII", 1, 3, 0, 0, shstr_off, len(shstrtab), 0, 0, 1, 0),
+            struct.pack(">IIIIIIIIII", 11, 1, 6, 0x1000, text_off, 0x20, 0, 0, 4, 0),
+            struct.pack(">IIIIIIIIII", 17, 6, 3, 0x1000 + dyn_off, dyn_off, len(dyn_bytes), 0, 0, 4, 8),
+        ])
+        ehdr = bytearray(ehdr_size)
+        ehdr[0:4] = b"\x7fELF"
+        ehdr[4] = 1  # ELFCLASS32
+        ehdr[5] = 2  # ELFDATA2MSB
+        ehdr[6] = 1
+        struct.pack_into(">HHIIIIIHHHHHH", ehdr, 16, 2, 20, 1, 0x1000, ehdr_size, shoff, 0, ehdr_size, phdr_size, num_phdrs, shdr_size, 4, 1)
+        phdrs = b"".join([
+            struct.pack(">IIIIIIII", 1, 0, 0x1000, 0x1000, shoff, shoff, 5, 0x1000),
+            struct.pack(">IIIIIIII", 2, dyn_off, 0x1000 + dyn_off, 0x1000 + dyn_off, len(dyn_bytes), len(dyn_bytes), 6, 4),
+        ])
+        path = self.write("be.elf", bytes(ehdr) + phdrs + shstrtab + dynstr + dyn_bytes + text_bytes + shdrs)
+        ov = triage.overview(path)
+        self.assertEqual(ov["facts"]["endianness"], "big")
+        by_name = {sec["name"]: sec for sec in ov["details"]["section_headers"]}
+        self.assertEqual(by_name[".text"]["address"], "0x1000")
+        self.assertEqual(by_name[".text"]["size"], 0x20)
+        self.assertEqual(ov["details"]["needed"], ["libc.so.6"])
+
 
 class MinidumpTests(TriageFixtureMixin, unittest.TestCase):
     """A Windows minidump."""

@@ -1036,22 +1036,26 @@ def _elf_section_headers(f: _File, header: Dict[str, Any]) -> List[Dict[str, Any
     """Read the ELF section headers, with their names resolved."""
     is_64bit = header["is_64bit"]
     endian = header["endian"]
-    entry_size = 64 if is_64bit else 40
+    min_size = 64 if is_64bit else 40
+    shentsize = header.get("shentsize") or 0
+    entry_size = shentsize if shentsize >= min_size else min_size
     count = min(header["shnum"] or 0, 4096)
+    if not header["shoff"] or count <= 0:
+        return []
     raw = f.read_at(header["shoff"], count * entry_size)
     sections: List[Dict[str, Any]] = []
     for index in range(count):
         base = index * entry_size
-        if base + entry_size > len(raw):
+        if base + min_size > len(raw):
             break
         if is_64bit:
             (sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size,
              _link, _info, _align, _entsize) = struct.unpack_from(
-                "<IIQQQQIIQQ", raw, base)
+                endian + "IIQQQQIIQQ", raw, base)
         else:
             (sh_name, sh_type, sh_flags, sh_addr, sh_offset, sh_size,
              _link, _info, _align, _entsize) = struct.unpack_from(
-                "<IIIIIIIIII", raw, base)
+                endian + "IIIIIIIIII", raw, base)
         sections.append({
             "name_offset": sh_name,
             "type": ELF_SECTION_TYPES.get(sh_type, "0x%x" % sh_type),
@@ -1111,9 +1115,9 @@ def _elf_needed(f: _File, header: Dict[str, Any],
         if base + entry_size > len(raw):
             break
         if is_64bit:
-            tag, value = struct.unpack_from("<QQ", raw, base)
+            tag, value = struct.unpack_from(endian + "QQ", raw, base)
         else:
-            tag, value = struct.unpack_from("<II", raw, base)
+            tag, value = struct.unpack_from(endian + "II", raw, base)
         if tag == 0:
             break
         if tag == 1:  # DT_NEEDED
@@ -1147,7 +1151,7 @@ def _elf_notes(f: _File, header: Dict[str, Any],
             head = f.read_at(position, 12)
             if len(head) < 12:
                 break
-            namesz, descsz, ntype = struct.unpack_from("<III", head, 0)
+            namesz, descsz, ntype = struct.unpack_from(endian + "III", head, 0)
             name_offset = position + 12
             name = f.read_at(name_offset, namesz).split(b"\x00")[0]
             desc_offset = name_offset + ((namesz + 3) & ~3)
@@ -1159,7 +1163,6 @@ def _elf_notes(f: _File, header: Dict[str, Any],
             })
             position = desc_offset + ((descsz + 3) & ~3)
         _ = is_64bit
-        _ = endian
     return notes
 
 

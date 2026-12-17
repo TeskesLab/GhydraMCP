@@ -613,6 +613,51 @@ class BridgeExtractionIsolationTests(unittest.TestCase):
             os.unlink(elf_path)
             os.unlink(pe_path)
 
+    def test_big_endian_elf_inspect_layout_builtin_decodes_sections_and_nobits(self):
+        # Build a real big-endian ELF32 (MIPS/MSB) with PT_LOAD, .shstrtab, .text (0x1000, size 0x20), and .bss (0x2000, size 0x80).
+        shstrtab = b"\x00.shstrtab\x00.text\x00.bss\x00"
+        ehdr_size = 52
+        phdr_size = 32
+        shstr_off = ehdr_size + phdr_size
+        text_off = shstr_off + len(shstrtab)
+        text_bytes = b"\x00\x00\x00\x00" * 8  # 0x20 bytes
+        shoff = text_off + len(text_bytes)
+        shdr_size = 40
+        shdrs = b"".join([
+            struct.pack(">IIIIIIIIII", 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+            struct.pack(">IIIIIIIIII", 1, 3, 0, 0, shstr_off, len(shstrtab), 0, 0, 1, 0),
+            struct.pack(">IIIIIIIIII", 11, 1, 6, 0x1000, text_off, len(text_bytes), 0, 0, 4, 0),  # SHT_PROGBITS .text
+            struct.pack(">IIIIIIIIII", 17, 8, 3, 0x2000, shoff, 0x80, 0, 0, 4, 0),  # SHT_NOBITS .bss
+        ])
+        ehdr = bytearray(ehdr_size)
+        ehdr[0:4] = b"\x7fELF"
+        ehdr[4] = 1  # ELFCLASS32
+        ehdr[5] = 2  # ELFDATA2MSB
+        ehdr[6] = 1  # EV_CURRENT
+        struct.pack_into(">HHIIIIIHHHHHH", ehdr, 16, 2, 8, 1, 0x1000, ehdr_size, shoff, 0, ehdr_size, phdr_size, 1, shdr_size, 4, 1)
+        phdr = struct.pack(">IIIIIIII", 1, 0, 0x1000, 0x1000, shoff, shoff, 5, 0x1000)
+
+        with tempfile.NamedTemporaryFile(suffix=".elf", delete=False) as tf:
+            tf.write(bytes(ehdr) + phdr + shstrtab + text_bytes + shdrs)
+            path = tf.name
+        try:
+            with mock.patch("importlib.util.find_spec", return_value=None):
+                res = deep_triage.inspect_layout(path)
+            self.assertEqual("builtin", res["backend"])
+            self.assertEqual("elf", res["format"])
+            self.assertEqual("big", res["endian"])
+            by_name = {sec["name"]: sec for sec in res["sections"]}
+            self.assertIn(".text", by_name)
+            self.assertEqual("0x1000", by_name[".text"]["virtual_address"])
+            self.assertEqual(0x20, by_name[".text"]["virtual_size"])
+            self.assertEqual(0x20, by_name[".text"]["raw_size"])
+            self.assertIn(".bss", by_name)
+            self.assertEqual("0x2000", by_name[".bss"]["virtual_address"])
+            self.assertEqual(0x80, by_name[".bss"]["virtual_size"])
+            self.assertEqual(0, by_name[".bss"]["raw_size"])
+        finally:
+            os.unlink(path)
+
 
 if __name__ == "__main__":
     unittest.main()
