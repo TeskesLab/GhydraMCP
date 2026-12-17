@@ -11,9 +11,9 @@
     "takes_instance": "the tool names a Ghidra instance through its port"
   },
   "counts": {
-    "tools": 184,
-    "namespaces": 44,
-    "with_formatter": 184,
+    "tools": 189,
+    "namespaces": 45,
+    "with_formatter": 189,
     "with_reserved_parameter": 0
   },
   "tools": [
@@ -2378,6 +2378,70 @@
       "parameters": [
         "group"
       ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "triage_capa",
+      "namespace": "triage",
+      "group": "triage",
+      "parameters": [
+        "binary_path",
+        "max_items",
+        "rules_dir",
+        "timeout_sec"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "triage_extract",
+      "namespace": "triage",
+      "group": "triage",
+      "parameters": [
+        "artifact_path",
+        "backend",
+        "max_depth",
+        "max_files",
+        "output_dir",
+        "timeout_sec"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "triage_floss",
+      "namespace": "triage",
+      "group": "triage",
+      "parameters": [
+        "binary_path",
+        "max_strings",
+        "min_len",
+        "timeout_sec"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "triage_layout",
+      "namespace": "triage",
+      "group": "triage",
+      "parameters": [
+        "binary_path"
+      ],
+      "reserved_parameters": [],
+      "takes_instance": false,
+      "has_formatter": true
+    },
+    {
+      "name": "triage_status",
+      "namespace": "triage",
+      "group": "triage",
+      "parameters": [],
       "reserved_parameters": [],
       "takes_instance": false,
       "has_formatter": true

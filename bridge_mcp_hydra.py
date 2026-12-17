@@ -3920,6 +3920,347 @@ def _core_emu_summarize_result(result):
 # <<< end generated from ghydra/core/emu_core.py
 
 
+# >>> generated from ghydra/core/deep_triage.py (0433d482d3b2c239) — edit the core, then run scripts/gen_core.py
+_CORE_TRIAGE_MAX_ITEMS = 500
+
+_CORE_TRIAGE_MAX_EXTRACT_FILES = 2000
+
+_CORE_TRIAGE_DEFAULT_TIMEOUT = 120.0
+
+_CORE_TRIAGE_MAX_TIMEOUT = 600.0
+
+_CORE_TRIAGE_UNSAFE_DRIVE_RE = re.compile('^[A-Za-z]:')
+
+_CORE_TRIAGE_ELF_MACHINE_MAP = {3: 'x86', 40: 'arm', 62: 'x86_64', 183: 'aarch64', 8: 'mips', 20: 'ppc', 21: 'ppc64', 243: 'riscv'}
+
+_CORE_TRIAGE_PE_MACHINE_MAP = {332: ('x86', 32), 34404: ('x86_64', 64), 448: ('arm', 32), 452: ('arm', 32), 43620: ('aarch64', 64)}
+
+_CORE_TRIAGE_MACHO_CPU_MAP = {7: 'x86', 16777223: 'x86_64', 12: 'arm', 16777228: 'aarch64', 18: 'ppc'}
+
+def _core_triage_extract_digest(artifact_path):
+    """Return a short deterministic hex digest identifying an artifact path."""
+    return hashlib.sha256(str(artifact_path).encode('utf-8')).hexdigest()[:16]
+
+def _core_triage_is_safe_rel(rel):
+    """Return True when *rel* is a safe relative archive entry path."""
+    if not isinstance(rel, str):
+        return False
+    text = rel.strip()
+    if not text or '\x00' in text:
+        return False
+    if text.startswith('/') or text.startswith('\\'):
+        return False
+    if _CORE_TRIAGE_UNSAFE_DRIVE_RE.match(text):
+        return False
+    normalized = text.replace('\\', '/')
+    parts = [part for part in normalized.split('/') if part and part != '.']
+    if not parts:
+        return False
+    return '..' not in parts
+
+def _core_triage_u16(data, offset, endian='little'):
+    return int.from_bytes(data[offset:offset + 2], endian)
+
+def _core_triage_u32(data, offset, endian='little'):
+    return int.from_bytes(data[offset:offset + 4], endian)
+
+def _core_triage_u64(data, offset, endian='little'):
+    return int.from_bytes(data[offset:offset + 8], endian)
+
+def _core_triage_sniff_format(head_bytes):
+    """Identify coarse binary or firmware format from leading magic bytes."""
+    if not isinstance(head_bytes, (bytes, bytearray)) or len(head_bytes) < 4:
+        return 'unknown'
+    data = bytes(head_bytes)
+    if data.startswith(b'\x7fELF'):
+        return 'elf'
+    if data.startswith(b'MZ'):
+        return 'pe'
+    magic32 = _core_triage_u32(data, 0, 'little')
+    if magic32 in (4277009102, 4277009103, 3472551422, 3489328638, 3405691582, 3199925962):
+        return 'mach-o'
+    if data.startswith(b'dex\n'):
+        return 'dex'
+    if data.startswith(b'PK\x03\x04'):
+        return 'zip'
+    if data.startswith(b'hsqs') or data.startswith(b'sqsh'):
+        return 'squashfs'
+    if data.startswith(b'Compressed ROMFS'):
+        return 'cramfs'
+    if _core_triage_u32(data, 0, 'big') == 654645590:
+        return 'uimage'
+    return 'unknown'
+
+def _core_triage_parse_elf(data):
+    if len(data) < 52:
+        return {'format': 'elf', 'notes': ['truncated ELF header']}
+    ei_class = data[4]
+    ei_data = data[5]
+    bits = 64 if ei_class == 2 else 32 if ei_class == 1 else 0
+    endian = 'little' if ei_data == 1 else 'big' if ei_data == 2 else 'unknown'
+    if endian not in ('little', 'big'):
+        return {'format': 'elf', 'bits': bits, 'endian': endian, 'notes': ['unknown ELF endianness']}
+    e_type = _core_triage_u16(data, 16, endian)
+    e_machine = _core_triage_u16(data, 18, endian)
+    type_map = {1: 'ET_REL', 2: 'ET_EXEC', 3: 'ET_DYN', 4: 'ET_CORE'}
+    entry = 0
+    if bits == 64 and len(data) >= 64:
+        entry = _core_triage_u64(data, 24, endian)
+    elif bits == 32 and len(data) >= 52:
+        entry = _core_triage_u32(data, 24, endian)
+    return {'format': 'elf', 'arch': _CORE_TRIAGE_ELF_MACHINE_MAP.get(e_machine, f'machine_{e_machine}'), 'bits': bits, 'endian': endian, 'type': type_map.get(e_type, f'type_{e_type}'), 'entry_point': hex(entry), 'image_base': '0x0'}
+
+def _core_triage_parse_pe(data):
+    if len(data) < 64:
+        return {'format': 'pe', 'notes': ['truncated DOS header']}
+    e_lfanew = _core_triage_u32(data, 60, 'little')
+    if e_lfanew + 24 > len(data) or data[e_lfanew:e_lfanew + 4] != b'PE\x00\x00':
+        return {'format': 'pe', 'notes': ['missing or out-of-window PE signature']}
+    coff_off = e_lfanew + 4
+    machine = _core_triage_u16(data, coff_off, 'little')
+    num_sections = _core_triage_u16(data, coff_off + 2, 'little')
+    opt_size = _core_triage_u16(data, coff_off + 16, 'little')
+    characteristics = _core_triage_u16(data, coff_off + 18, 'little')
+    arch, bits = _CORE_TRIAGE_PE_MACHINE_MAP.get(machine, (f'machine_0x{machine:x}', 0))
+    opt_off = coff_off + 20
+    entry_rva = 0
+    image_base = 0
+    is_dll = bool(characteristics & 8192)
+    dll_chars = 0
+    if opt_size >= 24 and opt_off + 24 <= len(data):
+        magic = _core_triage_u16(data, opt_off, 'little')
+        entry_rva = _core_triage_u32(data, opt_off + 16, 'little')
+        if magic == 523 and opt_off + 72 <= len(data):
+            bits = 64
+            image_base = _core_triage_u64(data, opt_off + 24, 'little')
+            dll_chars = _core_triage_u16(data, opt_off + 70, 'little')
+        elif magic == 267 and opt_off + 72 <= len(data):
+            bits = 32
+            image_base = _core_triage_u32(data, opt_off + 28, 'little')
+            dll_chars = _core_triage_u16(data, opt_off + 70, 'little')
+    sections: List[Dict[str, Any]] = []
+    sec_off = opt_off + opt_size
+    for idx in range(min(num_sections, 64)):
+        cur = sec_off + idx * 40
+        if cur + 40 > len(data):
+            break
+        raw_name = data[cur:cur + 8].split(b'\x00', 1)[0].decode('ascii', errors='replace')
+        vsize = _core_triage_u32(data, cur + 8, 'little')
+        va = _core_triage_u32(data, cur + 12, 'little')
+        rsize = _core_triage_u32(data, cur + 16, 'little')
+        schars = _core_triage_u32(data, cur + 36, 'little')
+        sections.append({'name': raw_name, 'virtual_address': hex(image_base + va), 'virtual_size': vsize, 'raw_size': rsize, 'readable': bool(schars & 1073741824), 'writable': bool(schars & 2147483648), 'executable': bool(schars & 536870912)})
+    return {'format': 'pe', 'arch': arch, 'bits': bits, 'endian': 'little', 'type': 'DLL' if is_dll else 'EXE', 'entry_point': hex(image_base + entry_rva) if entry_rva else '0x0', 'image_base': hex(image_base), 'mitigations': {'aslr': bool(dll_chars & 64), 'nx': bool(dll_chars & 256), 'cfg': bool(dll_chars & 16384)}, 'sections': sections}
+
+def _core_triage_parse_macho(data):
+    if len(data) < 28:
+        return {'format': 'mach-o', 'notes': ['truncated Mach-O header']}
+    magic_le = _core_triage_u32(data, 0, 'little')
+    if magic_le in (4277009102, 4277009103):
+        endian = 'little'
+        bits = 64 if magic_le == 4277009103 else 32
+    elif magic_le in (3472551422, 3489328638):
+        endian = 'big'
+        bits = 64 if magic_le == 3489328638 else 32
+    else:
+        return {'format': 'mach-o', 'type': 'FAT_UNIVERSAL', 'endian': 'big'}
+    cputype = _core_triage_u32(data, 4, endian)
+    filetype = _core_triage_u32(data, 12, endian)
+    return {'format': 'mach-o', 'arch': _CORE_TRIAGE_MACHO_CPU_MAP.get(cputype, f'cpu_{cputype}'), 'bits': bits, 'endian': endian, 'type': f'filetype_{filetype}'}
+
+def _core_triage_parse_basic_header(head_bytes, file_size=0):
+    """Parse basic ELF, PE, Mach-O, or DEX header metadata from *head_bytes*."""
+    fmt = _core_triage_sniff_format(head_bytes)
+    result: Dict[str, Any]
+    if fmt == 'elf':
+        result = _core_triage_parse_elf(head_bytes)
+    elif fmt == 'pe':
+        result = _core_triage_parse_pe(head_bytes)
+    elif fmt == 'mach-o':
+        result = _core_triage_parse_macho(head_bytes)
+    elif fmt == 'dex':
+        result = {'format': 'dex', 'arch': 'dalvik', 'bits': 32, 'endian': 'little'}
+    else:
+        result = {'format': fmt}
+    if file_size > 0:
+        result['file_size'] = int(file_size)
+    return result
+
+def _core_triage_normalize_layout(raw):
+    """Normalize a binary layout payload from LIEF or built-in fallback parsers."""
+    src = dict(raw or {})
+    sections = list(src.get('sections') or [])[:_CORE_TRIAGE_MAX_ITEMS]
+    libraries = [str(item) for item in (src.get('libraries') or [])[:_CORE_TRIAGE_MAX_ITEMS]]
+    rpaths = [str(item) for item in (src.get('rpaths') or [])[:_CORE_TRIAGE_MAX_ITEMS]]
+    mitigations = dict(src.get('mitigations') or {})
+    return {'format': str(src.get('format') or 'unknown'), 'arch': str(src.get('arch') or 'unknown'), 'bits': int(src.get('bits') or 0), 'endian': str(src.get('endian') or 'unknown'), 'type': str(src.get('type') or ''), 'entry_point': str(src.get('entry_point') or '0x0'), 'image_base': str(src.get('image_base') or '0x0'), 'mitigations': mitigations, 'sections': sections, 'sections_count': int(src.get('sections_count') if src.get('sections_count') is not None else len(sections)), 'libraries': libraries, 'libraries_count': int(src.get('libraries_count') if src.get('libraries_count') is not None else len(libraries)), 'rpaths': rpaths, 'imports_count': int(src.get('imports_count') or 0), 'exports_count': int(src.get('exports_count') or 0), 'signature': src.get('signature'), 'overlay': src.get('overlay'), 'notes': [str(item) for item in src.get('notes') or []]}
+
+def _core_triage_capa_match_count(rule_obj):
+    matches = rule_obj.get('matches')
+    if isinstance(matches, list):
+        return len(matches)
+    if isinstance(matches, dict):
+        return len(matches)
+    return 0
+
+def _core_triage_capa_addresses(rule_obj, limit=16):
+    out: List[str] = []
+    matches = rule_obj.get('matches')
+    items = matches if isinstance(matches, list) else list(matches.keys()) if isinstance(matches, dict) else []
+    for entry in items:
+        addr = None
+        if isinstance(entry, (list, tuple)) and entry:
+            first = entry[0]
+            if isinstance(first, dict):
+                addr = first.get('value')
+            else:
+                addr = first
+        elif isinstance(entry, dict):
+            loc = entry.get('location')
+            if isinstance(loc, dict):
+                addr = loc.get('value')
+            elif entry.get('value') is not None:
+                addr = entry.get('value')
+        else:
+            addr = entry
+        if isinstance(addr, int):
+            out.append(hex(addr))
+        elif isinstance(addr, str) and addr.strip():
+            out.append(addr.strip())
+        if len(out) >= limit:
+            break
+    return out
+
+def _core_triage_normalize_capa(raw, *, max_items=200):
+    """Normalize Mandiant capa JSON output into bounded capabilities and ATT&CK summary."""
+    cap = min(max(1, int(max_items)), _CORE_TRIAGE_MAX_ITEMS)
+    payload = raw if isinstance(raw, dict) else {}
+    meta = payload.get('meta') if isinstance(payload.get('meta'), dict) else {}
+    rules_map = payload.get('rules') if isinstance(payload.get('rules'), dict) else {}
+    tactic_counts: Dict[str, int] = {}
+    namespace_counts: Dict[str, int] = {}
+    items: List[Dict[str, Any]] = []
+    for rule_name, rule_obj in rules_map.items():
+        if not isinstance(rule_obj, dict):
+            continue
+        rmeta = rule_obj.get('meta') if isinstance(rule_obj.get('meta'), dict) else {}
+        ns = str(rmeta.get('namespace') or 'uncategorized')
+        namespace_counts[ns] = namespace_counts.get(ns, 0) + 1
+        attck_entries: List[Dict[str, str]] = []
+        raw_attck = rmeta.get('attack') or rmeta.get('att&ck') or []
+        if isinstance(raw_attck, list):
+            for entry in raw_attck:
+                if isinstance(entry, dict):
+                    tactic = str(entry.get('tactic') or '')
+                    technique = str(entry.get('technique') or '')
+                    rid = str(entry.get('id') or '')
+                    if tactic:
+                        tactic_counts[tactic] = tactic_counts.get(tactic, 0) + 1
+                    attck_entries.append({'id': rid, 'tactic': tactic, 'technique': technique})
+        mbc_entries: List[str] = []
+        raw_mbc = rmeta.get('mbc') or []
+        if isinstance(raw_mbc, list):
+            for entry in raw_mbc:
+                if isinstance(entry, dict):
+                    parts = [str(entry.get(k) or '') for k in ('objective', 'behavior', 'method') if entry.get(k)]
+                    if parts:
+                        mbc_entries.append('::'.join(parts))
+        if len(items) < cap:
+            items.append({'name': str(rmeta.get('name') or rule_name), 'namespace': ns, 'matches': _core_triage_capa_match_count(rule_obj), 'addresses': _core_triage_capa_addresses(rule_obj), 'attack': attck_entries, 'mbc': mbc_entries})
+    items.sort(key=lambda item: (-item['matches'], item['namespace'], item['name']))
+    sample_info = meta.get('sample') if isinstance(meta.get('sample'), dict) else {}
+    return {'rules_total': len(rules_map), 'returned': len(items), 'truncated': len(rules_map) > len(items), 'attck_tactics': tactic_counts, 'namespaces': namespace_counts, 'sample': {'md5': sample_info.get('md5'), 'sha256': sample_info.get('sha256')}, 'capabilities': items}
+
+def _core_triage_collect_floss_bucket(entries, cap):
+    out: List[Dict[str, Any]] = []
+    seen = set()
+    if cap <= 0 or not isinstance(entries, list):
+        return out
+    for item in entries:
+        if isinstance(item, dict):
+            text = str(item.get('string') or '')
+            addr = item.get('address') or item.get('decoding_routine') or item.get('function')
+            encoding = str(item.get('encoding') or '')
+        elif isinstance(item, str):
+            text = item
+            addr = None
+            encoding = ''
+        else:
+            continue
+        if not text:
+            continue
+        key = (text, str(addr or ''))
+        if key in seen:
+            continue
+        seen.add(key)
+        entry: Dict[str, Any] = {'string': text}
+        if addr is not None:
+            entry['address'] = hex(addr) if isinstance(addr, int) else str(addr)
+        if encoding:
+            entry['encoding'] = encoding
+        out.append(entry)
+        if len(out) >= cap:
+            break
+    return out
+
+def _core_triage_normalize_floss(raw, *, max_strings=500):
+    """Normalize FLARE FLOSS JSON output prioritizing decoded, stack, and tight strings."""
+    cap = min(max(1, int(max_strings)), _CORE_TRIAGE_MAX_ITEMS)
+    payload = raw if isinstance(raw, dict) else {}
+    strings_obj = payload.get('strings') if isinstance(payload.get('strings'), dict) else payload
+    raw_decoded = strings_obj.get('decoded_strings') or []
+    raw_stack = strings_obj.get('stack_strings') or []
+    raw_tight = strings_obj.get('tight_strings') or []
+    raw_static = strings_obj.get('static_strings') or []
+    remaining = cap
+    decoded = _core_triage_collect_floss_bucket(raw_decoded, remaining)
+    remaining = max(0, remaining - len(decoded))
+    stack = _core_triage_collect_floss_bucket(raw_stack, remaining)
+    remaining = max(0, remaining - len(stack))
+    tight = _core_triage_collect_floss_bucket(raw_tight, remaining)
+    remaining = max(0, remaining - len(tight))
+    static = _core_triage_collect_floss_bucket(raw_static, remaining)
+    counts = {'decoded': len(raw_decoded) if isinstance(raw_decoded, list) else 0, 'stack': len(raw_stack) if isinstance(raw_stack, list) else 0, 'tight': len(raw_tight) if isinstance(raw_tight, list) else 0, 'static': len(raw_static) if isinstance(raw_static, list) else 0}
+    return {'counts': counts, 'total': sum(counts.values()), 'returned': len(decoded) + len(stack) + len(tight) + len(static), 'decoded': decoded, 'stack': stack, 'tight': tight, 'static': static}
+
+def _core_triage_classify_tree(entries, *, max_files=2000):
+    """Summarize an extracted archive directory tree and flag unsafe entries and executables."""
+    cap = min(max(1, int(max_files)), _CORE_TRIAGE_MAX_EXTRACT_FILES)
+    total_files = 0
+    total_bytes = 0
+    unsafe_entries: List[str] = []
+    symlinks: List[str] = []
+    by_format: Dict[str, int] = {}
+    executables: List[Dict[str, Any]] = []
+    archives: List[Dict[str, Any]] = []
+    files: List[Dict[str, Any]] = []
+    for item in entries or []:
+        if not isinstance(item, dict):
+            continue
+        rel = str(item.get('path') or '')
+        if item.get('is_symlink'):
+            symlinks.append(rel)
+            continue
+        if not _core_triage_is_safe_rel(rel):
+            unsafe_entries.append(rel)
+            continue
+        size = int(item.get('size') or 0)
+        head = item.get('head')
+        fmt = str(item.get('format') or (_core_triage_sniff_format(head) if isinstance(head, (bytes, bytearray)) else 'unknown'))
+        total_files += 1
+        total_bytes += max(0, size)
+        by_format[fmt] = by_format.get(fmt, 0) + 1
+        record = {'path': rel, 'size': size, 'format': fmt}
+        if fmt in ('elf', 'pe', 'mach-o', 'dex') and len(executables) < _CORE_TRIAGE_MAX_ITEMS:
+            executables.append(record)
+        elif fmt in ('zip', 'squashfs', 'cramfs', 'uimage') and len(archives) < _CORE_TRIAGE_MAX_ITEMS:
+            archives.append(record)
+        if len(files) < cap:
+            files.append(record)
+    return {'total_files': total_files, 'total_bytes': total_bytes, 'truncated': total_files > len(files), 'unsafe_entries': unsafe_entries, 'symlinks_skipped': symlinks, 'by_format': by_format, 'executables': executables, 'archives': archives, 'files': files}
+# <<< end generated from ghydra/core/deep_triage.py
+
+
 def safe_get(port: int, endpoint: str, params: dict | None = None) -> dict:
     """Make GET request to Ghidra instance"""
     return _make_request("GET", port, endpoint, params=params)
@@ -6302,6 +6643,75 @@ def format_emu_result(response: dict, **kwargs) -> str:
     return "\n".join(lines)
 
 
+def format_triage_result(response: dict, **kwargs) -> str:
+    """Render deep binary triage, capa, FLOSS, and extraction tool output."""
+    if not response.get("success", False):
+        return format_error(response)
+    result = response.get("result", response)
+    if not isinstance(result, dict):
+        return str(result)
+    if "builtin_header_parser" in result:
+        lines = ["Deep Triage Backends:"]
+        lines.append(f"  builtin headers: {'yes' if result.get('builtin_header_parser') else 'no'}")
+        for name in ("lief", "capa", "floss", "unblob", "binwalk"):
+            info = result.get(name) or {}
+            avail = bool(info.get("available")) if isinstance(info, dict) else bool(info)
+            detail = ""
+            if isinstance(info, dict):
+                if info.get("version"):
+                    detail = f" (v{info['version']})"
+                elif info.get("cli"):
+                    detail = f" ({info['cli']})"
+            lines.append(f"  {name}: {'available' if avail else 'missing'}{detail}")
+        return "\n".join(lines)
+    if "mitigations" in result and "entry_point" in result:
+        mit = result.get("mitigations") or {}
+        mit_str = ", ".join(f"{k}={v}" for k, v in mit.items()) if isinstance(mit, dict) else ""
+        lines = [
+            f"Layout ({result.get('backend', 'builtin')}): "
+            f"{result.get('format', '?')} {result.get('arch', '?')} "
+            f"{result.get('bits', 0)}-bit {result.get('endian', '')}",
+            f"  Entry: {result.get('entry_point', '0x0')}  Base: {result.get('image_base', '0x0')}",
+            f"  Sections: {result.get('sections_count', 0)}  Libraries: {result.get('libraries_count', 0)}  "
+            f"Imports: {result.get('imports_count', 0)}  Exports: {result.get('exports_count', 0)}",
+        ]
+        if mit_str:
+            lines.append(f"  Mitigations: {mit_str}")
+        return "\n".join(lines)
+    if "capabilities" in result:
+        lines = [
+            f"capa: {result.get('rules_total', 0)} capabilities (returned={result.get('returned', 0)})",
+        ]
+        for cap in (result.get("capabilities") or [])[:15]:
+            lines.append(
+                f"  - [{cap.get('namespace', '')}] {cap.get('name', '')} (matches={cap.get('matches', 0)})"
+            )
+        return "\n".join(lines)
+    if "counts" in result and ("decoded" in result or "stack" in result):
+        counts = result.get("counts") or {}
+        lines = [
+            f"FLOSS: total={result.get('total', 0)} "
+            f"(decoded={counts.get('decoded', 0)}, stack={counts.get('stack', 0)}, "
+            f"tight={counts.get('tight', 0)}, static={counts.get('static', 0)})",
+        ]
+        for bucket in ("decoded", "stack", "tight"):
+            for item in (result.get(bucket) or [])[:10]:
+                lines.append(f"  [{bucket}] {item.get('string', '')}")
+        return "\n".join(lines)
+    if "executables" in result and "total_files" in result:
+        lines = [
+            f"Extracted ({result.get('backend', '?')}): {result.get('total_files', 0)} files "
+            f"({result.get('total_bytes', 0)} bytes) -> {result.get('output_dir', '')}",
+            f"  Executables: {len(result.get('executables') or [])}  "
+            f"Symlinks skipped: {len(result.get('symlinks_skipped') or [])}  "
+            f"Unsafe skipped: {len(result.get('unsafe_entries') or [])}",
+        ]
+        for exe in (result.get("executables") or [])[:10]:
+            lines.append(f"  - [{exe.get('format', '')}] {exe.get('path', '')}")
+        return "\n".join(lines)
+    return json.dumps(result, ensure_ascii=False, indent=2, default=str)
+
+
 def format_tool_groups(response: dict, **kwargs) -> str:
     """The tool groups: size, loaded state, namespaces."""
     if not response.get("success", False):
@@ -7336,6 +7746,11 @@ FORMATTERS = {
     "emu_run": format_emu_result,
     "emu_function": format_emu_result,
     "emu_trace_values": format_emu_result,
+    "triage_status": format_triage_result,
+    "triage_layout": format_triage_result,
+    "triage_capa": format_triage_result,
+    "triage_floss": format_triage_result,
+    "triage_extract": format_triage_result,
     "inspect_address": format_address_context,
     "inspect_target": format_triage,
     "headless_start": format_headless,
@@ -17686,6 +18101,472 @@ def emu_trace_values(
         return _emu_error(str(exc), code=exc.code)
 
 
+# ================= Deep Binary Triage (LIEF, capa, FLOSS, unblob/binwalk) =================
+
+
+class _TriageFailure(Exception):
+    def __init__(self, message: str, code: str = "TRIAGE_ERROR", hint: str = "") -> None:
+        super().__init__(message)
+        self.code = code
+        self.hint = hint
+
+
+def _triage_error(message: str, code: str = "TRIAGE_ERROR", hint: str = "") -> dict:
+    err: dict = {"success": False, "error": message, "code": code}
+    if hint:
+        err["hint"] = hint
+    return err
+
+
+def _triage_require_file(path: str) -> str:
+    target = os.path.abspath(os.path.expanduser(str(path or "").strip()))
+    if not target or not os.path.isfile(target):
+        raise _TriageFailure(
+            f"Binary or artifact file not found: {path!r}",
+            "TRIAGE_NO_FILE",
+            "Verify the file path exists and points to a regular file.",
+        )
+    if not os.access(target, os.R_OK):
+        raise _TriageFailure(
+            f"Binary or artifact is not readable: {target}",
+            "TRIAGE_UNREADABLE",
+            "Check file permissions.",
+        )
+    return target
+
+
+def _triage_bounded_timeout(timeout_sec: float) -> float:
+    val = float(timeout_sec) if timeout_sec else _CORE_TRIAGE_DEFAULT_TIMEOUT
+    return min(max(1.0, val), _CORE_TRIAGE_MAX_TIMEOUT)
+
+
+def _triage_backends() -> dict:
+    import importlib
+    import importlib.util
+    import shutil
+
+    lief_ok = importlib.util.find_spec("lief") is not None
+    lief_version = None
+    if lief_ok:
+        try:
+            lief_mod = importlib.import_module("lief")
+            lief_version = getattr(lief_mod, "__version__", None)
+        except Exception:
+            lief_ok = False
+
+    capa_bin = shutil.which("capa")
+    capa_mod = importlib.util.find_spec("capa") is not None
+    floss_bin = shutil.which("floss")
+    floss_mod = importlib.util.find_spec("floss") is not None
+    unblob_bin = shutil.which("unblob")
+    binwalk_bin = shutil.which("binwalk")
+    return {
+        "builtin_header_parser": True,
+        "lief": {"available": lief_ok, "version": lief_version},
+        "capa": {"available": bool(capa_bin or capa_mod), "cli": capa_bin, "module": capa_mod},
+        "floss": {"available": bool(floss_bin or floss_mod), "cli": floss_bin, "module": floss_mod},
+        "unblob": {"available": bool(unblob_bin), "cli": unblob_bin},
+        "binwalk": {"available": bool(binwalk_bin), "cli": binwalk_bin},
+    }
+
+
+def _triage_resolve_cli(cli_name: str, module_name: str) -> list:
+    import importlib.util
+    import shutil
+    import sys
+
+    cli = shutil.which(cli_name)
+    if cli:
+        return [cli]
+    if importlib.util.find_spec(module_name) is not None:
+        return [sys.executable, "-m", module_name]
+    raise _TriageFailure(
+        f"'{cli_name}' CLI or Python module '{module_name}' is not installed.",
+        "TRIAGE_TOOL_MISSING",
+        f"Install optional triage extra (`pip install ghydramcp[triage]`) or add '{cli_name}' to PATH.",
+    )
+
+
+def _triage_extract_lief(binary_path: str) -> dict | None:
+    import importlib
+    import importlib.util
+
+    if importlib.util.find_spec("lief") is None:
+        return None
+    try:
+        lief = importlib.import_module("lief")
+        parsed = lief.parse(binary_path)
+    except Exception:
+        return None
+    if parsed is None:
+        return None
+
+    notes: list[str] = []
+    if type(parsed).__name__ == "FatBinary":
+        count = len(parsed)
+        if count <= 0:
+            return None
+        notes.append(f"Mach-O FatBinary ({count} slices); inspecting slice 0")
+        parsed = parsed.at(0)
+
+    fmt_name = str(getattr(parsed, "format", "")).split(".")[-1].lower()
+    header = getattr(parsed, "header", None)
+    arch = "unknown"
+    bits = 64 if getattr(header, "is_64", False) else 32
+    entry = getattr(parsed, "entrypoint", 0) or 0
+    image_base = getattr(parsed, "imagebase", 0) or 0
+    libraries = [str(lib) for lib in (getattr(parsed, "libraries", []) or [])]
+    sections: list[dict] = []
+    for sec in getattr(parsed, "sections", []) or []:
+        sections.append(
+            {
+                "name": str(getattr(sec, "name", "")),
+                "virtual_address": hex(int(getattr(sec, "virtual_address", 0) or 0)),
+                "virtual_size": int(getattr(sec, "virtual_size", 0) or getattr(sec, "size", 0) or 0),
+                "raw_size": int(getattr(sec, "size", 0) or 0),
+                "entropy": round(float(getattr(sec, "entropy", 0.0) or 0.0), 3),
+            }
+        )
+
+    mitigations: dict = {
+        "nx": bool(getattr(parsed, "has_nx", False)),
+        "pie": bool(getattr(parsed, "is_pie", False)),
+    }
+    if hasattr(parsed, "relro"):
+        mitigations["relro"] = str(getattr(parsed, "relro")).split(".")[-1].lower()
+    if hasattr(parsed, "has_canary"):
+        mitigations["canary"] = bool(getattr(parsed, "has_canary"))
+    if hasattr(parsed, "has_signatures"):
+        mitigations["authenticode"] = bool(getattr(parsed, "has_signatures"))
+
+    if hasattr(parsed, "concrete") and hasattr(parsed.concrete, "machine_type"):
+        arch = str(parsed.concrete.machine_type).split(".")[-1].lower()
+    elif header is not None and hasattr(header, "machine_type"):
+        arch = str(header.machine_type).split(".")[-1].lower()
+    elif header is not None and hasattr(header, "cpu_type"):
+        arch = str(header.cpu_type).split(".")[-1].lower()
+
+    rpaths: list[str] = []
+    if hasattr(parsed, "rpath"):
+        rp = getattr(parsed, "rpath")
+        if rp:
+            rpaths.append(str(rp))
+
+    overlay_info = None
+    overlay = getattr(parsed, "overlay", None)
+    if overlay is not None and len(overlay) > 0:
+        overlay_info = {"size": len(overlay)}
+
+    return {
+        "format": fmt_name or "unknown",
+        "arch": arch,
+        "bits": bits,
+        "endian": "little",
+        "entry_point": hex(int(entry)),
+        "image_base": hex(int(image_base)),
+        "mitigations": mitigations,
+        "sections": sections,
+        "libraries": libraries,
+        "rpaths": rpaths,
+        "imports_count": len(list(getattr(parsed, "imported_functions", []) or [])),
+        "exports_count": len(list(getattr(parsed, "exported_functions", []) or [])),
+        "overlay": overlay_info,
+        "notes": notes,
+    }
+
+
+@mcp.tool()
+@text_output
+def triage_status() -> dict:
+    """Check availability of optional deep triage backends (LIEF, capa, FLOSS, unblob, binwalk).
+
+    Returns:
+        Dictionary describing builtin header fallback and optional deep triage backends.
+    """
+    return {"success": True, "result": _triage_backends()}
+
+
+@mcp.tool()
+@text_output
+def triage_layout(binary_path: str) -> dict:
+    """Inspect executable layout, sections, libraries, and security mitigations using LIEF or builtin headers.
+
+    Args:
+        binary_path: Path to the local PE, ELF, Mach-O, or DEX binary file
+
+    Returns:
+        Normalized layout dictionary including architecture, entry point, sections, libraries, and mitigations.
+    """
+    try:
+        target = _triage_require_file(binary_path)
+        file_size = os.path.getsize(target)
+        with open(target, "rb") as fh:
+            head_bytes = fh.read(16384)
+        backend = "lief"
+        raw = _triage_extract_lief(target)
+        if raw is None:
+            backend = "builtin"
+            raw = _core_triage_parse_basic_header(head_bytes, file_size=file_size)
+        normalized = _core_triage_normalize_layout(raw)
+        normalized["backend"] = backend
+        normalized["path"] = target
+        normalized["size"] = file_size
+        return {"success": True, "result": normalized}
+    except _TriageFailure as exc:
+        return _triage_error(str(exc), code=exc.code, hint=exc.hint)
+
+
+@mcp.tool()
+@text_output
+def triage_capa(
+    binary_path: str,
+    rules_dir: str = "",
+    timeout_sec: float = 120.0,
+    max_items: int = 200,
+) -> dict:
+    """Run Mandiant capa (-j) on a local binary and summarize capabilities and ATT&CK tactics.
+
+    Args:
+        binary_path: Path to the local executable or shellcode sample
+        rules_dir: Optional custom capa rules directory (default: capa bundled rules)
+        timeout_sec: Execution timeout in seconds (1..600, default 120.0)
+        max_items: Maximum number of normalized capability rules to return (default 200)
+
+    Returns:
+        Normalized capability inventory, ATT&CK tactic counts, namespaces, and sample hashes.
+    """
+    import subprocess
+
+    try:
+        target = _triage_require_file(binary_path)
+        timeout = _triage_bounded_timeout(timeout_sec)
+        cmd = _triage_resolve_cli("capa", "capa.main")
+        args = cmd + ["-j"]
+        if str(rules_dir or "").strip():
+            args.extend(["-r", os.path.abspath(os.path.expanduser(str(rules_dir).strip()))])
+        args.append(target)
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise _TriageFailure(
+                f"capa timed out after {timeout:.0f}s on {target}",
+                "TRIAGE_TIMEOUT",
+                "Increase timeout_sec or narrow rules_dir.",
+            ) from exc
+        except OSError as exc:
+            raise _TriageFailure(f"Failed to execute capa: {exc}") from exc
+
+        stdout_text = (proc.stdout or "").strip()
+        if not stdout_text:
+            stderr_tail = (proc.stderr or "").strip()[-400:]
+            raise _TriageFailure(f"capa produced no JSON output (exit={proc.returncode}): {stderr_tail}")
+        try:
+            raw = json.loads(stdout_text)
+        except json.JSONDecodeError as exc:
+            raise _TriageFailure(f"capa returned invalid JSON: {exc}") from exc
+        res = _core_triage_normalize_capa(raw, max_items=max_items)
+        res["path"] = target
+        return {"success": True, "result": res}
+    except _TriageFailure as exc:
+        return _triage_error(str(exc), code=exc.code, hint=exc.hint)
+
+
+@mcp.tool()
+@text_output
+def triage_floss(
+    binary_path: str,
+    min_len: int = 4,
+    timeout_sec: float = 120.0,
+    max_strings: int = 500,
+) -> dict:
+    """Run FLARE FLOSS (-j) on a local binary to recover decoded, stack, tight, and static strings.
+
+    Args:
+        binary_path: Path to the local executable file
+        min_len: Minimum string length to report (default 4)
+        timeout_sec: Execution timeout in seconds (1..600, default 120.0)
+        max_strings: Maximum normalized strings across buckets (default 500)
+
+    Returns:
+        Counts and deobfuscated string lists grouped by decoded, stack, tight, and static buckets.
+    """
+    import subprocess
+
+    try:
+        target = _triage_require_file(binary_path)
+        timeout = _triage_bounded_timeout(timeout_sec)
+        cmd = _triage_resolve_cli("floss", "floss.main")
+        args = cmd + ["-j", "-n", str(max(2, int(min_len))), target]
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise _TriageFailure(
+                f"floss timed out after {timeout:.0f}s on {target}",
+                "TRIAGE_TIMEOUT",
+                "Increase timeout_sec for larger binaries.",
+            ) from exc
+        except OSError as exc:
+            raise _TriageFailure(f"Failed to execute floss: {exc}") from exc
+
+        stdout_text = (proc.stdout or "").strip()
+        if not stdout_text:
+            stderr_tail = (proc.stderr or "").strip()[-400:]
+            raise _TriageFailure(f"floss produced no JSON output (exit={proc.returncode}): {stderr_tail}")
+        try:
+            raw = json.loads(stdout_text)
+        except json.JSONDecodeError as exc:
+            raise _TriageFailure(f"floss returned invalid JSON: {exc}") from exc
+        res = _core_triage_normalize_floss(raw, max_strings=max_strings)
+        res["path"] = target
+        return {"success": True, "result": res}
+    except _TriageFailure as exc:
+        return _triage_error(str(exc), code=exc.code, hint=exc.hint)
+
+
+@mcp.tool()
+@text_output
+def triage_extract(
+    artifact_path: str,
+    output_dir: str = "",
+    backend: str = "auto",
+    max_depth: int = 3,
+    timeout_sec: float = 180.0,
+    max_files: int = 2000,
+) -> dict:
+    """Safely extract firmware images or nested containers using unblob or binwalk.
+
+    Args:
+        artifact_path: Path to the firmware image, archive, or installer blob
+        output_dir: Optional dedicated extraction directory (auto temp directory if empty)
+        backend: Extractor backend ('auto', 'unblob', or 'binwalk', default 'auto')
+        max_depth: Maximum nested extraction depth (1..8, default 3)
+        timeout_sec: Execution timeout in seconds (1..600, default 180.0)
+        max_files: Maximum file entries to list in output (default 2000)
+
+    Returns:
+        Extraction summary with total files, skipped symlinks/unsafe paths, and executable candidates.
+    """
+    import shutil
+    import subprocess
+    import tempfile
+
+    try:
+        target = _triage_require_file(artifact_path)
+        timeout = _triage_bounded_timeout(timeout_sec)
+        depth = min(max(1, int(max_depth)), 8)
+        pref = str(backend or "auto").strip().lower()
+        if pref not in ("auto", "unblob", "binwalk"):
+            raise _TriageFailure(
+                f"Unsupported extraction backend: {backend!r}",
+                "TRIAGE_ERROR",
+                "Choose one of 'auto', 'unblob', or 'binwalk'.",
+            )
+        unblob_bin = shutil.which("unblob")
+        binwalk_bin = shutil.which("binwalk")
+        chosen = ""
+        if pref == "unblob":
+            if not unblob_bin:
+                raise _TriageFailure("unblob CLI not found on PATH.", "TRIAGE_TOOL_MISSING")
+            chosen = "unblob"
+        elif pref == "binwalk":
+            if not binwalk_bin:
+                raise _TriageFailure("binwalk CLI not found on PATH.", "TRIAGE_TOOL_MISSING")
+            chosen = "binwalk"
+        else:
+            if unblob_bin:
+                chosen = "unblob"
+            elif binwalk_bin:
+                chosen = "binwalk"
+            else:
+                raise _TriageFailure(
+                    "Neither unblob nor binwalk is installed on PATH.",
+                    "TRIAGE_TOOL_MISSING",
+                    "Install unblob or binwalk to extract firmware and containers.",
+                )
+
+        raw_out = str(output_dir or "").strip()
+        if not raw_out:
+            dest = os.path.join(tempfile.gettempdir(), f"ghydra-extract-{_core_triage_extract_digest(target)}")
+        else:
+            expanded = os.path.abspath(os.path.expanduser(raw_out))
+            if os.path.islink(expanded):
+                raise _TriageFailure(
+                    f"Extraction output_dir must not be a symlink: {expanded}",
+                    "TRIAGE_UNSAFE_PATH",
+                )
+            dest = expanded
+        real_dest = os.path.realpath(dest)
+        if real_dest in {os.path.realpath("/"), os.path.realpath(os.path.expanduser("~"))}:
+            raise _TriageFailure(
+                f"Refusing to extract into top-level directory: {real_dest}",
+                "TRIAGE_UNSAFE_PATH",
+            )
+        os.makedirs(dest, exist_ok=True)
+        real_dest = os.path.realpath(dest)
+
+        args = (
+            [unblob_bin, "-e", dest, "-d", str(depth), target]
+            if chosen == "unblob"
+            else [binwalk_bin, "-e", "-M", "-d", str(depth), "-C", dest, target]
+        )
+        try:
+            proc = subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as exc:
+            raise _TriageFailure(
+                f"{chosen} timed out after {timeout:.0f}s extracting {target}",
+                "TRIAGE_TIMEOUT",
+            ) from exc
+        except OSError as exc:
+            raise _TriageFailure(f"Failed to execute {chosen}: {exc}") from exc
+
+        if proc.returncode != 0 and not os.listdir(dest):
+            stderr_tail = (proc.stderr or proc.stdout or "").strip()[-400:]
+            raise _TriageFailure(f"{chosen} failed (exit={proc.returncode}): {stderr_tail}")
+
+        entries: list[dict] = []
+        for root, dirs, files in os.walk(dest, followlinks=False):
+            safe_dirs: list[str] = []
+            for dname in dirs:
+                dfull = os.path.join(root, dname)
+                rel_d = os.path.relpath(dfull, dest).replace("\\", "/")
+                if os.path.islink(dfull):
+                    entries.append({"path": rel_d, "is_symlink": True})
+                    continue
+                if not _core_triage_is_safe_rel(rel_d):
+                    entries.append({"path": rel_d, "is_symlink": False})
+                    continue
+                safe_dirs.append(dname)
+            dirs[:] = safe_dirs
+
+            for fname in files:
+                full = os.path.join(root, fname)
+                rel = os.path.relpath(full, dest).replace("\\", "/")
+                if os.path.islink(full):
+                    entries.append({"path": rel, "is_symlink": True})
+                    continue
+                real_file = os.path.realpath(full)
+                if not (real_file == real_dest or real_file.startswith(real_dest + os.sep)):
+                    entries.append({"path": f"../{rel}", "is_symlink": False})
+                    continue
+                size = 0
+                head = b""
+                try:
+                    size = os.path.getsize(full)
+                    with open(full, "rb") as fh:
+                        head = fh.read(64)
+                except OSError:
+                    pass
+                entries.append({"path": rel, "size": size, "head": head, "is_symlink": False})
+
+        summary = _core_triage_classify_tree(entries, max_files=max_files)
+        summary["backend"] = chosen
+        summary["path"] = target
+        summary["output_dir"] = dest
+        return {"success": True, "result": summary}
+    except _TriageFailure as exc:
+        return _triage_error(str(exc), code=exc.code, hint=exc.hint)
+
+
 # ================= Project Management =================
 
 @mcp.tool()
@@ -22554,6 +23435,7 @@ _TOOL_GROUPS = {
     "ida": {"ida"},
     "frida": {"frida"},
     "emu": {"emu"},
+    "triage": {"triage"},
     "runbook": {"runbook"},
     "fleet": {"fleet"},
 }

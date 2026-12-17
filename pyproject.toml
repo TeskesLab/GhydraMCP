@@ -21,6 +21,19 @@ dependencies = [
     "urllib3>=2.0.0,<3",
 ]
 
+[project.optional-dependencies]
+frida = ["frida>=16.0.0"]
+emu = ["unicorn>=2.0.0", "capstone>=5.0.0"]
+triage = ["lief>=0.14.0", "flare-capa>=7.0.0", "flare-floss>=3.0.0"]
+all = [
+    "frida>=16.0.0",
+    "unicorn>=2.0.0",
+    "capstone>=5.0.0",
+    "lief>=0.14.0",
+    "flare-capa>=7.0.0",
+    "flare-floss>=3.0.0",
+]
+
 [project.scripts]
 ghydramcp = "bridge_mcp_hydra:main"
 ghydra = "ghydra.cli.main:cli"

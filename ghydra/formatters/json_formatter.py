@@ -265,3 +265,7 @@ class JSONFormatter(BaseFormatter):
     def format_emu(self, data: Dict[str, Any]) -> str:
         """Return the micro-emulator sandbox payload as JSON."""
         return self._format_json(data)
+
+    def format_triage(self, data: Dict[str, Any]) -> str:
+        """Return the deep binary triage or extraction payload as JSON."""
+        return self._format_json(data)

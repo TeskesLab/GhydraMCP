@@ -181,10 +181,12 @@ class ReportTests(unittest.TestCase):
                                                                        return_value=doctor.Check("frida", doctor.STATUS_OK, "f")):
                                                     with mock.patch.object(doctor, "check_emu",
                                                                            return_value=doctor.Check("emu", doctor.STATUS_OK, "e")):
-                                                        report = doctor.run_checks(GhidraConfig())
+                                                        with mock.patch.object(doctor, "check_deep_triage",
+                                                                               return_value=doctor.Check("deep_triage", doctor.STATUS_OK, "t")):
+                                                            report = doctor.run_checks(GhidraConfig())
         names = [check.name for check in report.checks]
         self.assertEqual(sorted(names, key=doctor.CHECK_ORDER.index), names)
-        self.assertEqual(12, len(names))
+        self.assertEqual(13, len(names))
 
     def test_every_finding_the_doctor_builds_carries_a_hint(self):
         """A finding without a way out is a dead end, and the doctor promises

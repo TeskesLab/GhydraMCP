@@ -49,6 +49,7 @@ CORE_MODULES = (
     "ghydra/core/ida_sync.py",
     "ghydra/core/frida_trace.py",
     "ghydra/core/emu_core.py",
+    "ghydra/core/deep_triage.py",
 )
 
 #: Per module, the public name -> the private name the bridge uses.
@@ -236,6 +237,33 @@ CORE_RENAMES = {
         "validate_emu_request": "_core_emu_validate_request",
         "extract_readable_strings": "_core_emu_extract_readable_strings",
         "summarize_emu_result": "_core_emu_summarize_result",
+    },
+    "ghydra/core/deep_triage.py": {
+        "MAX_TRIAGE_ITEMS": "_CORE_TRIAGE_MAX_ITEMS",
+        "MAX_EXTRACT_FILES": "_CORE_TRIAGE_MAX_EXTRACT_FILES",
+        "DEFAULT_TRIAGE_TIMEOUT": "_CORE_TRIAGE_DEFAULT_TIMEOUT",
+        "MAX_TRIAGE_TIMEOUT": "_CORE_TRIAGE_MAX_TIMEOUT",
+        "_UNSAFE_REL_DRIVE_RE": "_CORE_TRIAGE_UNSAFE_DRIVE_RE",
+        "_ELF_MACHINE_MAP": "_CORE_TRIAGE_ELF_MACHINE_MAP",
+        "_PE_MACHINE_MAP": "_CORE_TRIAGE_PE_MACHINE_MAP",
+        "_MACHO_CPU_MAP": "_CORE_TRIAGE_MACHO_CPU_MAP",
+        "extract_digest": "_core_triage_extract_digest",
+        "is_safe_relative_entry": "_core_triage_is_safe_rel",
+        "_u16": "_core_triage_u16",
+        "_u32": "_core_triage_u32",
+        "_u64": "_core_triage_u64",
+        "sniff_executable_format": "_core_triage_sniff_format",
+        "_parse_elf_header": "_core_triage_parse_elf",
+        "_parse_pe_header": "_core_triage_parse_pe",
+        "_parse_macho_header": "_core_triage_parse_macho",
+        "parse_basic_binary_header": "_core_triage_parse_basic_header",
+        "normalize_lief_layout": "_core_triage_normalize_layout",
+        "_extract_capa_match_count": "_core_triage_capa_match_count",
+        "_extract_capa_addresses": "_core_triage_capa_addresses",
+        "normalize_capa_report": "_core_triage_normalize_capa",
+        "_collect_floss_bucket": "_core_triage_collect_floss_bucket",
+        "normalize_floss_report": "_core_triage_normalize_floss",
+        "classify_extracted_tree": "_core_triage_classify_tree",
     },
 }
 

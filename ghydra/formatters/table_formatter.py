@@ -2539,3 +2539,75 @@ class TableFormatter(BaseFormatter):
             return self._capture("\n".join(lines))
         return self._capture(Syntax(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
                                     "json", background_color="default", word_wrap=True))
+
+    def format_triage(self, data: Dict[str, Any]) -> str:
+        """Render deep binary layout, capa, FLOSS, and firmware extraction responses."""
+        kind = (data or {}).get("kind", "")
+        payload = (data or {}).get("data", data)
+        if not isinstance(payload, dict):
+            return self._capture(str(payload))
+        if kind == "status":
+            lines = ["[bold]Deep Triage Backends:[/bold]"]
+            lines.append(f"  builtin headers: {'[green]yes[/green]' if payload.get('builtin_header_parser') else '[red]no[/red]'}")
+            for name in ("lief", "capa", "floss", "unblob", "binwalk"):
+                info = payload.get(name) or {}
+                avail = bool(info.get("available")) if isinstance(info, dict) else bool(info)
+                tag = "[green]available[/green]" if avail else "[yellow]missing[/yellow]"
+                extra = ""
+                if isinstance(info, dict):
+                    if info.get("version"):
+                        extra = f" (v{escape(str(info['version']))})"
+                    elif info.get("cli"):
+                        extra = f" ({escape(str(info['cli']))})"
+                lines.append(f"  {name}: {tag}{extra}")
+            return self._capture("\n".join(lines))
+        if kind == "layout":
+            mit = payload.get("mitigations") or {}
+            mit_str = ", ".join(f"{k}={v}" for k, v in mit.items()) if isinstance(mit, dict) else ""
+            lines = [
+                f"[bold]Layout[/bold] ({escape(str(payload.get('backend', 'builtin')))}): "
+                f"{escape(str(payload.get('format', '?')))} {escape(str(payload.get('arch', '?')))} "
+                f"{payload.get('bits', 0)}-bit {escape(str(payload.get('endian', '')))}",
+                f"  Entry: {escape(str(payload.get('entry_point', '0x0')))}  Base: {escape(str(payload.get('image_base', '0x0')))}",
+                f"  Sections: {payload.get('sections_count', 0)}  Libraries: {payload.get('libraries_count', 0)}  "
+                f"Imports: {payload.get('imports_count', 0)}  Exports: {payload.get('exports_count', 0)}",
+            ]
+            if mit_str:
+                lines.append(f"  Mitigations: {escape(mit_str)}")
+            return self._capture("\n".join(lines))
+        if kind == "capa":
+            lines = [
+                f"[bold]capa[/bold]: {payload.get('rules_total', 0)} capabilities "
+                f"(returned={payload.get('returned', 0)})",
+            ]
+            for cap in (payload.get("capabilities") or [])[:15]:
+                lines.append(
+                    f"  - [{escape(str(cap.get('namespace', '')))}] {escape(str(cap.get('name', '')))} "
+                    f"(matches={cap.get('matches', 0)})"
+                )
+            return self._capture("\n".join(lines))
+        if kind == "floss":
+            counts = payload.get("counts") or {}
+            lines = [
+                f"[bold]FLOSS[/bold]: total={payload.get('total', 0)} "
+                f"(decoded={counts.get('decoded', 0)}, stack={counts.get('stack', 0)}, "
+                f"tight={counts.get('tight', 0)}, static={counts.get('static', 0)})",
+            ]
+            for bucket in ("decoded", "stack", "tight"):
+                for item in (payload.get(bucket) or [])[:10]:
+                    lines.append(f"  [{bucket}] {escape(str(item.get('string', '')))}")
+            return self._capture("\n".join(lines))
+        if kind == "extract":
+            lines = [
+                f"[bold]Extracted[/bold] ({escape(str(payload.get('backend', '?')))}): "
+                f"{payload.get('total_files', 0)} files ({payload.get('total_bytes', 0)} bytes) "
+                f"-> {escape(str(payload.get('output_dir', '')))}",
+                f"  Executables found: {len(payload.get('executables') or [])}  "
+                f"Symlinks skipped: {len(payload.get('symlinks_skipped') or [])}  "
+                f"Unsafe skipped: {len(payload.get('unsafe_entries') or [])}",
+            ]
+            for exe in (payload.get("executables") or [])[:10]:
+                lines.append(f"  - [{escape(str(exe.get('format', '')))}] {escape(str(exe.get('path', '')))}")
+            return self._capture("\n".join(lines))
+        return self._capture(Syntax(json.dumps(payload, ensure_ascii=False, indent=2, default=str),
+                                    "json", background_color="default", word_wrap=True))

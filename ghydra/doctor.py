@@ -20,6 +20,7 @@ import os
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
+from . import deep_triage as deep_triage_helper
 from . import emu as emu_helper
 from . import frida as frida_helper
 from . import ida as ida_helper
@@ -54,6 +55,7 @@ CHECK_ORDER = (
     "ida",
     "frida",
     "emu",
+    "deep_triage",
 )
 
 
@@ -496,6 +498,37 @@ def check_emu(config: GhidraConfig) -> Check:
     )
 
 
+def check_deep_triage(config: Optional[GhidraConfig] = None) -> Check:
+    """Report optional deep triage backend availability (LIEF, capa, FLOSS, unblob, binwalk)."""
+    del config
+    try:
+        info = deep_triage_helper.check_backends()
+    except Exception as exc:
+        return Check("deep_triage", STATUS_WARN, f"deep triage check failed: {exc}")
+    available = [
+        name
+        for name in ("lief", "capa", "floss", "unblob", "binwalk")
+        if (info.get(name) or {}).get("available")
+    ]
+    missing = [
+        name
+        for name in ("lief", "capa", "floss", "unblob", "binwalk")
+        if not (info.get(name) or {}).get("available")
+    ]
+    if available:
+        return Check(
+            "deep_triage",
+            STATUS_OK,
+            f"builtin headers + {', '.join(available)} (optional missing: {', '.join(missing) or 'none'})",
+        )
+    return Check(
+        "deep_triage",
+        STATUS_OK,
+        "builtin ELF/PE/Mach-O headers available (optional missing: lief, capa, floss, unblob, binwalk)",
+        "Install optional backends with `pip install ghydramcp[triage]` or install unblob/binwalk on PATH.",
+    )
+
+
 # ------------------------------------------------------------- the report
 
 
@@ -533,6 +566,7 @@ def run_checks(config: Optional[GhidraConfig] = None,
     report.add(check_ida(config))
     report.add(check_frida(config))
     report.add(check_emu(config))
+    report.add(check_deep_triage(config))
 
     ordered = sorted(report.checks, key=lambda check: (
         CHECK_ORDER.index(check.name) if check.name in CHECK_ORDER else 99))
